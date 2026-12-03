@@ -95,12 +95,21 @@ def write_map(arena: ResolvedArena) -> tuple[Path, Path]:
     Dominions looks maps up inside a folder named after the map, so the map and
     its image live in their own directory.
     """
+    # Opening the destination for writing truncates an existing map. Check
+    # both inputs and finish rendering before touching the output folder.
+    missing = [str(p) for p in (TEMPLATE_MAP, TEMPLATE_TGA) if not p.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            'Scenario map templates required by the build command are missing: '
+            + ', '.join(missing)
+            + '. For battle reports use python -m dom6arena.arena_build instead.')
+    text = render_map(arena)
     folder = config.maps_dir() / arena.game
     folder.mkdir(parents=True, exist_ok=True)
 
     map_path = folder / f"{arena.game}.map"
     tga_path = folder / f"{arena.game}.tga"
     with map_path.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(render_map(arena))
+        handle.write(text)
     shutil.copyfile(TEMPLATE_TGA, tga_path)
     return map_path, tga_path

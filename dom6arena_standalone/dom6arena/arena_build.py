@@ -1419,21 +1419,16 @@ def _apply_side_battles(cfg: dict) -> bool:
 
 
 def _own_nation_error(cfg: dict) -> str | None:
-    """Why ``arena.own_nation`` cannot be copied from this save, if it cannot.
-
-    Both the GUI and a hand written JSON reach :func:`main`, and the build
-    copies only the player's own ``.trn`` -- the file named after that
-    nation.  Another nation's turn file is deliberately ignored (it is
-    someone else's view and someone else's orders), so a mismatch has no
-    repair further down: it used to end in FileNotFoundError from
-    ``_player_trn``.  When every turn file in the save belongs to another
-    known nation the answer is simply "that nation is not in this save", and
-    that is what the console is told.  A file with a non-canonical name is
-    still left to the fallback scan in ``_player_trn``, which can find the
-    nation by its unit records.
-    """
+    """Diagnose a missing national turn for manual province copying."""
     arena = cfg.get('arena') or {}
     player = cfg.get('player') or cfg.get('source') or {}
+    # Report selection sets both the nation and the observer turn in build().
+    # The previous manual nation may have no turn of its own in this save.
+    if any(str(value or 0).strip() != '0' for value in (
+            player.get('battle_province'),
+            (cfg.get('enemy') or {}).get('battle_province'),
+            (cfg.get('battle') or {}).get('province'))):
+        return None
     explicit = int(arena.get('own_nation') or 0)
     if not explicit:
         return None                      # 0 = autodetect from the save
@@ -2239,6 +2234,21 @@ def _check_start_terrain(map_path: Path,
                 f'{side} start_province in the config')
 
 
+def _check_arena_outputs(game: str, map_name: str,
+                         sources: list[Path]) -> None:
+    """Check both directories that _ensure_arena replaces on every build."""
+    if not game or game.endswith(('.', ' ')) or set('<>:"/\\|?*') & set(game):
+        raise ValueError(f'arena.name {game!r} is not a valid save folder name')
+    inputs = sources + ([_fixed_map_dir(map_name)] if map_name else [])
+    for output in (config.save_dir(game), config.maps_dir() / game):
+        target = output.resolve()
+        for source in inputs:
+            if source.resolve().is_relative_to(target):
+                raise ValueError(
+                    f'arena.name {game!r} would replace {output}, which '
+                    f'contains the input {source}. Choose another arena.name.')
+
+
 def _ensure_arena(game: str, era: int, player_nation: gamedata.Nation,
                   enemy_nation: gamedata.Nation, mods: list[str],
                   map_name: str, player_start: int, enemy_start: int,
@@ -2561,6 +2571,58 @@ def _nation_text(nation: int) -> str:
     return f'{nation} ({nat.name})' if nat else str(nation)
 
 
+def _report_label(i: int, rep: dict) -> str:
+    return (f'seq {i}: defender {_nation_text(rep["defender"])} vs '
+            f'attacker {_nation_text(rep["attacker"])} '
+            f'(cstlmode {rep["cstlmode"]}, seed {rep["seed"]})')
+
+
+def _selected_report(raw: bytes, br: dict) -> tuple[int, dict]:
+    """Keep the original province-wide report index when matching nations."""
+    prov = int(br['province'])
+    reports = trn_parse.battle_reports(raw, prov)
+    if not reports:
+        raise ValueError(f'no battle report at province {prov}')
+    cand = list(enumerate(reports))
+    want_attacker = (_side_nation(br['attacker'], 'attacker', prov)
+                     if 'attacker' in br else None)
+    want_defender = (_side_nation(br['defender'], 'defender', prov)
+                     if 'defender' in br else None)
+    if want_attacker is not None or want_defender is not None:
+        cand = [(i, r) for i, r in cand
+                if (want_attacker is None or r['attacker'] == want_attacker)
+                and (want_defender is None or r['defender'] == want_defender)]
+        if not cand:
+            raise ValueError(
+                f'no battle report at province {prov} with attacker '
+                f'{want_attacker if want_attacker is not None else "any"} '
+                f'/ defender '
+                f'{want_defender if want_defender is not None else "any"}; '
+                f'in file: '
+                + '; '.join(_report_label(i, r) for i, r in enumerate(reports)))
+    if 'seq' in br:
+        seq = int(br['seq'])
+        picked = [(i, r) for i, r in cand if i == seq]
+        if not picked:
+            raise ValueError(
+                f'no battle report seq {seq} at province {prov} '
+                f'({len(reports)} in file): '
+                + '; '.join(_report_label(i, r) for i, r in enumerate(reports)))
+        cand = picked
+    if len(cand) > 1:
+        raise ValueError(
+            f'{len(cand)} battle reports at province {prov} match; '
+            'add "attacker"/"defender" (or "seq") to pick one: '
+            + '; '.join(_report_label(i, r) for i, r in enumerate(reports)))
+    return cand[0]
+
+
+def _selected_snapshots(raw: bytes, entry: dict) -> dict[int, dict]:
+    """Read mounts and squad IDs from the same report as the copied army."""
+    _, rep = _selected_report(raw, entry)
+    return _scan_vcr_snapshots(raw, rep['vcr'], rep['bcd'], rep[entry['copy']])
+
+
 def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dict | None]]:
     """Units taken from ``battle_report`` entries, plus visible unit records.
 
@@ -2580,56 +2642,17 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
     if isinstance(entries, dict):  # legacy single-object form
         entries = [entries]
 
-    def _label(i: int, rep: dict) -> str:
-        return (f'seq {i}: defender {_nation_text(rep["defender"])} vs '
-                f'attacker {_nation_text(rep["attacker"])} '
-                f'(cstlmode {rep["cstlmode"]}, seed {rep["seed"]})')
-
     units: list[int] = []
     detailed: list[dict | None] = []
     for br in entries:
         prov = int(br['province'])
-        reports = trn_parse.battle_reports(raw, prov)
-        if not reports:
-            raise ValueError(f'no battle report at province {prov}')
-        cand = list(enumerate(reports))
-        want_attacker = (_side_nation(br['attacker'], 'attacker', prov)
-                         if 'attacker' in br else None)
-        want_defender = (_side_nation(br['defender'], 'defender', prov)
-                         if 'defender' in br else None)
-        if want_attacker is not None or want_defender is not None:
-            cand = [(i, r) for i, r in cand
-                    if (want_attacker is None or r['attacker'] == want_attacker)
-                    and (want_defender is None or r['defender'] == want_defender)]
-            if not cand:
-                raise ValueError(
-                    f'no battle report at province {prov} with attacker '
-                    f'{want_attacker if want_attacker is not None else "any"} '
-                    f'/ defender '
-                    f'{want_defender if want_defender is not None else "any"}; '
-                    f'in file: '
-                    + '; '.join(_label(i, r) for i, r in enumerate(reports)))
-        if 'seq' in br:
-            seq = int(br['seq'])
-            picked = [(i, r) for i, r in cand if i == seq]
-            if not picked:
-                raise ValueError(
-                    f'no battle report seq {seq} at province {prov} '
-                    f'({len(reports)} in file): '
-                    + '; '.join(_label(i, r) for i, r in enumerate(reports)))
-            cand = picked
-        if len(cand) > 1:
-            raise ValueError(
-                f'{len(cand)} battle reports at province {prov} match; '
-                'add "attacker"/"defender" (or "seq") to pick one: '
-                + '; '.join(_label(i, r) for i, r in enumerate(reports)))
-        seq, rep = cand[0]
+        seq, rep = _selected_report(raw, br)
         copy = br.get('copy')
         if copy not in ('attacker', 'defender'):
             raise ValueError(
                 f'battle report at province {prov}: "copy" must be '
                 f'"attacker" or "defender", got {copy!r} '
-                f'({_label(seq, rep)})')
+                f'({_report_label(seq, rep)})')
         side_nat = rep[copy]
         phase = br.get('timing', 'before')
         if isinstance(phase, dict):        # per nation, as _pick_battle_reports
@@ -2662,7 +2685,7 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
                     if unit_type:
                         rebuilt[unit_type] = rebuilt.get(unit_type, 0) + 1
                 if rebuilt:
-                    print(f'  NOTE: battle report {prov} [{_label(seq, rep)}]: '
+                    print(f'  NOTE: battle report {prov} [{_report_label(seq, rep)}]: '
                           f'BCD start list for {_nation_text(side_nat)} is a '
                           f'single type {only} that is absent from the VCR '
                           f'snapshots; rebuilding {sum(rebuilt.values())} '
@@ -2769,7 +2792,7 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
                     if t in commander_types:
                         com = _take_spare_commander(spare_by_type, t)
                         if com is None:
-                            print(f'  NOTE: {_label(seq, rep)}: no com record '
+                            print(f'  NOTE: {_report_label(seq, rep)}: no com record '
                                   f'of type {t} '
                                   f'({gamedata.units()[t].name}) left to align '
                                   f'with this commander; its name and '
@@ -2786,7 +2809,7 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
             # The side fought but has no survivors: copying the visible
             # records here would reintroduce units the battle killed.
             picked_units = []
-            print(f'  {side} battle report {prov} [{_label(seq, rep)}]: '
+            print(f'  {side} battle report {prov} [{_report_label(seq, rep)}]: '
                   f'no {copy} {_nation_text(side_nat)} unit survived the '
                   f'battle, nothing copied')
         else:
@@ -2841,7 +2864,7 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
                       f'battle start list but named by the VCR were added so '
                       f'their squads keep their formation: '
                       f'{"; ".join(added)}')
-        print(f'  {side} battle report {prov} [{_label(seq, rep)}], copying '
+        print(f'  {side} battle report {prov} [{_report_label(seq, rep)}], copying '
               f'{copy} {_nation_text(side_nat)} '
               f'({"before" if phase == "before" else "after"} battle): '
               f'{len(picked_units)} units '
@@ -4063,27 +4086,21 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
     player_cfg = cfg.get('player') or cfg.get('source') or {}
     provinces = [int(p) for p in player_cfg['provinces']]
     enemy_cfg = cfg.get('enemy') or {}
-    mods = _resolve_mods(cfg, save_dir)
-    global ITEM_MAX_ID
-    ITEM_MAX_ID = _item_max_from_mods(mods)
-
     # Cross-save build: the enemy army is read from a second save, the
     # player's from ``save_dir``.  No value keeps the single-save behaviour.
     enemy_dir = _enemy_source_dir(enemy_cfg)
-    if custom_name:
-        bad = set('<>:"/\\|?*')
-        if bad & set(custom_name) or custom_name in ('.', '..'):
-            raise ValueError(
-                f'arena.name {custom_name!r} contains a character that cannot '
-                'be part of a save folder name')
-        sources = {save_dir.name}
-        if enemy_dir is not None:
-            sources.add(enemy_dir.name)
-        if custom_name in sources:
-            # _ensure_arena deletes <arena.name> before recreating it.
-            raise ValueError(
-                f'arena.name {custom_name!r} is a source save folder; choose '
-                'another name so the build does not delete the source')
+    map_name = str(arena.get('map') or '').strip()
+    sources = []
+    for side, folder in ((player_cfg, save_dir), (enemy_cfg, enemy_dir)):
+        if folder is not None:
+            sources.append(folder)
+            turn = _explicit_trn(side, folder)
+            if turn is not None:
+                sources.append(turn)
+    _check_arena_outputs(game, map_name, sources)
+    mods = _resolve_mods(cfg, save_dir)
+    global ITEM_MAX_ID
+    ITEM_MAX_ID = _item_max_from_mods(mods)
     if enemy_dir is None and (enemy_cfg.get('trn') or '').strip():
         raise ValueError(
             'enemy.trn is set but enemy.save/enemy.path is empty and the .trn '
@@ -4351,7 +4368,7 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
 
     # ---- create the arena -----------------------------------------------
     _ensure_arena(game, era, player_nat, enemy_nation, mods,
-                  map_name=str(arena.get('map') or '').strip(),
+                  map_name=map_name,
                   player_start=int(player_cfg.get('start_province') or 1),
                   enemy_start=int(enemy_cfg.get('start_province') or 5),
                   indepstr=indepstr)
@@ -4882,19 +4899,7 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
     report_uids = {r['uid'] for r in player_report_records}
     added_mounts: set[int] = set()
     for entry in player_report_entries:
-        prov = int(entry['province'])
-        side = entry['copy']
-        rep = [r for r in trn_parse.battle_reports(trn_raw, prov)
-               if (side == 'attacker'
-                   and r['attacker'] == entry.get('attacker'))
-               or (side == 'defender'
-                   and r['defender'] == entry.get('defender'))]
-        if not rep:
-            continue
-        rep = rep[entry['seq']] if 'seq' in entry and entry['seq'] < len(rep) \
-            else rep[0]
-        snaps = _scan_vcr_snapshots(trn_raw, rep['vcr'], rep['bcd'],
-                                    rep[side])
+        snaps = _selected_snapshots(trn_raw, entry)
         for uid, info in snaps.items():
             if uid in report_uids or uid in added_mounts:
                 continue
@@ -5456,20 +5461,7 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
         # from the VCR block instead.  Build that lookup table first.
         vcr_sq: dict[int, int] = {}
         for pick in enemy_cfg.get('_battle_report_picks') or []:
-            prov = int(pick['province'])
-            side = pick['copy']
-            rep = [r for r in trn_parse.battle_reports(enemy_raw, prov)
-                   if (side == 'attacker' and r['attacker'] == pick.get('attacker'))
-                   or (side == 'defender' and r['defender'] == pick.get('defender'))]
-            if not rep:
-                continue
-            if 'seq' in pick and pick['seq'] < len(rep):
-                rep = rep[pick['seq']]
-            else:
-                rep = rep[0]
-            side_nat = rep[side]
-            snaps = _scan_vcr_snapshots(enemy_raw, rep['vcr'], rep['bcd'],
-                                        side_nat)
+            snaps = _selected_snapshots(enemy_raw, pick)
             for uid, info in snaps.items():
                 if info['squad'] != 0xFFFFFFFF:
                     vcr_sq[uid] = info['squad']
@@ -5748,22 +5740,7 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
 
         vcr_sq: dict[int, int] = {}
         for entry in player_report_entries:
-            prov = int(entry['province'])
-            side = entry['copy']
-            rep = [r for r in trn_parse.battle_reports(trn_raw, prov)
-                   if (side == 'attacker'
-                       and r['attacker'] == entry.get('attacker'))
-                   or (side == 'defender'
-                       and r['defender'] == entry.get('defender'))]
-            if not rep:
-                continue
-            if 'seq' in entry and entry['seq'] < len(rep):
-                rep = rep[entry['seq']]
-            else:
-                rep = rep[0]
-            side_nat = rep[side]
-            snaps = _scan_vcr_snapshots(trn_raw, rep['vcr'], rep['bcd'],
-                                        side_nat)
+            snaps = _selected_snapshots(trn_raw, entry)
             for uid, info in snaps.items():
                 if info['squad'] != 0xFFFFFFFF:
                     vcr_sq[uid] = info['squad']
@@ -6036,9 +6013,7 @@ def main(config_path: str | Path, attempts: int = 30) -> dict:
             pass
     cfg_path = Path(config_path)
     cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
-    # A nation that is not in the source save cannot be copied from it; stop
-    # with that sentence instead of the FileNotFoundError the build would
-    # raise three steps later.
+    # Give a useful message when a manual copy lacks its national turn.
     missing = _own_nation_error(cfg)
     if missing:
         raise SystemExit(missing)

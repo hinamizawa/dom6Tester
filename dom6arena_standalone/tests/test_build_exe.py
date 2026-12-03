@@ -26,23 +26,27 @@ class PackagingTests(unittest.TestCase):
         root.start()
         self.addCleanup(root.stop)
 
-    def test_windows_launch_quotes_both_paths(self):
-        exe = self.dist / "Dom6ArenaBuild.exe"
+    def test_windows_launch_reuses_exe_with_independent_assets(self):
+        exe = self.dist / "Dom6Arena.exe"
         window = arena_gui.ArenaGui.__new__(arena_gui.ArenaGui)
         window.path = self.game / "custom settings.json"
         window.save = Mock(return_value=True)
         window.status = Mock()
         with patch.object(config, "FROZEN", True), \
-                patch.object(config, "sibling_exe", return_value=exe), \
+                patch.object(config, "exe_path", return_value=exe), \
                 patch.object(sys, "platform", "win32"), \
                 patch.object(arena_gui.subprocess, "CREATE_NEW_CONSOLE", 16, create=True), \
                 patch.object(arena_gui.subprocess, "Popen") as launch:
             window.launch()
-        launch.assert_called_once_with(
-            f'cmd /d /s /k ""{exe}" "--build" "{window.path}""',
-            cwd=str(config.APP_DIR), creationflags=16)
+        launch.assert_called_once()
+        self.assertEqual(launch.call_args.args[0],
+                         [str(exe), "--build", str(window.path), "--keep-open"])
+        options = launch.call_args.kwargs
+        self.assertEqual(options["cwd"], str(config.APP_DIR))
+        self.assertEqual(options["creationflags"], 16)
+        self.assertEqual(options["env"]["PYINSTALLER_RESET_ENVIRONMENT"], "1")
 
-    def test_build_and_deploy_both_launchers(self):
+    def test_build_and_deploy_single_launcher(self):
         built = []
 
         def package(cmd):
@@ -55,8 +59,7 @@ class PackagingTests(unittest.TestCase):
         with patch.object(sys, "argv", ["build_exe.py", "--deploy"]), \
                 patch.object(build_exe.subprocess, "call", side_effect=package):
             self.assertEqual(build_exe.main(), 0)
-            self.assertCountEqual(built, [("Dom6Arena", ["--windowed"]),
-                                          ("Dom6ArenaBuild", ["--console"])])
+            self.assertEqual(built, [("Dom6Arena", ["--windowed"])])
             for name, _ in built:
                 self.assertEqual((self.game / f"{name}.exe").read_bytes(), name.encode())
             dist_cfg = self.dist / "arena_config.json"

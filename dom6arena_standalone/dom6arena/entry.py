@@ -100,15 +100,21 @@ def main(argv: list[str] | None = None) -> int:
             '无法打开控制台',
             '--build / --cli 需要控制台输入输出，但当前进程无法创建控制台。')
         return 1
-    config.ensure_runtime_assets()
-
     if argv and argv[0] == '--build':
-        from . import arena_build
         rest = [arg for arg in argv[1:] if arg != '--keep-open']
         keep_open = '--keep-open' in argv[1:]
         config_path = rest[0] if rest else config.CONFIG_PATH
-        return _run_console(lambda: arena_build.main(config_path) or 0,
-                            keep_open=keep_open)
+
+        def build() -> int:
+            from . import arena_build
+            config.ensure_runtime_assets()
+            # The builder returns a result dictionary for Python callers.
+            # Passing that dictionary to SystemExit reports a failed build.
+            arena_build.main(config_path)
+            return 0
+
+        return _run_console(build, keep_open=keep_open)
+    config.ensure_runtime_assets()
     if argv and argv[0] == '--cli':
         from . import cli
         if frozen:

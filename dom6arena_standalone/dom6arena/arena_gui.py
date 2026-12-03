@@ -25,6 +25,7 @@ Usage:  python -m dom6arena.arena_gui [arena_config.json]
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tkinter as tk
@@ -574,18 +575,18 @@ class ArenaGui:
         rep = state['reports'][index]
         labels = [f'攻方：{self._nat_name(rep["attacker"])}',
                   f'守方：{self._nat_name(rep["defender"])}']
+        # The displayed nation changes between reports. Preserve the role
+        # selected in this session before replacing the old labels.
+        current = state['side_map'].get(state['side_var'].get())
         state['side_map'] = {
             labels[0]: 'attacker', labels[1]: 'defender'}
         state['side_combo']['values'] = labels
-        current = state['side_map'].get(state['side_var'].get())
         if current is None:
             current = str(
                 (self.raw.get(section) or {}).get('battle_side')
                 or 'attacker')
-            if current not in ('attacker', 'defender'):
-                current = 'attacker'
-            state['side_var'].set(
-                labels[0] if current == 'attacker' else labels[1])
+        state['side_var'].set(
+            labels[1] if current == 'defender' else labels[0])
         self._set_battle_summary(section)
 
     def _set_battle_summary(self, section: str) -> None:
@@ -938,6 +939,7 @@ class ArenaGui:
         try:
             if not self.save(quiet=True):
                 return
+            kwargs = {'cwd': str(config.APP_DIR)}
             if config.FROZEN:
                 # The GUI exe is windowed; the build needs a console for the
                 # battle-report questions, so restart this same exe with
@@ -945,10 +947,12 @@ class ArenaGui:
                 # open a second console next to the one the build attaches.
                 exe = config.exe_path() or Path(sys.executable)
                 cmd = [str(exe), '--build', str(self.path), '--keep-open']
+                # The build can outlive the GUI. Give this one-file process
+                # its own extracted assets so closing the GUI cannot remove them.
+                kwargs['env'] = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT='1')
             else:
                 cmd = [_console_python(), '-m', 'dom6arena.entry',
                        '--build', str(self.path), '--keep-open']
-            kwargs = {'cwd': str(config.APP_DIR)}
             if sys.platform == 'win32':
                 kwargs['creationflags'] = subprocess.CREATE_NEW_CONSOLE
             subprocess.Popen(cmd, **kwargs)
