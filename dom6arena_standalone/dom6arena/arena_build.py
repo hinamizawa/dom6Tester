@@ -2643,8 +2643,10 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
         entries = [entries]
 
     units: list[int] = []
-    detailed: list[dict | None] = []
+    all_details: list[dict | None] = []
     for br in entries:
+        # Match commanders and squads within this report only.
+        detailed: list[dict | None] = []
         prov = int(br['province'])
         seq, rep = _selected_report(raw, br)
         copy = br.get('copy')
@@ -2743,8 +2745,7 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
             # missing slots of invisible troops that would otherwise land
             # as bare None entries and lose their unit identity AND their
             # squad attachment when the formation is assembled below.
-            vcr_snaps = _scan_vcr_snapshots(raw, rep['vcr'], rep['bcd'],
-                                            side_nat)
+            vcr_snaps = snaps_for_side
             vcr_by_type: dict[int, list[int]] = {}
             for uid, info in vcr_snaps.items():
                 vcr_by_type.setdefault(info['type'], []).append(uid)
@@ -2752,17 +2753,18 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
             for t, count in army.items():
                 picked_units += [t] * count
                 candidates_for_type = by_type.get(t, [])
-                if side == 'own' and vcr_snaps:
-                    # Every own unit is visible, but the raw byte search can
-                    # also match a uid that merely occurs elsewhere in the
-                    # segment.  Trust the snapshot set so the exact unit that
-                    # fought (e.g. "Meliath") is picked, not a same-type one.
-                    mentioned = [r for r in candidates_for_type
-                                 if r['uid'] in vcr_snaps]
+                if t in vcr_by_type:
+                    # On either side a visible unit of the same type may have
+                    # fought in a different battle. Its ID can also occur as
+                    # unrelated bytes in this report. Reserve missing slots
+                    # for the actual participants recorded in the snapshot.
+                    visible = [r for r in candidates_for_type
+                               if r['uid'] in vcr_snaps
+                               and vcr_snaps[r['uid']]['type'] == t]
                 else:
                     mentioned = [r for r in candidates_for_type
                                  if struct.pack('<I', r['uid']) in segment]
-                visible = mentioned or candidates_for_type
+                    visible = mentioned or candidates_for_type
                 picked = visible[:count]
                 detailed += picked
                 for r in picked:
@@ -2819,8 +2821,12 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
                   f'{len(side_records)} visible .trn record(s)')
         local_com = {c['uid']: c for c in _battle_com_candidates(raw, rep)}
         for i, record in enumerate(detailed):
+            if record and phase == 'before' and record['uid'] in snaps_for_side:
+                # A visible unit may have changed squads after this battle.
+                record = {**record, 'report_squad': snaps_for_side[record['uid']]['squad']}
             if record and record['uid'] in local_com:
-                detailed[i] = {**record, 'com': local_com[record['uid']]}
+                record = {**record, 'com': local_com[record['uid']]}
+            detailed[i] = record
         if army and phase == 'before':
             # Formation completeness.  The BCD start list can omit a squad
             # leader (its count byte is 0 there even though its squad fought),
@@ -2832,10 +2838,10 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
             for r in detailed:
                 if not r:
                     continue
-                sq = None
-                if r['pos'] is not None:
+                sq = r.get('report_squad')
+                if sq is None and r['pos'] is not None:
                     sq = struct.unpack_from('<I', raw, r['pos'] + 32)[0]
-                elif r['uid'] in vcr_snaps:
+                elif sq is None and r['uid'] in vcr_snaps:
                     sq = vcr_snaps[r['uid']]['squad']
                 if sq is not None and sq != 0xFFFFFFFF:
                     need.add(sq)
@@ -2870,7 +2876,8 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
               f'{len(picked_units)} units '
               f'({sorted(set(picked_units))})')
         units += picked_units
-    return units, detailed
+        all_details.extend(detailed)
+    return units, all_details
 
 
 def _scan_vcr_snapshots(raw: bytes, vcr_start: int, bcd_start: int,
@@ -2944,8 +2951,39 @@ def _take_spare_commander(pool: dict[int | None, list[dict]],
 
 
 def _report_units(raw: bytes, entries, side: str) -> list[int]:
-    """Unit types selected by ``battle_report`` entries."""
+    """Additional units from legacy report objects in hand-written configs."""
+    # The two-column GUI stores a zero-based report number in this field.
+    # Its units are already handled via _battle_report_picks on both sides.
+    if not isinstance(entries, (dict, list)):
+        return []
     return _report_details(raw, entries, side)[0]
+
+
+def _copy_report_mounts(raw: bytes, entries: list[dict], specs: list[dict],
+                        copied: dict[int, dict]) -> None:
+    """Restore mounts for copied riders without shifting existing army slots.
+
+    The battle roster normally counts riders alone. The replay also contains
+    their mounts, linked by source unit ID. _apply_master_chain translates
+    those links to the new arena IDs after the engine allocates slots.
+    """
+    linked = set()
+    for entry in entries:
+        snapshots = _selected_snapshots(raw, entry)
+        for uid, info in snapshots.items():
+            master = info['master']
+            if master <= 0 or master not in copied or uid in linked:
+                continue
+            rider = copied[master]
+            mount = copied.get(uid)
+            if mount is None:
+                mount = {'type': info['type'], 'hp': info['hp']}
+                specs.append(mount)
+            rider.update(src_uid=master, master=-2, rider=1)
+            mount.update(src_uid=uid, master=master, rider=0)
+            linked.add(uid)
+    if linked:
+        print(f'  linked {len(linked)} battle report mount(s)')
 
 
 def _split_report_entries(picks: list[dict], own_nation: int
@@ -4824,6 +4862,7 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
     # happens to be the poison value -- 88 of 127 copied Sage-Priests vanished
     # that way.  ``comp_index`` points into the pre-removal army, so shift it
     # when the god was taken out in front of the entry.
+    enemy_report_specs = {}
     for rec in enemy_report_records:
         idx = rec['comp_index']
         if enemy_god_index is not None:
@@ -4831,9 +4870,12 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
                 continue
             if idx > enemy_god_index:
                 idx -= 1
-        hp = rec.get('hp')
-        if hp and 0 <= idx < len(enemy_specs):
-            enemy_specs[idx]['hp'] = hp
+        if 0 <= idx < len(enemy_specs):
+            enemy_report_specs[rec['uid']] = enemy_specs[idx]
+            if rec.get('hp'):
+                enemy_specs[idx]['hp'] = rec['hp']
+    _copy_report_mounts(enemy_raw, enemy_cfg.get('_battle_report_picks') or [],
+                        enemy_specs, enemy_report_specs)
 
     if enemy_god_type is not None and any(
             spec['id'] == enemy_god_type for spec in enemy_extra_specs):
@@ -4889,35 +4931,12 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
         if detail is not None:
             player_report_records.append({**detail, 'report_index': local_index})
 
-    # Mounts ridden by the copied report units.  The report's start list holds
-    # riders only (the province screen counts 828 for a battle whose VCR has
-    # 903 records), so a rider would otherwise be copied bare: Bird Knights
-    # lost their War Birds and Heavy Cavalry their Destriers.  Each mount is a
-    # VCR record whose ``master`` points at its rider's uid; append it with
-    # that source uid so _apply_master_chain rewrites the link, and flag the
-    # rider ``master = -2`` / ``+25:0x80`` exactly like the engine does.
-    report_uids = {r['uid'] for r in player_report_records}
-    added_mounts: set[int] = set()
-    for entry in player_report_entries:
-        snaps = _selected_snapshots(trn_raw, entry)
-        for uid, info in snaps.items():
-            if uid in report_uids or uid in added_mounts:
-                continue
-            if not 0 < info.get('master', -1) or info['master'] not in report_uids:
-                continue
-            added_mounts.add(uid)
-            src_specs.append({'type': info['type'], 'hp': info['hp'],
-                              'src_uid': uid, 'master': info['master'],
-                              'rider': 0})
-    if added_mounts:
-        masters = {spec['master'] for spec in src_specs[player_report_start:]
-                   if spec.get('master', -1) > 0}
-        for spec in src_specs[player_report_start:]:
-            if spec.get('src_uid') in masters:
-                spec['master'] = -2           # rider: engine's own marker
-                spec['rider'] = 1
-        print(f'  player battle report: {len(added_mounts)} mount(s) '
-              f'copied with {len(masters)} rider(s)')
+    player_report_specs = {
+        r['uid']: src_specs[player_report_start + r['report_index']]
+        for r in player_report_records
+    }
+    _copy_report_mounts(trn_raw, player_report_entries, src_specs,
+                        player_report_specs)
     player_report_expected_cmdrs = sum(
         1 for r in player_report_records
         if r.get('com') is not None
@@ -5468,8 +5487,8 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
 
         stamped: dict[int, list[int]] = {}
         for r in enemy_report_records:
-            sq = None
-            if r['pos'] is not None:
+            sq = r.get('report_squad')
+            if sq is None and r['pos'] is not None:
                 sq = struct.unpack_from('<I', enemy_raw, r['pos'] + 32)[0]
             if sq is None and r.get('uid') in vcr_sq:
                 sq = vcr_sq[r['uid']]
@@ -5747,8 +5766,8 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
 
         stamped: dict[int, list[int]] = {}
         for r in player_report_records:
-            sq = None
-            if r['pos'] is not None:
+            sq = r.get('report_squad')
+            if sq is None and r['pos'] is not None:
                 sq = struct.unpack_from('<I', trn_raw, r['pos'] + 32)[0]
             if sq is None and r.get('uid') in vcr_sq:
                 sq = vcr_sq[r['uid']]
