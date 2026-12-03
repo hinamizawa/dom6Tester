@@ -1,73 +1,118 @@
-"""Single entry point for the frozen GUI and console executables.
+"""Single entry point for the frozen GUI and console modes.
 
 Without arguments the config window opens.  ``--build [config]`` runs the
-arena build in the current console (the GUI starts the separate
-``Dom6ArenaBuild.exe`` that way, because the build asks about battle reports
-on stdin), and ``--cli ...`` exposes the ``python -m dom6arena`` command line
-unchanged.  The windowed ``Dom6Arena.exe`` forwards ``--build`` / ``--cli``
-to its console twin so a direct invocation still works.
+arena build, and ``--cli ...`` exposes the ``python -m dom6arena`` command
+line unchanged.
+
+The frozen exe is built windowed (no console when double-clicked), so
+``--build`` / ``--cli`` attach a console first: the GUI launches itself with
+``CREATE_NEW_CONSOLE`` and the child reopens ``CONIN$`` / ``CONOUT$``.
+``--keep-open`` makes the build wait for Enter before closing that console.
 """
 
 from __future__ import annotations
 
-import subprocess
 import sys
 
 from . import config
 
 
-def _forward_to_build_exe(argv: list[str]) -> bool:
-    """Send ``--build`` / ``--cli`` from the windowed GUI to its console twin.
+def _attach_console() -> bool:
+    """Give the windowed exe usable stdin/stdout/stderr and return success.
 
-    ``Dom6Arena.exe`` is built with the Windows GUI subsystem, so it has no
-    attached console; a direct ``--build`` would run invisibly.  When the
-    console build exe sits next to it, start that instead.  The console exe
-    itself is recognized by name and never forwards recursively.
+    A windowed PyInstaller build starts with ``sys.stdin``/``sys.stdout`` set
+    to ``None``.  When the GUI starts the build it already requested a new
+    console through ``CREATE_NEW_CONSOLE``; a direct ``--build`` invocation
+    gets one from ``AllocConsole``.  The console devices are then reopened and
+    published as the process standard handles so child processes inherit them.
     """
-    if not getattr(sys, 'frozen', False):
+    if sys.platform != 'win32':
+        return True
+    try:
+        import ctypes
+        import msvcrt
+
+        kernel32 = ctypes.windll.kernel32
+        if not kernel32.GetConsoleWindow() and not kernel32.AllocConsole():
+            return False
+        kernel32.SetConsoleCP(65001)
+        kernel32.SetConsoleOutputCP(65001)
+        kernel32.SetConsoleTitleW('Dom6Arena')
+
+        specs = (
+            ('stdin', 'CONIN$', 'r', -10),
+            ('stdout', 'CONOUT$', 'w', -11),
+            ('stderr', 'CONOUT$', 'w', -12),
+        )
+        for attr, device, mode, std_id in specs:
+            stream = getattr(sys, attr)
+            if stream is None:
+                stream = open(device, mode, encoding='utf-8',
+                              errors='replace', buffering=1)
+                setattr(sys, attr, stream)
+            try:
+                handle = msvcrt.get_osfhandle(stream.fileno())
+                kernel32.SetStdHandle(std_id, handle)
+            except (AttributeError, OSError, ValueError):
+                pass
+        return True
+    except Exception:
         return False
-    if not argv or argv[0] not in ('--build', '--cli'):
-        return False
-    build = config.sibling_exe('Dom6ArenaBuild.exe')
-    if build is None:
-        return False
-    own = config.exe_path()
-    if own is not None and own.name.lower() == build.name.lower():
-        return False
-    kwargs = {'cwd': str(build.parent)}
-    if sys.platform == 'win32':
-        kwargs['creationflags'] = subprocess.CREATE_NEW_CONSOLE
-    subprocess.Popen([str(build), *argv], **kwargs)
-    return True
 
 
-def _is_console_build_exe() -> bool:
-    own = config.exe_path()
-    return own is not None and own.name.lower() == 'dom6arenabuild.exe'
+def _run_console(action, keep_open: bool = False) -> int:
+    """Run a console mode, turning an unhandled error into a printed traceback.
+
+    The frozen exe is windowed, so PyInstaller would otherwise show its own
+    modal "Unhandled exception in script" dialog in addition to the console
+    output.  Printing here keeps the build's console the single place to look.
+    ``keep_open`` waits for Enter so a console started by the GUI can be read
+    after the build exits (without spawning a wrapper ``cmd`` process).
+    """
+    try:
+        code = action()
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            code = 0
+        elif not isinstance(code, int):
+            print(code, file=sys.stderr)
+            code = 1
+    except BaseException:
+        import traceback
+        traceback.print_exc()
+        code = 1
+    if keep_open:
+        try:
+            input('\n按回车关闭这个窗口...')
+        except (EOFError, OSError, KeyboardInterrupt):
+            pass
+    return code
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if _forward_to_build_exe(argv):
-        return 0
-    if (getattr(sys, 'frozen', False) and argv
-            and argv[0] in ('--build', '--cli')
-            and not _is_console_build_exe()):
-        # The windowed exe has no console and the console twin is missing.
+    frozen = getattr(sys, 'frozen', False)
+    console_mode = bool(argv) and argv[0] in ('--build', '--cli')
+    if frozen and console_mode and not _attach_console():
         from tkinter import messagebox
         messagebox.showerror(
-            '缺少 Dom6ArenaBuild.exe',
-            'Dom6Arena.exe 是无控制台界面，--build / --cli 需要同目录的 '
-            'Dom6ArenaBuild.exe。请重新运行 build_exe.py。')
+            '无法打开控制台',
+            '--build / --cli 需要控制台输入输出，但当前进程无法创建控制台。')
         return 1
     config.ensure_runtime_assets()
 
     if argv and argv[0] == '--build':
         from . import arena_build
-        arena_build.main(argv[1] if len(argv) > 1 else config.CONFIG_PATH)
-        return 0
+        rest = [arg for arg in argv[1:] if arg != '--keep-open']
+        keep_open = '--keep-open' in argv[1:]
+        config_path = rest[0] if rest else config.CONFIG_PATH
+        return _run_console(lambda: arena_build.main(config_path) or 0,
+                            keep_open=keep_open)
     if argv and argv[0] == '--cli':
         from . import cli
+        if frozen:
+            return _run_console(lambda: cli.main(argv[1:]))
         return cli.main(argv[1:])
     from . import arena_gui
     arena_gui.main(argv)
