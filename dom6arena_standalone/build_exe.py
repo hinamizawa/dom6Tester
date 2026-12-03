@@ -1,12 +1,11 @@
-"""Build the standalone Windows executables: ``python build_exe.py``.
+"""Build the standalone Windows executable: ``python build_exe.py``.
 
-Produces two single-file programs in ``dist/``:
+Produces one single-file program in ``dist/``:
 
-* ``Dom6Arena.exe`` -- windowed GUI, no console window on launch.
-* ``Dom6ArenaBuild.exe`` -- console build; the GUI launches it through
-  ``启动`` because the build asks about battle reports on stdin.
+* ``Dom6Arena.exe`` -- windowed GUI.  ``--build`` / ``--cli`` restart the same
+  exe in a new console window, so no companion build exe is needed.
 
-Assets are bundled read-only (``data``, ``resources``).  On first run each exe
+Assets are bundled read-only (``data``, ``resources``).  On first run the exe
 copies ``arena_config.json``, the arena map and the shipped mods next to
 itself / into the Dominions 6 user folder, so the config stays a plain file
 the user can edit.
@@ -23,13 +22,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 NAME = "Dom6Arena"
-BUILD_NAME = "Dom6ArenaBuild"
-# Two executables from one source tree:
-#   Dom6Arena.exe       windowed GUI (no console window when double-clicked)
-#   Dom6ArenaBuild.exe  console build (the GUI launches it for battle reports)
-# Keeping the build in a console subsystem is required because the arena build
-# asks the battle-report questions on stdin.
-TARGETS = [(NAME, False), (BUILD_NAME, True)]
+# One executable: windowed GUI.  The GUI restarts this same file with
+# ``--build`` in a new console, so there is no separate console twin.
+TARGETS = [(NAME, False)]
 
 # Map folders under resources/maps that are NOT bundled into the exe.  They
 # stay usable from %APPDATA%/Dominions6/maps (the GUI dropdown lists them);
@@ -125,7 +120,7 @@ def game_folder() -> Path | None:
 
 
 def deploy_beside_game() -> int:
-    """Copy both exes and the config next to ``dominions6.exe``.
+    """Copy the exe and the config next to ``dominions6.exe``.
 
     Run from the game folder the config needs no ``game_dir`` at all: the exe
     is found by the program's own upward search starting at its own folder,

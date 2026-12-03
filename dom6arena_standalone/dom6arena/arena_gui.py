@@ -940,31 +940,23 @@ class ArenaGui:
                 return
             if config.FROZEN:
                 # The GUI exe is windowed; the build needs a console for the
-                # battle-report questions, so launch the separate console exe.
-                build_exe = config.sibling_exe('Dom6ArenaBuild.exe')
-                if build_exe is None:
-                    raise FileNotFoundError(
-                        '缺少 Dom6ArenaBuild.exe（应和 Dom6Arena.exe 在同一目录）；'
-                        '请重新运行 build_exe.py')
-                cmd = [str(build_exe), '--build', str(self.path)]
+                # battle-report questions, so restart this same exe with
+                # --build in a new console window.  No cmd wrapper: that would
+                # open a second console next to the one the build attaches.
+                exe = config.exe_path() or Path(sys.executable)
+                cmd = [str(exe), '--build', str(self.path), '--keep-open']
             else:
-                cmd = [_console_python(), '-m', 'dom6arena.arena_build',
-                       str(self.path)]
+                cmd = [_console_python(), '-m', 'dom6arena.entry',
+                       '--build', str(self.path), '--keep-open']
             kwargs = {'cwd': str(config.APP_DIR)}
             if sys.platform == 'win32':
-                # cmd /k keeps the console (and any traceback) on screen after
-                # the build ends, so a failure is never silent.
-                # /s strips the outer pair. Keep the inner quotes around
-                # both paths when the executable and config contain spaces.
-                command = ' '.join(f'"{arg}"' for arg in cmd)
-                cmd = f'cmd /d /s /k "{command}"'
                 kwargs['creationflags'] = subprocess.CREATE_NEW_CONSOLE
             subprocess.Popen(cmd, **kwargs)
         except Exception as exc:                       # surfaced, never silent
             messagebox.showerror('无法启动', str(exc), parent=self.root)
             self.status.set('启动失败，见弹窗。')
             return
-        self.status.set('已启动测试存档创建程序. 请在控制台中选择战报并查看进度.')
+        self.status.set('已启动构建：战报选择等互动在新的控制台窗口里完成。')
 
 
 def _console_python() -> str:

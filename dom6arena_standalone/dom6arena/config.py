@@ -66,47 +66,6 @@ RESOURCES_DIR = BUNDLE_DIR / "resources"
 EXE_NAME = "dominions6.exe"
 
 
-def sibling_exe(name: str) -> Path | None:
-    """A companion exe next to the running program.
-
-    One-file builds occasionally expose the temporary extraction folder in
-    ``sys.executable`` instead of the folder the user launched.  Try the
-    original command line (``sys.argv[0]``), ``sys.executable``, ``APP_DIR``
-    and the current directory so ``Dom6Arena.exe`` can always find its console
-    twin ``Dom6ArenaBuild.exe`` when both were copied together.
-    """
-    folders: list[Path] = []
-    exe_dir = _exe_dir()
-    if exe_dir is not None:
-        folders.append(exe_dir)
-    argv0 = getattr(sys, 'argv', [None])[0] if getattr(sys, 'argv', None) else None
-    if argv0:
-        try:
-            folders.append(Path(argv0).resolve().parent)
-        except OSError:
-            pass
-    if FROZEN:
-        try:
-            folders.append(Path(sys.executable).resolve().parent)
-        except OSError:
-            pass
-    folders.append(APP_DIR)
-    folders.append(Path.cwd())
-    seen: set[Path] = set()
-    for folder in folders:
-        try:
-            folder = folder.resolve()
-        except OSError:
-            continue
-        if folder in seen:
-            continue
-        seen.add(folder)
-        path = folder / name
-        if path.is_file():
-            return path
-    return None
-
-
 _GAME_DIR: Path | None = None
 
 
