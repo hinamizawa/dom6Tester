@@ -1,4 +1,6 @@
-"""Exercise portable installations and command forwarding without the game."""
+"""Exercise portable installations and the single executable console mode."""
+
+import io
 
 from pathlib import Path
 import sys
@@ -19,31 +21,30 @@ class WindowsPathTests(unittest.TestCase):
                 self.assertEqual(config.workshop_dir(),
                                  base / 'workshop' / 'content' / '2511500')
 
-    def test_forwarded_relative_paths_keep_the_callers_directory(self):
-        app = Path.cwd() / 'Portable installation'
-        console = app / 'Dom6ArenaBuild.exe'
+    def test_successful_build_returns_zero_and_honours_keep_open(self):
         relative = 'my scenarios/test.json'
-        for argv in [['--build', relative], ['--cli', 'run', relative]]:
-            with self.subTest(argv=argv), \
-                    patch.object(sys, 'frozen', True, create=True), \
-                    patch.object(config, 'exe_path', return_value=app / 'Dom6Arena.exe'), \
-                    patch.object(config, 'sibling_exe', return_value=console), \
-                    patch.object(entry.subprocess, 'Popen') as launch:
-                self.assertEqual(entry.main(argv), 0)
-                launch.assert_called_once()
-                command, = launch.call_args.args
-                self.assertEqual(command, [str(console), *argv])
-                cwd = Path(launch.call_args.kwargs.get('cwd') or Path.cwd())
-                self.assertEqual(cwd / command[-1], Path.cwd() / relative)
-
-    def test_console_without_argument_uses_its_own_config(self):
-        app = Path.cwd() / 'Portable installation'
-        console = app / 'Dom6ArenaBuild.exe'
         with patch.object(sys, 'frozen', True, create=True), \
-                patch.object(config, 'exe_path', return_value=console), \
-                patch.object(config, 'sibling_exe', return_value=console), \
-                patch.object(config, 'CONFIG_PATH', app / 'arena_config.json'), \
+                patch.object(entry, '_attach_console', return_value=True) as attach, \
                 patch.object(config, 'ensure_runtime_assets'), \
-                patch('dom6arena.arena_build.main') as build:
-            self.assertEqual(entry.main(['--build']), 0)
-            build.assert_called_once_with(app / 'arena_config.json')
+                patch('builtins.input') as wait, \
+                patch('dom6arena.arena_build.main', return_value={'game': 'Trial'}) as build:
+            self.assertEqual(entry.main(['--build', relative, '--keep-open']), 0)
+            attach.assert_called_once()
+            build.assert_called_once_with(relative)
+            wait.assert_called_once()
+
+    def test_failed_build_uses_default_config_and_reports_failure(self):
+        with patch.object(sys, 'stderr', new_callable=io.StringIO) as errors, \
+                patch.object(config, 'ensure_runtime_assets'), \
+                patch('dom6arena.arena_build.main', side_effect=SystemExit('missing turn')) as build:
+            self.assertEqual(entry.main(['--build']), 1)
+            build.assert_called_once_with(config.CONFIG_PATH)
+            self.assertIn('missing turn', errors.getvalue())
+
+    def test_setup_failure_stays_visible(self):
+        with patch.object(sys, 'stderr', new_callable=io.StringIO) as errors, \
+                patch.object(config, 'ensure_runtime_assets', side_effect=OSError('copy failed')), \
+                patch('builtins.input') as wait:
+            self.assertEqual(entry.main(['--build', '--keep-open']), 1)
+            self.assertIn('copy failed', errors.getvalue())
+            wait.assert_called_once()
