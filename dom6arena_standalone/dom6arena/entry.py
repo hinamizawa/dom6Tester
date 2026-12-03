@@ -34,7 +34,9 @@ def _forward_to_build_exe(argv: list[str]) -> bool:
     own = config.exe_path()
     if own is not None and own.name.lower() == build.name.lower():
         return False
-    kwargs = {'cwd': str(build.parent)}
+    # The companion path is absolute. Inherit the caller's working directory
+    # so relative config and scenario arguments keep their meaning.
+    kwargs = {}
     if sys.platform == 'win32':
         kwargs['creationflags'] = subprocess.CREATE_NEW_CONSOLE
     subprocess.Popen([str(build), *argv], **kwargs)

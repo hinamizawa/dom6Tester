@@ -135,3 +135,14 @@ class ArenaSourceTests(unittest.TestCase):
             widget.get.return_value = invalid
             with self.assertRaisesRegex(ValueError, 'mods'):
                 gui._json_value(widget, 'mods', [])
+
+    def test_observer_report_overrides_stale_own_nation(self):
+        # A saved manual selection can outlive the turn it referred to.
+        (self.local / 'observer.trn').rename(self.local / 'early_pyrene.trn')
+        cfg = {'arena': {'save': self.local.name, 'own_nation': 12},
+               'player': {}, 'enemy': {}}
+        self.assertIn('nation not found', build._own_nation_error(cfg))
+        cfg['player']['battle_province'] = cfg['enemy']['battle_province'] = 2
+        self.assertIsNone(build._own_nation_error(cfg))
+        cfg.update(player={}, enemy={}, battle={'province': 2})
+        self.assertIsNone(build._own_nation_error(cfg))

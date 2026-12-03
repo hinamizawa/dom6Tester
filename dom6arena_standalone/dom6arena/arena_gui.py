@@ -574,18 +574,18 @@ class ArenaGui:
         rep = state['reports'][index]
         labels = [f'攻方：{self._nat_name(rep["attacker"])}',
                   f'守方：{self._nat_name(rep["defender"])}']
+        # The displayed nation changes between reports. Preserve the role
+        # selected in this session before replacing the old labels.
+        current = state['side_map'].get(state['side_var'].get())
         state['side_map'] = {
             labels[0]: 'attacker', labels[1]: 'defender'}
         state['side_combo']['values'] = labels
-        current = state['side_map'].get(state['side_var'].get())
         if current is None:
             current = str(
                 (self.raw.get(section) or {}).get('battle_side')
                 or 'attacker')
-            if current not in ('attacker', 'defender'):
-                current = 'attacker'
-            state['side_var'].set(
-                labels[0] if current == 'attacker' else labels[1])
+        state['side_var'].set(
+            labels[1] if current == 'defender' else labels[0])
         self._set_battle_summary(section)
 
     def _set_battle_summary(self, section: str) -> None:

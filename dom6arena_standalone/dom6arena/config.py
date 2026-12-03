@@ -214,7 +214,10 @@ def workshop_dir() -> Path:
     The engine loads subscribed mods from here directly, so a save that names
     one is reproducible as long as the subscription is present.
     """
-    return game_dir().resolve().parents[1] / "workshop" / "content" / "2511500"
+    # A portable install can sit directly under a drive root. In that case
+    # the optional workshop lookup must still let local mod discovery run.
+    steamapps = game_dir().resolve().parent.parent
+    return steamapps / "workshop" / "content" / "2511500"
 
 
 def mod_flags(mods: list[str] | None) -> list[str]:
