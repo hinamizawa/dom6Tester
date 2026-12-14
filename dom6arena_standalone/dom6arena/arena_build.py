@@ -38,7 +38,7 @@ if __package__ in (None, ''):
     __package__ = 'dom6arena'
 
 from . import (assumptions, blesses, combined, config, defense, gamedata, moddata, newgame,
-               research, savecrc, saveedit, trn_parse)
+               research, runner, savecrc, saveedit, trn_parse)
 
 XOR = 0x4F
 STRIDE = saveedit.UNIT_TABLE_STRIDE
@@ -4846,9 +4846,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
               f'from the copied army')
     # A mount points at its rider's source uid (record +85).  If the rider is
     # not part of the copied set -- it fell this turn, it is another nation's
-    # unit, or it is the pretender record handled separately -- the engine
-    # aborts with "getfather: bad <uid>".  Drop only those orphan mounts; the
-    # province's real units are still copied as-is.
+    # unit, or it is the pretender record handled separately -- copying the
+    # mount would leave a dangling reference. Drop only those orphan mounts.
     uids = {r['uid'] for r in src_units}
     kept = []
     for r in src_units:
@@ -6940,6 +6939,7 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         raise SystemExit(missing)
     from collections import Counter
     tries = attempts
+    preparation_retries = []
     indepstr = 0
     last_count = -1
     for attempt in range(1, tries + 1):
@@ -7011,23 +7011,32 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
                 f'{result["game"]}: the host rejected inconsistent '
                 'commander/unit links ("unit2com inconsistency"); check the '
                 'configured nations and copied reports; not retrying')
-        if 'hostack 1' in log:
-            # The host rebuilt the designs from its own state and dropped part
-            # of a copied bless; write the source design back into ftherlnd and
-            # the turn files before the client opens the save.
-            result['patch_turn_files']()
-            field = cfg['arena'].get('battlefield') or {}
-            if 'pd' in field:
-                only = any(cfg.get(side, {}).get('pd_only')
-                           for side in ('player', 'enemy'))
-                defense.prepare(save, field, only)
-            assumptions.finalize(save, result)
-            if profiles:
-                actual_research = research.read_levels(save)
-                if any(actual_research[nation] != levels
-                       for nation, levels in expected_research.items()):
-                    raise RuntimeError('the preparation turn changed the requested research levels')
-        raw = config.save_dir(result['game']).joinpath('ftherlnd').read_bytes()
+        # A rejected world can leave missing or stale creation-time turns.
+        # Keep the reason before the next engine invocation replaces log.txt.
+        if failure := runner.host_failure(log):
+            print(f'  preparation attempt {attempt}/{tries} failed: {failure}')
+            if attempt == tries:
+                raise RuntimeError(f'{result["game"]}: preparation host failed '
+                                   f'after {tries} attempts ({failure})')
+            preparation_retries.append({'attempt': attempt, 'error': failure})
+            print('  recreating the arena and retrying')
+            continue
+
+        # The host rebuilt the designs from its own state and dropped part
+        # of a copied bless; write the source design back into ftherlnd and
+        # the turn files before the client opens the save.
+        result['patch_turn_files']()
+        field = cfg['arena'].get('battlefield') or {}
+        if 'pd' in field:
+            only = any(cfg.get(side, {}).get('pd_only')
+                       for side in ('player', 'enemy'))
+            defense.prepare(save, field, only)
+        assumptions.finalize(save, result)
+        if profiles:
+            actual_research = research.read_levels(save)
+            if any(actual_research[nation] != levels
+                   for nation, levels in expected_research.items()):
+                raise RuntimeError('the preparation turn changed the requested research levels')
         print('after host (as seen in each side\'s own .trn):')
         for nat_id, prov in ((result['player_nation'], pp),
                              (result['enemy_nation'], ep)):
@@ -7035,12 +7044,10 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
                 gamedata.nations()[nat_id].file_name_base + '.trn')
             seen = trn_parse.province_units(trn.read_bytes(), prov)
             print(f'  nation {nat_id} province {prov}: {len(seen)} units')
-        if 'hostack 1' in log:
-            return result
-        if attempt < tries:
-            print(f'  host did not advance (attempt {attempt}/{tries}); '
-                  f'recreating the arena and retrying')
-    raise RuntimeError(f'{result["game"]}: host failed {tries} times')
+        if preparation_retries:
+            result['preparation_retries'] = preparation_retries
+        return result
+    raise ValueError('attempts must be positive')
 
 
 if __name__ == '__main__':

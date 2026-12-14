@@ -78,6 +78,14 @@ python -B -X utf8 -m dom6arena web --game MyGame
 - 在 Windows 上, 「选择目录」、「选择程序」和「选择文件」按钮可调用 Python 自带的 Tk 文件选择器. 如果当前 Python 没有安装 Tk, 仍可直接输入或粘贴路径. Web 服务和命令行均可独立运行.
 - 这组 Web 功能已在 Windows 的 Dominions 6.40 回合格式上测试. 合并或筛选含神明的来源时, 每方只支持一位神明, 暂不支持带独立坐骑的神明. 此类配置可先移除相应单位再生成.
 
+## 游戏提示 `getfather: bad 4485`
+
+在 Windows 版 Dominions 6.40 中, 游戏读取测试局的 `ftherlnd` 时会检查一个固定标记. 读到的值与预期不符时会报这个错误. 4485 是标记值, 无法据此定位某个单位. 游戏进程和 Web 服务各自运行, 请按报错时的操作判断结果.
+
+- **生成战前存档时**, 程序会放弃本次失败的准备回合, 在重试次数内重建测试局. 如果随后成功, `batch_results.json` 中相应场次的 `preparation_retries` 会列出失败的尝试编号和原因. 也可以在 `attempt-*.log` 中查找 `getfather` 和后续的 `hostack 1`.
+- **自动结算时**, 如果游戏拒绝载入战前存档, 本场不会计入胜负. 查看出错的 `attempt-*.log` 和 `work/<测试局名>/run/log.txt`. 批量结算请核对已通过的场数和目标场数.
+- **点击「在游戏中打开」时**, 请查看这次打开生成的 `viewer-*/run/log.txt`. 如需反馈, 请提供游戏版本、系统、报错步骤和错误附近几行已隐去个人信息的日志. 请勿发送源回合、命令文件或整个输出目录.
+
 ## 命令行与配置
 
 在 `dom6arena_standalone` 目录中运行 `python -B -m dom6arena --help` 可查看命令列表. 例如, `python -B -m dom6arena nations --era 1` 列出早期国家. Web 界面自动生成独立的测试配置, 无需编辑 `arena_config.json`.

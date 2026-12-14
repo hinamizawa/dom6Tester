@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -63,6 +64,17 @@ def _read_log(settle: float = 0.4) -> str:
 
 def _ftherlnd(game: str) -> Path:
     return config.save_dir(game) / "ftherlnd"
+
+
+def host_failure(text: str) -> str | None:
+    """Keep the engine's world-load diagnostic even if the log also has a hostack."""
+    error = re.search(r"^[ \t]*(getfather: bad \d+)[ \t]*\r?$", text, re.MULTILINE)
+    if error:
+        return error[1]
+    codes = re.findall(r"^[ \t]*hostack[ \t]+(\d+)(?=\s|$)", text, re.MULTILINE)
+    if not codes:
+        return "missing hostack 1"
+    return None if codes[-1] == "1" else f"hostack {codes[-1]}"
 
 
 def host_turn(game: str, timeout: float = 180.0,

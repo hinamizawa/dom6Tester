@@ -463,7 +463,7 @@ def worker(job, attempt):
             flags.remove("--textonly")
             flags.extend(("--window", "--res", "640", "480", "--nosound", "--dbgfile"))
     newgame.NEWGAME_FLAGS.extend(("--norandres", "--nolvl9rest"))
-    runner.HOST_FLAGS.append("--dumpfights")
+    runner.HOST_FLAGS.extend(("--dumpfights", "--nocrashbox"))
     orders = read_orders(Path(request["source_turn"]).with_suffix(".2h")) if request.get("use_orders", True) else None
     orders_hash = hashlib.sha256(orders).hexdigest() if orders is not None else None
     if orders_hash != request["orders_hash"]:
@@ -481,6 +481,8 @@ def worker(job, attempt):
     result = {"game": name, "research": levels, "mode": request["mode"],
               "player": prepared["player_nation"], "enemy": prepared["enemy_nation"],
               "turn": struct.unpack_from("<I", (save / "ftherlnd").read_bytes(), 14)[0]}
+    if "preparation_retries" in prepared:
+        result["preparation_retries"] = prepared["preparation_retries"]
     field = values["arena"]["battlefield"]
     if "pd" in field:
         result["pd"] = {"level": field["pd"], "defender": field["defender"]}
@@ -495,8 +497,10 @@ def worker(job, attempt):
         elif prepared.get("player_scouts"):
             assumptions.verify_deployed(prepared["player_scouts"], moved)
         log, _ = runner.host_turn(name, mods=prepared["mods"])
-        if "hostack 1" not in log or research.read_levels(save) != levels:
-            raise ValueError("战斗结算失败或科研发生变化")
+        if failure := runner.host_failure(log):
+            raise ValueError(f"游戏在战斗结算时出错 ({failure}), 本场未计入结果")
+        if research.read_levels(save) != levels:
+            raise ValueError("战斗结算后科研发生变化")
         hosted_turn = struct.unpack_from("<I", (save / "ftherlnd").read_bytes(), 14)[0]
         if hosted_turn != result["turn"] + 1:
             raise ValueError("自动战斗没有推进到下一回合")
