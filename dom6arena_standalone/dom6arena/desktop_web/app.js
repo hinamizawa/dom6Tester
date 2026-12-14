@@ -96,7 +96,8 @@ for (const [side, label] of [["player", "我方"], ["enemy", "敌方"]]) {
     field.querySelector(".research").append(labelNode);
     inputs[name] = input;
   }
-  armies[side] = { side, nation, list, inputs, label, stamp, source: field.querySelector(".research-source") };
+  armies[side] = { side, nation, list, inputs, label, stamp, source: field.querySelector(".research-source"),
+    pretender: setupPretender(side, label, field) };
   on(nation, "change", () => {
     fillResearch(armies[side]);
     refreshProvince();
@@ -153,7 +154,16 @@ function pickInfo(pick) {
 
 // The backend reconstructs rosters from verified sources, so submit only the selection.
 function selectedPicks(key) {
-  return selections[key].map(({units, ...pick}) => pick);
+  const god = armies[key].pretender.selected;
+  return selections[key].map(({units, ...pick}) => {
+    // An independently selected god takes precedence over a source filter.
+    // Keep the underlying filter intact if the user later unticks the god.
+    if (god) {
+      const copy = units.find(unit => unit.uid === god.uid);
+      if (copy) pick.excluded = pick.excluded.filter(k => k !== copy.key);
+    }
+    return pick;
+  });
 }
 
 function setSource(key, loaded) {
@@ -398,7 +408,8 @@ function refreshLegend() {
 function selectedProvinces() {
   const selected = new Map();
   for (const [side, picks] of Object.entries(selections)) {
-    for (const {province} of picks) {
+    const god = armies[side].pretender.selected;
+    for (const {province} of god ? [...picks, god] : picks) {
       if (!selected.has(province)) selected.set(province, []);
       if (!selected.get(province).includes(side)) selected.get(province).push(side);
     }
@@ -558,6 +569,8 @@ function refreshArmies() {
     }
     panel.list.replaceChildren();
     const picks = selections[side];
+    panel.pretender.refresh(info, panel.nation.value);
+    pruneAdjustments(picks, panel.pretender.selected);
     const note = panel.list.nextElementSibling;
     const all = picks.flatMap(p => p.units);
     const ids = all.map(u => u.uid).filter(uid => uid != null);
@@ -573,7 +586,8 @@ function refreshArmies() {
       const item = element("li");
       const removed = pick.excluded.length ? ` · 已移除 ${pick.excluded.length}` : "";
       const title = pick.kind === "own" ? `现有军队 · ${pick.units.length} 个可选` : pick.title;
-      item.append(element("span", `T${pick.turn} · 省 ${pick.province} · ${title}${phase}${removed}`));
+      const edited = pick.adjustments?.length ? ` · 已调整 ${pick.adjustments.length} 人` : "";
+      item.append(element("span", `T${pick.turn} · 省 ${pick.province} · ${title}${phase}${removed}${edited}`));
       const edit = element("button", "筛选");
       on(edit, "click", () => editRoster(side, pick));
       item.append(edit);
@@ -588,7 +602,7 @@ function refreshArmies() {
   }
   battleOptions.refresh(turns.enemy);
   const ready = turns.player && turns.enemy;
-  id("preview").disabled = !ready || !(selections.player.length || selections.enemy.length);
+  id("preview").disabled = !ready || !Object.values(armies).some(a => selections[a.side].length || a.pretender.selected);
   id("start").disabled = running || !ready || !battleOptions.hasForce("player") || !battleOptions.hasForce("enemy");
   if (plane) paintPlane();
   render();
@@ -599,6 +613,9 @@ async function addPick() {
   const source = info, picks = selections[key];
   const choice = choices[Number(id("pick").value)];
   if (!choice) return;
+  if (armies[key].pretender.selected && Number(armies[key].nation.value) !== choice.nation) {
+    throw new Error("所选部队与已加入的神明不属于同一国家，请先取消神明参战");
+  }
   if (selections[key].some(p => p.nation !== choice.nation)) throw new Error("同一方的部队须来自同一国家");
   if (picks.some(p => p.province === choice.province && p.kind === choice.kind &&
       (choice.kind === "scout" || (p.sourceId === source.id && p.seq === choice.seq && p.copy === choice.copy)))) {
@@ -621,7 +638,7 @@ async function addPick() {
     pick.units = units;
     pick.excluded = units.filter(u => u.uid != null && excluded.has(u.uid)).map(u => u.key);
     picks.push(pick);
-    status(`${armies[key].label}已加入第 ${pick.turn} 回合省 ${pick.province} 的部队，点击「筛选」可移除单位`);
+    status(`${armies[key].label}已加入第 ${pick.turn} 回合省 ${pick.province} 的部队，点击「筛选」可移除单位或调整指挥官装备`);
   } finally {
     id("add").disabled = !choices.length;
   }
@@ -696,10 +713,12 @@ function request() {
       if (!Number.isInteger(level) || level < 0 || level > 9) throw new Error("科研等级须为 0–9");
       research[school] = level;
     }
-    if (selections[side].length && !selections[side].some(pick => pick.excluded.length < pick.units.length)) {
+    const pretender = panel.pretender.request();
+    if (!pretender && selections[side].length && !selections[side].some(pick => pick.excluded.length < pick.units.length)) {
       throw new Error(panel.label + "已移除全部单位，请重新筛选或移除部队来源");
     }
     body[side] = { nation, picks: selectedPicks(side), research };
+    if (pretender) body[side].pretender = pretender;
   }
   if (body.player.nation === body.enemy.nation) throw new Error("双方须选择不同的国家");
   body.pd = battleOptions.pd();
@@ -707,7 +726,7 @@ function request() {
   return body;
 }
 
-function drawResults(rows, nations) {
+function drawResults(rows, nations, itemNames) {
   const body = id("results");
   body.replaceChildren();
   for (const [index, result] of [...rows].sort((a, b) => a.attempt - b.attempt).entries()) {
@@ -737,7 +756,7 @@ function drawResults(rows, nations) {
     actions.className = "result-actions";
     if (result.sides) {
       const details = element("button", "战斗详情");
-      on(details, "click", () => showBattle(result, nations, index + 1));
+      on(details, "click", () => showBattle(result, nations, index + 1, itemNames));
       actions.append(details);
     }
     actions.append(result.retained === false ? element("span", "仅战报") : open);
@@ -792,6 +811,8 @@ function showLossTables(battle) {
         unit.lost <= 0 ? "—" : unit.gold_loss === null ? "未计价" : number.format(unit.gold_loss)]);
     }
     wrapper.append(table);
+    const leaders = battle.result.participants?.[side];
+    if (leaders?.length) wrapper.append(gearReport(leaders, battle.itemNames));
     container.append(wrapper);
   }
   const pd = battle.result.pd;
@@ -818,8 +839,8 @@ const causeLabels = {
   acid: "酸蚀", explicit: "日志明确记录", unknown: "死因未确认"
 };
 
-async function showBattle(result, nations, index) {
-  const battle = { result, nations, data: null };
+async function showBattle(result, nations, index, itemNames) {
+  const battle = { result, nations, itemNames, data: null };
   activeBattle = battle;
   id("battle-title").textContent = `第 ${index} 场 · ${nations[result.winner] ?? result.winner} 胜`;
   const url = new URL("battle-log", location.href);
@@ -921,7 +942,14 @@ async function run() {
   const body = request();
   const mode = id("mode").value;
   const nations = { ...turns.player.nations, ...turns.enemy.nations };
-  const turnSummary = key => [...new Set(body[key].picks.map(p => "T" + p.turn))].join(" + ") || "T" + turns[key].turn;
+  const itemNames = new Map(turns.player.catalog.map(item => [item.id, item.name]));
+  const turnSummary = key => {
+    const {picks, pretender} = body[key];
+    const sources = new Set(picks.map(p => "T" + p.turn));
+    if (!sources.size || pretender) sources.add("T" + turns[key].turn);
+    const edited = picks.reduce((n, p) => n + (p.adjustments?.length || 0), 0) + (pretender?.items ? 1 : 0);
+    return [...sources].join(" + ") + (pretender ? " · 神明参战" : "") + (edited ? ` · 调整 ${edited} 人` : "");
+  };
   const settings = [`我方 ${turnSummary("player")} · 敌方 ${turnSummary("enemy")}`,
     body.terrain === "sea" ? "海洋" : `测试省防 ${body.pd}`, id("assumption-summary").textContent].join(" · ");
   running = true;
@@ -936,7 +964,7 @@ async function run() {
     id("batch-summary").hidden = true;
     id("loss-chart").hidden = true;
     id("chart-trial").value = 1;
-    drawResults([], nations);
+    drawResults([], nations, itemNames);
     while (!done) {
       const next = await api("progress", { offset });
       offset = next.offset;
@@ -964,14 +992,14 @@ async function run() {
         if (event.cancelled) status("已取消，已完成的战报和选定存档已保留");
         else if (event.exit) status(error || "生成失败");
       }
-      if (next.events.some(event => event.result)) drawResults(rows, nations);
+      if (next.events.some(event => event.result)) drawResults(rows, nations, itemNames);
       if (mode === "batch" && summary?.average_losses) {
         drawBatchSummary(summary, body, nations, rows.length);
         showChart(rows, nations);
       }
       if (!done) await new Promise(resolve => setTimeout(resolve, 500));
     }
-    if (mode === "auto" && rows.length === 1) await showBattle(rows[0], nations, 1);
+    if (mode === "auto" && rows.length === 1) await showBattle(rows[0], nations, 1, itemNames);
   } finally {
     running = false;
     id("cancel").disabled = true;

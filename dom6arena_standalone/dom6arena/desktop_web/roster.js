@@ -33,13 +33,35 @@ function rosterSelection(picks, pick) {
       other.excluded = [...excluded];
     }
   }
-  return {rows, apply};
+  return {rows, apply, known};
+}
+
+// Changes belong to the resolved commander from one source. Never silently
+// transfer gear to a newer observation of the same unit.
+function pruneAdjustments(picks, god) {
+  if (!picks.some(pick => pick.adjustments?.length)) return;
+  const {known} = rosterSelection(picks);
+  let removed = 0;
+  for (const pick of picks) {
+    if (!pick.adjustments) continue;
+    const keep = pick.adjustments.filter(edit => {
+      const group = known.get(edit.uid);
+      return group?.winner === pick && !group.excluded && god?.uid !== edit.uid;
+    });
+    removed += pick.adjustments.length - keep.length;
+    if (keep.length) pick.adjustments = keep;
+    else delete pick.adjustments;
+  }
+  if (removed) status(`因来源或参战名单变更，已移除 ${removed} 位指挥官的装备或出战调整，请重新核对`);
 }
 
 function editRoster(side, pick) {
   const dialog = id("roster-dialog"), list = id("roster-list");
   const query = id("roster-query"), role = id("roster-role"), type = id("roster-type"), squad = id("roster-squad");
   const {rows, apply} = rosterSelection(selections[side], pick);
+  const god = armies[side].pretender.selected;
+  const independent = row => god && row.unit.uid === god.uid;
+  const adjustments = new Map((pick.adjustments || []).map(edit => [edit.key, edit]));
   const duplicates = rows.filter(row => row.group.records > 1).length;
   const names = new Map();
   for (const source of selections[side]) {
@@ -69,11 +91,13 @@ function editRoster(side, pick) {
   let matches, page = 0;
 
   function summary() {
-    const removed = rows.filter(row => row.group.excluded);
-    const contributing = rows.filter(row => !row.group.excluded && row.group.winner === pick).length;
-    id("roster-count").textContent = `匹配 ${matches.length} · 本来源采用 ${contributing} / ${rows.length} · 排除 ${removed.length}`;
+    const removed = rows.filter(row => !independent(row) && row.group.excluded);
+    const contributing = rows.filter(row => !independent(row) && !row.group.excluded && row.group.winner === pick);
+    const edited = contributing.filter(row => adjustments.has(row.unit.key)).length;
+    id("roster-count").textContent = `匹配 ${matches.length} · 本来源采用 ${contributing.length} / ${rows.length} · 排除 ${removed.length} · 调整 ${edited} 人`;
     const notes = [];
     if (duplicates) notes.push(`有 ${duplicates} 条重复记录，采用最新回合，同回合采用先加入的来源。勾选状态对同一单位的所有记录生效。`);
+    if (rows.some(independent)) notes.push("单独加入的神明只出战一次，在主面板中调整装备或取消参战。");
     if (pick.kind === "scout") {
       notes.push("侦察估计中的匿名单位按本次来源单独筛选。");
       if (side === "enemy" && removed.length) notes.push("应用排除会重置该省的手动人数。");
@@ -81,22 +105,28 @@ function editRoster(side, pick) {
     if (removed.some(row => row.unit.commander)) notes.push("排除指挥官不会排除其士兵。失去指挥的士兵可能无法出战。");
     if (removed.length === rows.length) notes.push("该来源未保留任何单位。");
     id("roster-note").textContent = notes.join(" ");
-    id("roster-include").disabled = id("roster-exclude").disabled = !matches.length;
+    id("roster-include").disabled = id("roster-exclude").disabled = !matches.some(row => !independent(row));
     id("roster-restore").disabled = !removed.length;
   }
 
-  function showPage() {
+  function showPage(keepPosition = false) {
+    const position = keepPosition ? list.scrollTop : 0;
     list.replaceChildren();
-    list.scrollTop = 0;
     if (!matches.length) list.append(element("p", "没有匹配的单位"));
-    for (const {unit, group} of matches.slice(page * pageSize, (page + 1) * pageSize)) {
-      const row = element("label"), checkbox = element("input");
+    for (const record of matches.slice(page * pageSize, (page + 1) * pageSize)) {
+      const {unit, group} = record, locked = independent(record);
+      const row = element("div"), choice = element("label"), checkbox = element("input");
       checkbox.type = "checkbox";
-      checkbox.checked = !group.excluded;
+      checkbox.checked = locked || !group.excluded;
+      checkbox.disabled = Boolean(locked);
       checkbox.addEventListener("change", () => {
         group.excluded = !checkbox.checked;
         if (role.value === "excluded") filter();
-        else summary();
+        else {
+          const button = row.querySelector(".edit-gear");
+          if (button) button.disabled = group.excluded;
+          summary();
+        }
       });
       const label = element("span", unit.commander && unit.commander !== unit.name ?
         `${unit.commander} · ${unit.name}` : unit.name);
@@ -106,13 +136,34 @@ function editRoster(side, pick) {
       if (unit.squad != null) info.push(`小队 ${unit.squad}`);
       if (unit.slots?.length) info.push(`统领小队 ${unit.slots.join("、")}`);
       label.append(element("small", info.join(" · ")));
-      row.append(checkbox, label);
-      if (group.records > 1) {
+      choice.append(checkbox, label);
+      row.append(choice);
+      if (locked) row.append(element("strong", "已单独加入神明"));
+      else if (group.records > 1) {
         const owner = group.winner;
         row.append(element("strong", owner === pick ? "重复 · 采用此记录" : `重复 · 采用 T${owner.turn} 省 ${owner.province}`));
       }
+      if (!locked && unit.commander && group.winner === pick) {
+        if (unit.equipment && unit.uid != null) {
+          const change = adjustments.get(unit.key);
+          const edit = element("button", gearLabel(unit, change));
+          edit.type = "button";
+          edit.className = "edit-gear";
+          edit.classList.toggle("changed", Boolean(change));
+          edit.disabled = group.excluded;
+          edit.setAttribute("aria-label", `${unit.commander} ID ${unit.uid} · ${edit.textContent}`);
+          edit.addEventListener("click", () => editGear(side, unit, pickInfo(pick), change, false, result => {
+            if (result.items || result.deploy) adjustments.set(unit.key, {key: unit.key, uid: unit.uid, ...result});
+            else adjustments.delete(unit.key);
+            if (role.value === "edited") filter();
+            else showPage(true);
+          }));
+          row.append(edit);
+        } else row.append(element("small", "装备未知"));
+      }
       list.append(row);
     }
+    list.scrollTop = position;
     id("roster-pages").hidden = matches.length <= pageSize;
     id("roster-page").textContent = `${page + 1} / ${Math.ceil(matches.length / pageSize)}`;
     id("roster-prev").disabled = page === 0;
@@ -122,9 +173,11 @@ function editRoster(side, pick) {
 
   function filter() {
     const text = query.value.trim().toLowerCase();
-    matches = rows.filter(({unit, group}) => {
+    matches = rows.filter(row => {
+      const {unit, group} = row;
+      if (role.value === "edited" && !adjustments.has(unit.key)) return false;
       if ((role.value === "commander" && !unit.commander) || (role.value === "troop" && unit.commander)) return false;
-      if ((role.value === "duplicate" && group.records < 2) || (role.value === "excluded" && !group.excluded)) return false;
+      if ((role.value === "duplicate" && group.records < 2) || (role.value === "excluded" && (independent(row) || !group.excluded))) return false;
       if ((type.value && String(unit.id) !== type.value) || (squad.value && String(unit.squad) !== squad.value)) return false;
       return !text || String(unit.id) === text || String(unit.uid ?? "") === text ||
         (unit.name + " " + unit.commander).toLowerCase().includes(text);
@@ -134,7 +187,7 @@ function editRoster(side, pick) {
   }
 
   function change(target, excluded) {
-    for (const {group} of target) group.excluded = excluded;
+    for (const row of target) if (!independent(row)) row.group.excluded = excluded;
     filter();
   }
 
@@ -150,6 +203,8 @@ function editRoster(side, pick) {
   bind(id("roster-cancel"), "click", () => dialog.close());
   bind(id("roster-apply"), "click", () => {
     apply();
+    if (adjustments.size) pick.adjustments = [...adjustments.values()];
+    else delete pick.adjustments;
     dialog.close();
     refreshArmies();
   });

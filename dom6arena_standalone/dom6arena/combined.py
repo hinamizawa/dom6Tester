@@ -85,8 +85,13 @@ def _normalize(rows):
             com = dict(name=unit.name, uid=uid, slots=[EMPTY] * 5, squads=[], tail=bytes(tail))
         if row['mounts']:
             spec.update(master=-2, rider=1)
-        records.append(dict(uid=uid, type=unit.id, hp=spec.get('hp'), pos=None,
-                            report_squad=squad(source, row.get('squad')), com=com, spec=spec))
+        record = dict(uid=uid, type=unit.id, hp=spec.get('hp'), pos=row.get('pos'),
+                      report_squad=squad(source, row.get('squad')), com=com, spec=spec)
+        if row.get('real_god'):
+            record['real_god'] = True
+        if 'intent' in row:
+            record['intent'] = row['intent']
+        records.append(record)
         for mount in row['mounts']:
             part = dict(mount, src_uid=mount_id, rider=0, master=uid)
             records.append(dict(uid=mount_id, type=part['type'], hp=part.get('hp'), pos=None,
@@ -123,14 +128,36 @@ def prepare(side, primary, orders=None, model=None):
         stats['excluded'] += excluded
     if changes:
         raise ValueError('不能修改直接可见的驻军或未选择的侦察报告')
+    if '_pretender' in side or any(p.get('adjustments') for p in picks):
+        from . import participants
+        participants.apply_selection(rows, picks, side, primary, orders)
     if not rows:
         raise ValueError('排除单位后部队为空, 请调整选择')
-    gods = [r for r in rows if r['id'] in gamedata.pretender_chassis()]
+    gods = [r for r in rows if r.get('real_god') or r['id'] in gamedata.pretender_chassis()]
     if len(gods) > 1:
         raise ValueError('合并的来源中有多位神明, 请只保留一位')
     if gods and gods[0]['mounts']:
         raise ValueError('合并来源暂不支持带独立坐骑的神明')
     return _normalize(rows), stats
+
+
+def assign_god_squads(raw, base, stride, count, com, rows, slots):
+    """Give a selected pretender only the troops in its surviving source squads."""
+    from . import arena_build as build
+
+    groups = []
+    largest = max((v for i in range(count)
+                   if (v := struct.unpack_from('<I', raw, base + i * stride + 28)[0]) != EMPTY),
+                  default=0)
+    for squad in com['squads']:
+        members = [slots[r['report_index']] for r in rows
+                   if not r['com'] and r.get('report_squad') == squad]
+        if members:
+            largest += 1
+            for off in members:
+                struct.pack_into('<I', raw, off + 28, largest)
+            groups.append((largest, members, squad))
+    return build._squad_slots(groups, com['slots']) if groups else []
 
 
 def check_staged(raw, base, stride, slots, specs, selected, splices, god=None):

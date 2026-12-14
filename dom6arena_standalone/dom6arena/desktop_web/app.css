@@ -238,6 +238,14 @@ h3 { font-size: 18px; margin: 0; }
 .turn-shelf { margin: 0 14px 9px; font-size: 13px; color: var(--muted); }
 #source-view { min-width: 90px; flex: 1; }
 .merge-note { display: block; color: var(--accent); margin: 5px 0; }
+.pretender { margin: 2px 0 8px; padding: 6px 0; border-block: 1px solid var(--line); }
+.pretender .bar { justify-content: space-between; }
+.pretender .bar label, #gear-deploy-row { display: flex; gap: 6px; align-items: center; margin: 0; cursor: pointer; }
+.pretender input, #gear-deploy { margin: 0; min-height: 16px; width: 16px; accent-color: var(--accent); }
+.pretender-info { display: block; margin-top: 3px; overflow-wrap: anywhere; }
+.army:has(.pretender-toggle:checked) .picks:empty::before { content: "神明单独出战"; color: var(--accent); }
+.edit-gear, .pretender-gear { flex: none; min-height: 26px; padding: 2px 6px; font-size: 12px; }
+button.changed { color: var(--accent); border-color: #789287; background: #e3ede5; font-weight: 600; }
 .army .picks li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .army .picks li { gap: 4px; }
 .turn-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
@@ -294,12 +302,10 @@ h3 { font-size: 18px; margin: 0; }
 .roster-actions { font-size: 13px; }
 #roster-restore, #roster-apply { margin-left: auto; }
 #roster-list { border: 1px solid var(--line); overflow-y: auto; min-height: 85px; max-height: 48vh; background: #fcfaf2; }
-#roster-list label {
-  display: flex; align-items: center; gap: 10px; padding: 7px 10px; margin: 0;
-  cursor: pointer; overflow-wrap: anywhere;
-}
-#roster-list label + label { border-top: 1px solid #e4dfcd; }
-#roster-list label:hover { background: #f0eddf; }
+#roster-list > div { display: flex; align-items: center; gap: 8px; padding-right: 9px; overflow-wrap: anywhere; }
+#roster-list label { flex: 1; display: flex; align-items: center; gap: 10px; padding: 7px 0 7px 10px; margin: 0; cursor: pointer; }
+#roster-list > div + div { border-top: 1px solid #e4dfcd; }
+#roster-list > div:hover { background: #f0eddf; }
 #roster-list input { width: 17px; min-height: 17px; flex: none; margin: 0; padding: 0; accent-color: var(--accent); }
 #roster-list input:not(:checked) + span { text-decoration: line-through; color: var(--muted); }
 #roster-list small { display: block; margin-top: 2px; }
@@ -308,8 +314,30 @@ h3 { font-size: 18px; margin: 0; }
 #roster-note { font-size: 13px; line-height: 1.5; }
 #roster-note:empty { display: none; }
 #roster-pages { justify-content: center; font-size: 12px; }
+#gear-dialog { width: min(690px, calc(100% - 22px)); max-height: 92vh; }
+#gear-dialog[open] { display: flex; flex-direction: column; gap: 11px; }
+#gear-person { margin: 0; color: var(--accent); overflow-wrap: anywhere; }
+#gear-filters { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
+#gear-filters input, #gear-slots select { width: 100%; min-width: 0; }
+#gear-slots { display: grid; gap: 10px 14px; grid-template-columns: repeat(2,minmax(0,1fr)); padding: 10px; overflow-y: auto; min-height: 70px;
+  border: 1px solid var(--line); background: #f0eddf; }
+#gear-slots:empty { display: none; }
+#gear-slots label { margin: 0; font-size: 13px; min-width: 0; align-content: start; grid-template-columns: minmax(0,1fr); }
+#gear-slots label.changed { color: var(--accent); font-weight: 600; }
+#gear-slots label.changed select { border-color: #789287; }
+#gear-slots small { overflow-wrap: anywhere; font-weight: 400; }
+#gear-note { font-size: 13px; line-height: 1.5; }
+#gear-apply { margin-left: auto; }
+.gear-report { padding: 7px 12px; border-top: 1px solid var(--line); font-size: 13px; }
+.gear-report summary { color: var(--accent); cursor: pointer; }
+.gear-report ul { margin: 5px 0; padding-left: 15px; }
+.gear-report small { margin-left: 12px; }
 @media (max-width: 670px) {
   #roster-filters { grid-template-columns: 3fr 2fr; }
   #roster-dialog { padding: 10px; }
   #roster-dialog button { padding-inline: 5px; }
+  #roster-list strong { max-width: 23%; }
+  #gear-dialog { padding: 10px; }
+  #gear-slots { grid-template-columns: minmax(0,1fr); }
+  .gear-actions button { padding-inline: 5px; }
 }

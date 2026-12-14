@@ -80,7 +80,12 @@ async function openFormation() {
   const version = ++formationVersion;
   const attacker = id("attacker").value, defender = attacker === "player" ? "enemy" : "player";
   const order = [attacker,defender];
-  const payload = { ...sourceIds(), attacker, player: selectedPicks("player"), enemy: selectedPicks("enemy") };
+  const pretenders = {};
+  for (const side of order) {
+    const pretender = armies[side].pretender.request();
+    if (pretender) pretenders[side] = pretender;
+  }
+  const payload = { ...sourceIds(), attacker, player: selectedPicks("player"), enemy: selectedPicks("enemy"), pretenders };
   const names = order.map(side => {
     const nation = armies[side].nation.value;
     return (turns[side].nations[nation] ?? armies[side].label) + " · T" + turns[side].turn;
@@ -108,7 +113,7 @@ async function openFormation() {
         for (const mark of source.marks) {
           const key = [side,mark.x,mark.y].join('/');
           if (!groups.has(key)) groups.set(key,{side,label,right:i===1,x:mark.x,y:mark.y,marks:[]});
-          groups.get(key).marks.push(mark);
+          groups.get(key).marks.push(source.pretender ? {...mark, name: "神明 " + mark.name} : mark);
         }
       }
     }

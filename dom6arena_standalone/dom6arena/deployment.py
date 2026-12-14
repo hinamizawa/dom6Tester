@@ -39,11 +39,12 @@ def placements(records, unknown, province, attacking):
                                x=struct.unpack_from("b", tail, 152 + slot)[0],
                                y=struct.unpack_from("b", tail, 157 + slot)[0],
                                count=sum(troops.values()), units=dict(troops)))
-        stays = not groups and attacking
+        stays = not groups and attacking and not com.get("deploy")
         if stays:
             held += 1
-        marks.append(dict(kind="commander", name=com["name"], province=province,
-                          x=x, y=y, count=1, held=stays, units={unit_name(kind): 1}))
+        if not com.get("separate_mark"):
+            marks.append(dict(kind="commander", name=com["name"], province=province,
+                              x=x, y=y, count=1, held=stays, units={unit_name(kind): 1}))
         marks.extend(groups)
     unattached = sum(sum(types.values()) for types in squads.values())
     return dict(marks=marks, unknown=unknown, held=held + (unattached if attacking else 0),
@@ -52,6 +53,7 @@ def placements(records, unknown, province, attacking):
 
 def preview(turn, query, engine=None):
     from .desktop_backend import orders_match, source_mod_roots, source_mods
+    from . import equipment, participants
     raw = turn.read_bytes()
     if hashlib.sha256(raw).hexdigest() != query["hash"]:
         raise ValueError("回合文件已更新，请重新读取存档")
@@ -60,12 +62,23 @@ def preview(turn, query, engine=None):
     names = [path.name for path in mods]
     installed = {path.name: [path] for path in mods}
     moddata.apply(names, installed)
+    equipment.configure(mods)
     build.ITEM_MAX_ID = build._item_max_from_mods(names, installed)
     orders_path = turn.with_suffix(".2h")
     orders = orders_path.read_bytes() if query.get("use_orders", True) and orders_path.is_file() else b""
     stale_orders = bool(orders and not orders_match(raw, orders))
     if stale_orders:
         orders = b""
+    if "god" in query:
+        choice = query["god"]
+        if type(choice) is int:
+            return participants.describe_god(raw, choice, orders)
+        side = query["side"]
+        god = participants.current_god(raw, choice["nation"], orders)
+        participants.check_god(god, choice)
+        group = placements([(god["id"], dict(god["com"], name=god["commander"], deploy=True), None)],
+                           0, god["province"], side == query["attacker"])
+        return {side: [dict(group, pretender=True)], "stale_orders": stale_orders}
     if "describe" in query:
         return {"units": roster.describe(raw, query["describe"], orders), "stale_orders": stale_orders}
     result = {"stale_orders": stale_orders}
@@ -75,11 +88,23 @@ def preview(turn, query, engine=None):
             province = pick["province"]
             rows = roster.records(raw, pick, orders if side == "player" else None)
             excluded, = roster.exclusions([pick], [rows], [0])
-            kept = [row for row in rows if row["key"] not in excluded]
+            kept = [row for row in rows if row["key"] not in excluded
+                    and ("_god_uid" not in pick or row["uid"] != pick["_god_uid"])]
+            edits = {edit["uid"] for edit in pick.get("adjustments", []) if edit.get("deploy")}
+            for row in kept:
+                if row.get("com") and row["uid"] in edits:
+                    row["com"] = dict(row["com"], deploy=True)
             if pick["kind"] == "scout" and not any("spec" in row for row in rows):
                 sources.append(dict(province=province, scout=True, marks=[], unknown=len(kept)))
                 continue
             records = [(row["id"], row["com"], row["squad"]) for row in kept]
+            # The independent marker already represents the god. Still group
+            # troops from its own current province under its original orders.
+            if pick.get("_god_current") and any(row["uid"] == pick["_god_uid"]
+                                                and row["key"] not in excluded for row in rows):
+                god = participants.current_god(raw, pick["nation"], orders if side == "player" else None)
+                records.append((god["id"], dict(god["com"], name=god["commander"],
+                                                deploy=True, separate_mark=True), None))
             sources.append(dict(province=province, **placements(records, 0, province, side == query["attacker"])))
         result[side] = sources
     return result

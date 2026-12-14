@@ -1,0 +1,134 @@
+"""Source selection, commander identity, equipment writes and replay acceptance."""
+
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from dom6arena import arena_build as build, combined, deployment, desktop_backend as backend
+from dom6arena import participants, pretenders
+
+
+def leader(uid=31, kind=251):
+    return dict(id=kind, uid=uid, key=f"u{uid}", commander="Raven", source_index=0,
+                spec={"type": kind}, mounts=[], squad=None, province=4, pos=50,
+                com=dict(uid=uid, name="Raven", tail=bytes(build.COM_TAIL), squads=[], slots=[0xffffffff] * 5))
+
+
+def gear(slot=15, iid=231):
+    items = [0] * 23
+    items[slot] = iid
+    return items
+
+
+class ParticipantTests(unittest.TestCase):
+    def test_solo_gods_are_side_specific_and_do_not_require_a_province(self):
+        def side(nation):
+            return dict(nation=nation, picks=[], research={}, pretender=dict(nation=nation, uid=nation + 10))
+        request = dict(player=side(79), enemy=side(67), attacker="enemy", terrain="plains",
+                       turn_name="p.trn", enemy_turn_name="e.trn", separate_enemy=True)
+        cfg = backend.arena_parameters(request, "Arena", Path("Source"), [], Path("job"))
+        for key in ("player", "enemy"):
+            self.assertTrue(cfg[key]["_combine"])
+            self.assertEqual(cfg[key]["_pretender"], request[key]["pretender"])
+            self.assertNotIn("pd_only", cfg[key])
+        request["enemy"]["pretender"] = request["player"]["pretender"]
+        with self.assertRaisesRegex(ValueError, "神明"):
+            backend.arena_parameters(request, "Arena", Path("Source"), [], Path("job"))
+
+    def test_nation_tag_precedes_coincidental_terminator(self):
+        raw = bytearray(5600)
+        for offset, nation, level in ((900, 67, 5), (4800, 79, 2)):
+            struct.pack_into("<I", raw, offset - 618, nation)
+            raw[offset - 20:offset] = b"\xff" * 20
+            raw[offset:offset + 6] = build._enc("Raven") + b"O"
+            raw[offset + 6] = level
+        self.assertEqual(build._god_slots(raw, "Raven", 79)["blurb"], 4800)
+        self.assertEqual(build._path_vector(raw, "Raven", 79)[0], 2)
+        self.assertEqual(build._path_vector(raw, "Raven", 67)[0], 5)
+
+    def test_selected_god_replaces_duplicate_and_keeps_same_name_commander(self):
+        side = dict(nation=79, _pretender=dict(uid=31, nation=79))
+        rows = [leader(), leader(44, 35)]
+        picks = [dict(_primary=True, kind="own", adjustments=[
+            dict(key="u44", uid=44, original=[0] * 23, items=gear(), deploy=True)])]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(participants, "current_god", return_value=leader()):
+            source = Path(tmp) / "test.trn"
+            source.write_bytes(b"test")
+            participants.apply_selection(rows, picks, side, source, None)
+        records = combined._normalize(rows)
+        self.assertEqual(len(records), 2)
+        intents = participants.bind(records, records[1], 173, [0], [records[0]["spec"]], 0, 173)
+        self.assertEqual([(r["uid"], r["source_uid"], r["pretender"], r["hp_delta"]) for r in intents],
+                         [(1, 44, False, 4), (2, 31, True, 0)])
+        self.assertEqual(rows[0]["com"]["tail"], bytes(build.COM_TAIL))
+
+    def test_excluded_merged_or_stale_edits_are_rejected(self):
+        edit = dict(uid=31, key="u31", items=gear(), original=[0] * 23)
+        for rows, changes in (([], [edit]), ([leader()], [dict(edit, uid=32)]),
+                              ([leader()], [dict(edit, original=gear())]), ([leader()], [edit, edit]),
+                              ([leader()], [dict(edit, items=gear(0))])):
+            with self.assertRaises(ValueError):
+                participants.apply_selection(rows, [dict(adjustments=changes)], {}, None, None)
+
+    def test_god_squads_preserve_slots_and_skip_unrelated_troops(self):
+        raw = bytearray(3 * 173)
+        struct.pack_into("<I", raw, 28, 5)
+        com = {"squads": [3], "slots": [0xffffffff, 0xffffffff, 3, 0xffffffff, 0xffffffff]}
+        rows = [dict(report_index=i, report_squad=squad, com=None) for i, squad in enumerate((3, 9))]
+        slots = combined.assign_god_squads(raw, 0, 173, 3, com, rows, [173, 346])
+        self.assertEqual(slots[2], 6)
+        self.assertEqual(struct.unpack_from("<I", raw, 173 + 28)[0], 6)
+        self.assertEqual(struct.unpack_from("<I", raw, 346 + 28)[0], 0)
+
+    def test_solo_deploy_requires_a_real_commander_and_explicit_consent(self):
+        raw = bytearray(173)
+        struct.pack_into("<H", raw, 36, 4)
+        struct.pack_into("<H", raw, 64, 79)
+        raw += build._com_record(31, "Raven", 1, [], bytes(build.COM_TAIL))
+        raw += bytes(8)  # data after the commander chain
+        with tempfile.TemporaryDirectory() as tmp, patch.object(build, "_ftherlnd_unit_table", return_value=(0, 173, 1)):
+            save = Path(tmp)
+            (save / "ftherlnd").write_bytes(raw)
+            for placeholder, force in ((None, []), (1, [1]), (None, [2])):
+                with self.assertRaises(ValueError):
+                    backend.deploy(save, 79, 4, 3, placeholder, force)
+                self.assertEqual((save / "ftherlnd").read_bytes(), raw)
+            self.assertEqual(backend.deploy(save, 79, 4, 3, None, [1]), ({1}, 1, 0))
+        com = leader()["com"]
+        self.assertEqual(deployment.placements([(251, com, None)], 0, 3, True)["held"], 1)
+        self.assertEqual(deployment.placements([(251, dict(com, deploy=True), None)], 0, 3, True)["held"], 0)
+
+    def test_unchanged_opponent_cannot_wear_a_second_copy_of_an_artifact(self):
+        raw = bytearray(346)
+        for i, nation in enumerate((67, 79)):
+            struct.pack_into("<H", raw, i * 173 + 36, 3 + i)
+            struct.pack_into("<H", raw, i * 173 + 64, nation)
+            tail = struct.pack("<23H", *gear(17, 436)) + bytes(build.COM_TAIL - 46)
+            raw += build._com_record(5 + i, "Raven", i + 1, [], tail)
+        raw += bytes(8)
+        result = dict(player_nation=79, enemy_nation=67, player_province=4, enemy_province=3,
+                      placeholder_gods={79: None, 67: None},
+                      participants={"player": [dict(items=gear(17, 436), original=[0]*23)], "enemy": []})
+        with self.assertRaisesRegex(ValueError, "唯一"):
+            participants._check_artifacts(raw, (0, 173, 2), result)
+
+    def test_replay_rejects_missing_leader_wrong_items_or_hp(self):
+        entry = dict(uid=1, name="Raven", type=251, items=gear(), participated=True, hp=15, hp_delta=4)
+        snap = dict(province=3, type=251, hp=15)
+        record = dict(uid=1, tail=struct.pack("<23H", *gear()))
+        with patch.object(build, "_battle_com_candidates", return_value=[record]), \
+                patch.object(build, "_scan_vcr_snapshots", return_value={1: snap}):
+            def verify():
+                participants.verify(b"", {"vcr": 0, "bcd": 0}, 3, {79: [entry]})
+            verify()
+            for change in (dict(hp=14), dict(items=gear(17, 318)), dict(participated=False), dict(type=158)):
+                with patch.dict(entry, change), self.assertRaises(ValueError):
+                    verify()
+
+    def test_names_outside_ascii_can_be_verified_by_uid(self):
+        name = "王羽".encode("utf8").decode("latin1")
+        data = bytes(173) + build._com_record(31, name, 1, [], bytes(build.COM_TAIL)) + bytes(8)
+        self.assertEqual(build._find_com(data, 0, 173, 1, 1)[3], name)
+        self.assertEqual(pretenders.named_commander(data, name, 1)["comid"], 31)

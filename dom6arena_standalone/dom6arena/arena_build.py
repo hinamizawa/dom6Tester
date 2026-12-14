@@ -445,12 +445,18 @@ def _god_slots(buf: bytes, name: str, nation: int | None = None,
     if blurbs:
         choice = blurbs[0]
         if nation is not None and len(blurbs) > 1:
+            # The name terminator 0x4f can look like nation 79. Prefer the
+            # actual owner field over a coincidental integer near the name.
+            tagged = [b for b in blurbs if b >= 618
+                      and struct.unpack_from('<I', buf, b - 618)[0] == nation]
             gaps = [b - a for a, b in zip(blurbs, blurbs[1:]) if b > a]
             window = min(gaps) // 2 if gaps else 1900
             ranked = [(d, b) for b in blurbs
                       if (d := _blurb_owner_distance(buf, b, nation,
                                                      window)) is not None]
-            if ranked:
+            if len(tagged) == 1:
+                choice = tagged[0]
+            elif ranked:
                 choice = min(ranked)[1]
         found['blurb'] = choice
     if name_records:
@@ -548,7 +554,7 @@ def _pretender_uid(raw: bytes, name: str, uids: set[int]) -> int | None:
                 return uid
 
 
-def _path_vector(buf: bytes, name: str) -> bytes:
+def _path_vector(buf: bytes, name: str, nation: int | None = None) -> bytes:
     """The 9 byte magic-path vector stored right after a pretender's blurb.
 
     A save can hold several occurrences of the name behind a run of ff, e.g. a
@@ -563,9 +569,9 @@ def _path_vector(buf: bytes, name: str) -> bytes:
     while pos >= 0:
         if buf[pos - 20:pos] == b'\xff' * 20:
             vec = buf[pos + len(pat):pos + len(pat) + 9]
-            if len(vec) == 9 and any(vec):
+            if nation and pos >= 618 and struct.unpack_from('<I', buf, pos - 618)[0] == nation:
                 return vec
-            if not fallback:
+            if not fallback or (len(vec) == 9 and any(vec) and not any(fallback)):
                 fallback = vec
         pos = buf.find(pat, pos + 1)
     return fallback
@@ -585,7 +591,7 @@ def _copy_pretender(raw: bytearray, src: bytes, old: str, new: str,
     old_bytes = bytes(raw)
     old_slots = _god_slots(old_bytes, old, nation=nation,
                            uid_nation=uid_nation)
-    new_slots = _god_slots(src, new)
+    new_slots = _god_slots(src, new, nation, _uid_nation_map(src))
     for slot in ('blurb', 'name_record'):
         if slot not in old_slots or slot not in new_slots:
             raise ValueError(f'pretender {slot} not found (old={old}, new={new})')
@@ -689,7 +695,7 @@ def _live_block(buf: bytes, rec_pos: int, design: bytes) -> tuple[int, int]:
 
 
 def _retag_trn_god(buf: bytearray, god_name: str, god_type: int,
-                   nation: int) -> int:
+                   nation: int, uid_nation=None) -> int:
     """Set the pretender's unit type inside a .trn.
 
     The client draws the pretender from its unit record in the turn file, and
@@ -709,7 +715,7 @@ def _retag_trn_god(buf: bytearray, god_name: str, god_type: int,
     """
     if not god_name or not god_type:
         return 0
-    slot = _god_slots(bytes(buf), god_name).get('name_record')
+    slot = _god_slots(bytes(buf), god_name, nation, uid_nation).get('name_record')
     if slot is None:
         return 0
     uid_pos = slot + len(_enc(god_name)) + 1
@@ -733,7 +739,7 @@ def _retag_trn_god(buf: bytearray, god_name: str, god_type: int,
 
 
 def _force_pretender_alive(buf: bytearray, nation: int, god_name: str,
-                           trn: bool) -> int:
+                           trn: bool, uid_nation=None) -> int:
     """Mark this nation's pretender alive so incarnate blesses stay active.
 
     Incarnate-only blesses are inactive "while the pretender is dead" (the
@@ -748,7 +754,7 @@ def _force_pretender_alive(buf: bytearray, nation: int, god_name: str,
     data = bytes(buf)
     changed = 0
     if trn:
-        slot = _god_slots(data, god_name).get('name_record')
+        slot = _god_slots(data, god_name, nation, uid_nation).get('name_record')
         if slot is None:
             return 0
         uid_pos = slot + len(_enc(god_name)) + 1
@@ -1222,7 +1228,7 @@ def _h2_add_commanders(
         path: Path,
         commanders: list[tuple[int, str, int, list[int], bytes]],
         god_unit: int | None = None,
-        god_tail: bytes | None = None) -> None:
+        god_tail: bytes | None = None, god_squads: list[int] | None = None) -> None:
     """Append extra commander records behind a side's own god record.
 
     ``_write_arena_h2`` rewrites the whole record of a *transplanted* god.
@@ -1265,7 +1271,7 @@ def _h2_add_commanders(
         # record is rewritten with the current id even when the tail is
         # unchanged.
         god_rec = _com_record(
-            god_com['comid'], god_com['name'], god_unit or god_com['uid'], [],
+            god_com['comid'], god_com['name'], god_unit or god_com['uid'], god_squads or [],
             god_com['tail'] if god_tail is None else god_tail,
             keep_layout=True)
         raw = (raw[:god_com['start']] + god_rec
@@ -4058,7 +4064,7 @@ def _find_com(data: bytes, base: int, stride: int, count: int, uid: int,
                 print(f'  _find_com: bad name at pos {pos}')
             return None
         letters = sum(1 for c in name if 32 <= c < 127)
-        if letters < 1 or len(name) - letters > 2:
+        if (letters < 1 or len(name) - letters > 2) and not _printable_utf8(name):
             if verbose:
                 print(f'  _find_com: non-printable name {name!r} at pos {pos}')
             return None
@@ -4075,6 +4081,14 @@ def _find_com(data: bytes, base: int, stride: int, count: int, uid: int,
             mark = ' ***' if u == uid else ''
             print(f'    com {comid:3d} uid {u:3d} {n!r} @ {p}{mark}')
     return None
+
+
+def _printable_utf8(name: bytes) -> bool:
+    """A real UTF-8 commander name can contain many non-ASCII bytes."""
+    try:
+        return name.decode('utf8').isprintable()
+    except UnicodeDecodeError:
+        return False
 
 
 def _scrub_commanders(raw: bytearray, base: int, stride: int, count: int,
@@ -4133,7 +4147,7 @@ def _scrub_commanders(raw: bytearray, base: int, stride: int, count: int,
         if not name or len(name) > 64:
             break
         letters = sum(1 for c in name if 32 <= c < 127)
-        if letters < 1 or len(name) - letters > 2:
+        if (letters < 1 or len(name) - letters > 2) and not _printable_utf8(name):
             break
         comid = struct.unpack_from('<I', data, pos)[0]
         if comid < 0x80000000:
@@ -5035,7 +5049,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
         selected, merged['enemy'] = combined.prepare(
             enemy_cfg, enemy_trn_path if enemy_dir is not None else trn_path, model=model)
         enemy_report_records = [dict(row, comp_index=i) for i, row in enumerate(selected)]
-        enemy_comp = [r['type'] if r['type'] in gamedata.pretender_chassis()
+        enemy_comp = [r['type'] if r.get('real_god') or r['type'] in gamedata.pretender_chassis()
                       else r['spec'] for r in selected]
         enemy_comp.extend({'type': row['id'], 'assumed': 'extra'}
                           for row in model['extra'] for _ in range(row['count']))
@@ -5156,7 +5170,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
         old = {}   # nation -> (old name, old path vector)
         for arena_nation, god_name in names:
             old_name = _design_for(bytes(buf), arena_nation)['god']
-            old[arena_nation] = (old_name, _path_vector(buf, old_name))
+            old[arena_nation] = (old_name, _path_vector(buf, old_name, arena_nation))
         out = buf
         for arena_nation, god_name in names:
             old_name = old[arena_nation][0]
@@ -5204,9 +5218,13 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
         skip_lo, skip_hi = (0, 0) if unit_table is None else (
             unit_table[0], unit_table[0] + unit_table[1] * unit_table[2])
         for arena_nation, god_name in names:
+            # A name-based sweep cannot distinguish identically named gods.
+            # Their nation-specific records were handled above.
+            if sum(name == god_name for _, name in names) > 1:
+                continue
             old_vec = old[arena_nation][1]
             new_vec = _path_vector(pretender_raw.get(arena_nation, src_raw),
-                                   god_name)
+                                   god_name, arena_nation)
             # A source save that only has the nation's design record (an AI
             # nation) carries no blurb, so its path vector is unknown; keep
             # the old one instead of zeroing it.  An all-zero old vector is
@@ -5306,7 +5324,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
                      or trn_parse.pretender_type(src_raw, src_name,
                                                  chassis=own_chassis))
     player_report_god = next((d for d in player_report_detail
-                              if d and d['type'] in own_chassis), None)
+                              if d and (d.get('real_god') or d['type'] in own_chassis)), None)
     src_god_type = (player_report_god['type']
                     if player_report_god is not None else save_god_type)
     god_type = src_god_type
@@ -5444,7 +5462,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
     # script), so it is preferred over the scout report.
     enemy_report_god = next(
         (d for d in enemy_report_records
-         if d and d['type'] in gamedata.pretender_chassis()), None)
+         if d and (d.get('real_god') or d['type'] in gamedata.pretender_chassis())), None)
     enemy_god_com: dict | None = None
     reported_god = None            # scout report sighting
     # Cross-save: the enemy's own .trn/.2h knows its pretender chassis, so a
@@ -5474,7 +5492,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
         unit = gamedata.units().get(enemy_god_type)
         label = (f'{enemy_god_type} ({unit.name})' if unit
                  else str(enemy_god_type))
-        if enemy_god_type not in gamedata.pretender_chassis():
+        if (enemy_god_type not in gamedata.pretender_chassis()
+                and not (enemy_report_god and enemy_report_god.get('real_god'))):
             raise ValueError(
                 f'enemy.pretender {label} is not a pretender chassis; '
                 'the engine removes non-god-class units swapped into the '
@@ -5719,11 +5738,14 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
                          player_prov, own_nation)
         print(f'  player pretender record copied from source save '
               f'(uid {src_god_rec["uid"]})')
+    if enemy_report_god and enemy_report_god.get('real_god'):
+        _copy_god_record(raw, e_god, enemy_raw, enemy_report_god,
+                         enemy_prov, enemy_nation.id)
 
     # A forged pretender would join the defense simply by standing in the
     # battlefield. Leave unselected defending gods at their own capital.
     player_god_prov = player_prov
-    if 'pd' in field:
+    if 'defender' in field:
         if (field['defender'] == own_nation and src_god_rec is None
                 and player_report_god is None and not player_pretender):
             player_god_prov = player_start
@@ -6167,7 +6189,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
     stamped: dict[int, list[int]] = {}
     taken: set[int] = set()
     max_squad = 0
-    if enemy_report_records and scrubbed:
+    if enemy_report_records:
         slots_by_index = {i: off
                           for i, off in enumerate(e_used[1:1 + len(enemy_specs)])}
         uid_at = {r['uid']: r for r in enemy_report_records}
@@ -6446,8 +6468,9 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
                   f'(id {spec["id"]}) as com {comid}: '
                   f'paths {_path_text(spec["paths"])}')
 
+    god_squads = {'player': [], 'enemy': []}
     if enemy_god_com is not None:
-        # The enemy god came from a battle report: its com record holds the
+        # The enemy god came from a battle report or the selected turn. It holds the
         # battle-time equipment, carried gems, magic paths, script and the
         # squads it led.  Keep the arena's forged god identity (name and unit
         # id) and take the whole tail plus the source formation, exactly like
@@ -6492,6 +6515,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
                                in zip(new_squads, plan)],
                               enemy_god_com.get('slots') or [])
                  if plan else [])
+        god_squads['enemy'] = slots
         com_splices.append((c_start, c_uidpos + COM_BODY,
                             _com_record(comid, name, e_god_uid, slots,
                                         bytes(tail), keep_layout=bool(plan))))
@@ -6571,11 +6595,15 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
                 # unit reference, so only a reference we actually copied is
                 # remapped; everything else stays byte-identical.
                 struct.pack_into('<I', tail, T_UIDREF, arena_uid[ref])
+            if selected_player is not None and player_god_com:
+                god_squads['player'] = combined.assign_god_squads(
+                    raw, base, stride, count, player_god_com, player_report_records,
+                    p_slots[player_report_start:])
             # The design holds the authoritative god name; _trn_commander's
             # fallback can pick up bytes in front of a lowercase name.
             com_splices.append((c_start, c_uidpos + COM_BODY,
                                 _com_record(comid, src_name, p_god_uid,
-                                            [], bytes(tail), keep_layout=False)))
+                                            god_squads['player'], bytes(tail), keep_layout=True)))
             print(f'  player pretender com record copied from '
                   f'{"the battle report" if player_god_com is not None else "source save"} '
                   f'("{src_name}")')
@@ -6742,14 +6770,20 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
                 // stride + 1
             _h2_add_commanders(
                 save / f'{nation.file_name_base}.2h', records, god_unit,
-                god_tail=god_tail)
+                god_tail=god_tail, god_squads=god_squads[side])
 
+    from . import participants
+    selections = {'player': [], 'enemy': []}
     if selected_player is not None:
         combined.check_staged(raw, base, stride, p_slots, src_specs, selected_player,
                               com_splices, player_report_god)
+        selections['player'] = participants.bind(selected_player, player_report_god, p_god,
+                                                 p_slots, src_specs, base, stride)
     if enemy_cfg.get('_combine'):
         combined.check_staged(raw, base, stride, e_slots, enemy_specs, enemy_report_records,
                               com_splices, enemy_report_god)
+        selections['enemy'] = participants.bind(enemy_report_records, enemy_report_god, e_god,
+                                                e_slots, enemy_specs, base, stride)
 
     # Re-arm commander units.  In the source save these units carried com
     # records; without one the host treats them as plain units, so hand them
@@ -6856,11 +6890,12 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
                 rec = _design_for_or_none(bytes(buf), arena_nation)
                 god_name = rec['god'] if rec else ''
                 changed = _retag_trn_god(buf, god_name, chosen,
-                                         arena_nation) if chosen else 0
+                                         arena_nation, arena_uid_nation) if chosen else 0
                 if changed:
                     print(f'  pretender unit type {chosen} set in {trn.name} '
                           f'({changed} record(s))')
-                _force_pretender_alive(buf, arena_nation, god_name, trn=True)
+                _force_pretender_alive(buf, arena_nation, god_name, trn=True,
+                                       uid_nation=arena_uid_nation)
             restored = _restore_spell_scripts(
                 buf, turn_spell_scripts.get(trn.name, {}))
             fixed = savecrc.fix(bytes(buf))
@@ -6879,10 +6914,13 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
         'player_nation': own_nation,
         'enemy_nation': enemy_nation.id,
         'source_nation': source_nation,
+        'participants': selections,
         'player_province': player_prov,
         'enemy_province': enemy_prov,
         'placeholder_gods': {
-            own_nation: (p_god - base) // stride + 1 if src_god_rec is None else None,
+            own_nation: ((p_god - base) // stride + 1
+                         if src_god_rec is None and not (player_report_god and player_report_god.get('intent'))
+                         else None),
             enemy_nation.id: (e_god - base) // stride + 1 if enemy_god_index is None else None,
         },
         # Use the final specs supplied to _write_nation_army on both sides.
@@ -7032,6 +7070,9 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
                        for side in ('player', 'enemy'))
             defense.prepare(save, field, only)
         assumptions.finalize(save, result)
+        if any(result.get('participants', {}).values()):
+            from . import participants
+            participants.finalize(save, result)
         if profiles:
             actual_research = research.read_levels(save)
             if any(actual_research[nation] != levels

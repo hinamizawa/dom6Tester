@@ -33,6 +33,7 @@ ASSETS = {
     "app.js": ("app.js", "text/javascript; charset=utf-8"),
     "options.js": ("options.js", "text/javascript; charset=utf-8"),
     "roster.js": ("roster.js", "text/javascript; charset=utf-8"),
+    "equipment.js": ("equipment.js", "text/javascript; charset=utf-8"),
     "views.js": ("views.js", "text/javascript; charset=utf-8"),
     "forest.jpg": ("forest.jpg", "image/jpeg"),
     "app.css": ("app.css", "text/css; charset=utf-8"),
@@ -373,12 +374,15 @@ class Handler(BaseHTTPRequestHandler):
                 checked_picks(sources[index][1], selected)
         return sources
 
-    def deployment(self, source, side, picks, attacker, use_orders, describe=False):
+    def deployment(self, source, side, picks, attacker, use_orders, describe=False, *, god=None):
         path, info = source
         query = {"hash": info["turn_hash"], "attacker": attacker, "use_orders": use_orders,
                  "planes": [(p["first"], p["last"]) for p in info["planes"]], "player": [], "enemy": []}
         query[side] = picks
-        if describe:
+        if god is not None:
+            query["god"] = god
+            query["side"] = side
+        elif describe:
             query["describe"] = picks[0]
         child = subprocess.run(command("preview", path, *self.server.engine_args()), cwd=PROJECT,
                                encoding="utf-8", errors="replace", input=json.dumps(query),
@@ -395,6 +399,15 @@ class Handler(BaseHTTPRequestHandler):
         for side in ("player", "enemy"):
             picks = data[side]
             result[side] = []
+            chosen = data.get("pretenders", {}).get(side)
+            if chosen is not None:
+                if not isinstance(chosen, dict) or type(chosen.get("uid")) is not int:
+                    raise ValueError("神明选择无效")
+                primary = sources[0 if side == "player" else 1]
+                response = self.deployment(primary, side, [], data["attacker"],
+                                           side == "player" and not primary[1]["archive"], god=chosen)
+                result[side].extend(dict(group, turn=primary[1]["turn"]) for group in response[side])
+                result["stale_orders"] |= response["stale_orders"]
             def inspect_group(group, describe=False):
                 index = group[0]["file_index"]
                 orders = side == "player" and index == 0 and not sources[0][1]["archive"]
@@ -406,6 +419,10 @@ class Handler(BaseHTTPRequestHandler):
                 for pick, keys in zip(picks, dropped):
                     pick["excluded"] = sorted(keys)
             for pick in picks:
+                if chosen is not None:
+                    pick["_god_uid"] = chosen["uid"]
+                    pick["_god_current"] = (sources[pick["file_index"]][0] == primary[0]
+                                            and pick["kind"] != "battle")
                 response = inspect_group([pick])
                 result[side].extend(dict(group, turn=pick["turn"]) for group in response[side])
                 result["stale_orders"] |= response["stale_orders"]
@@ -573,6 +590,13 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     lock.release()
                 self.reply(result)
+            elif action == "pretender":
+                side = data["side"]
+                if side not in ("player", "enemy") or type(data.get("nation")) is not int:
+                    raise ValueError("请选择阵营和国家")
+                source = self.sources({"id": data["id"]})[side]
+                self.reply(self.deployment(source, side, [], "player", side == "player"
+                                           and not source[1]["archive"], god=data["nation"]))
             elif action == "roster":
                 side = data["side"]
                 if side not in ("player", "enemy"):

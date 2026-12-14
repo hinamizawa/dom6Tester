@@ -1,0 +1,530 @@
+id	name	type	level	hp	cursed	minsize	maxsize	strength	nomount	noinanimate	nomindless	unsupported
+1	Fire Sword	1-h wpn	1	0	0	0	0	0	0	0	0	0
+2	Ice Sword	1-h wpn	1	0	0	0	0	0	0	0	0	0
+3	Ice Lance	1-h wpn	1	0	0	0	0	0	0	0	0	0
+4	Blacksteel Sword	1-h wpn	1	0	0	0	0	0	0	0	0	0
+5	Enchanted Sword	1-h wpn	1	0	0	0	0	0	0	0	0	0
+6	Enchanted Spear	1-h wpn	1	0	0	0	0	0	0	0	0	0
+7	Enchanted Pike	2-h wpn	1	0	0	0	0	0	0	0	0	0
+8	Hardwood Club	1-h wpn	1	0	0	0	0	0	0	0	0	0
+9	Sceptre of Authority	1-h wpn	3	0	0	0	0	0	0	0	0	0
+10	Burning Blade	1-h wpn	3	0	0	0	0	0	0	0	0	0
+11	Holy Scourge	2-h wpn	3	0	0	0	0	0	0	0	0	0
+12	Mace of Eruption	1-h wpn	3	0	0	0	0	0	0	0	0	0
+13	Staff of Flame Focus	2-h wpn	3	0	0	0	0	0	0	0	0	0
+14	Flambeau	2-h wpn	5	0	0	0	0	0	0	0	0	0
+15	Thunder Whip	1-h wpn	3	0	0	0	0	0	0	0	0	0
+16	Ice Pebble Staff	2-h wpn	5	0	0	0	0	0	0	0	0	0
+17	Ice Mist Scimitar	1-h wpn	3	0	0	0	0	0	0	0	0	0
+18	Coral Blade	1-h wpn	3	8	0	0	0	0	0	0	0	0
+19	Stinger	1-h wpn	3	0	0	0	0	0	0	0	0	0
+20	Sword of Sharpness	1-h wpn	3	0	0	0	0	0	0	0	0	0
+21	Axe of Sharpness	1-h wpn	3	0	0	0	0	0	0	0	0	0
+22	Greatsword of Sharpness	2-h wpn	3	0	0	0	0	0	0	0	0	0
+23	Main Gauche of Parrying	1-h wpn	3	0	0	0	0	0	0	0	0	0
+24	Halberd of Might	2-h wpn	3	0	0	0	0	0	0	0	0	0
+25	Smasher	1-h wpn	3	0	0	0	0	0	0	0	0	0
+26	Hammer of the Mountains	2-h wpn	3	0	0	0	0	0	0	0	0	0
+27	Lightning Rod	2-h wpn	3	0	0	0	0	0	0	0	0	0
+28	Star of Heroes	1-h wpn	3	0	0	0	0	0	0	0	0	0
+29	Dwarven Hammer	1-h wpn	3	0	0	0	0	0	0	0	0	0
+30	Eyecatcher	1-h wpn	3	0	0	0	0	0	0	0	0	0
+31	Faithful	1-h wpn	3	0	0	0	0	0	0	0	0	0
+32	Rod of the Leper King	1-h wpn	3	0	0	0	0	0	0	0	0	0
+33	Duskdagger	1-h wpn	3	0	0	0	0	0	0	0	0	0
+34	Bane Blade	1-h wpn	3	0	0	0	0	0	0	0	0	0
+35	Bane Blade	2-h wpn	3	0	0	0	0	0	0	0	0	0
+36	Doom Glaive	2-h wpn	3	0	0	0	0	0	0	0	0	0
+37	Hunter's Knife	1-h wpn	3	0	0	0	0	0	0	0	0	0
+38	Thorn Spear	1-h wpn	3	0	0	0	0	0	0	0	0	0
+39	Thorn Staff	2-h wpn	3	0	0	0	0	0	0	0	0	0
+40	Vine Whip	1-h wpn	3	0	0	0	0	0	0	0	0	0
+41	Gloves of the Gladiator	2-h wpn	3	0	0	0	0	0	0	0	0	0
+42	Knife of the Damned	1-h wpn	3	0	1	0	0	0	0	0	0	0
+43	Jade Knife	1-h wpn	3	0	0	0	0	0	0	0	0	1
+44	Pixie Spear	1-h wpn	3	0	0	0	0	0	0	0	0	0
+45	Toy Sword	1-h wpn	3	0	0	0	0	0	0	0	0	0
+46	Shillelagh	1-h wpn	3	0	0	0	0	0	0	0	0	1
+47	Blade of Grass	1-h wpn	3	0	0	0	0	0	0	0	0	0
+48	Wand of Wild Fire	1-h wpn	5	0	0	0	0	0	0	0	0	0
+49	Fire Brand	1-h wpn	7	0	0	0	0	0	0	0	0	0
+50	Lightning Spear	1-h wpn	5	0	0	0	0	0	0	0	0	0
+51	Shock Trident	2-h wpn	5	0	0	0	0	0	0	0	0	0
+52	Staff of Corrosion	2-h wpn	5	0	0	0	0	0	0	0	0	0
+53	Rune Smasher	1-h wpn	5	0	0	0	0	0	0	0	0	0
+54	Frost Brand	1-h wpn	5	0	0	0	0	0	0	0	0	0
+55	Sword of Swiftness	1-h wpn	5	0	0	0	0	0	0	0	0	0
+56	Midget Masher	2-h wpn	5	0	0	0	0	0	0	0	0	0
+57	Elf Bane	1-h wpn	5	0	0	0	0	0	0	0	0	0
+58	Implementor Axe	2-h wpn	5	0	0	0	0	0	0	0	0	0
+59	Starfire Staff	1-h wpn	5	0	0	0	0	0	0	0	0	0
+60	Herald Lance	1-h wpn	5	0	0	0	0	0	0	0	0	0
+61	Wraith Sword	2-h wpn	5	0	0	0	0	0	0	0	0	0
+62	Skull Staff	2-h wpn	5	0	0	0	0	0	0	0	0	0
+63	Serpent Kryss	1-h wpn	5	0	0	0	0	0	0	0	0	0
+64	Snake Bladder Stick	1-h wpn	5	0	0	0	0	0	0	0	0	0
+65	Thistle Mace	1-h wpn	5	0	0	0	0	0	0	0	0	0
+66	Whip of Command	1-h wpn	5	0	0	0	0	0	0	0	0	0
+67	Rat Tail	1-h wpn	5	0	0	0	0	0	0	0	0	0
+68	Skull Standard	2-h wpn	5	0	0	0	0	0	0	0	0	0
+69	Summer Sword	1-h wpn	5	0	0	0	0	0	0	0	0	0
+70	Unseen Sword	1-h wpn	5	0	0	0	0	0	0	0	0	0
+71	Flesh Eater	1-h wpn	5	0	0	0	0	0	0	0	0	0
+72	Heart Finder Sword	1-h wpn	5	0	0	0	0	0	0	0	0	0
+73	Twilight Glaive	2-h wpn	5	0	0	0	0	0	0	0	0	0
+74	Dragon Sceptre	1-h wpn	7	0	0	0	0	0	0	0	0	0
+75	Rod of the Phoenix	1-h wpn	7	0	0	0	0	0	0	0	0	0
+76	Staff of Elemental Mastery	2-h wpn	7	0	0	0	0	0	0	0	0	0
+77	Carmine Cleaver	2-h wpn	7	0	0	0	0	0	0	0	0	0
+78	Evening Star	1-h wpn	7	0	0	0	0	0	0	0	0	0
+79	Demon Whip	1-h wpn	7	0	0	0	0	0	0	0	0	0
+80	Staff of Storms	2-h wpn	7	0	0	0	0	0	0	0	0	0
+81	Star of Thraldom	1-h wpn	7	0	0	0	0	0	0	0	0	0
+82	Staff of Elemental Mastery	2-h wpn	7	0	0	0	0	0	0	0	0	0
+83	Demon Bane	2-h wpn	7	5	0	0	0	0	0	0	0	0
+84	Wave Breaker	2-h wpn	7	0	0	0	0	0	0	0	0	0
+85	Rime Hammer	2-h wpn	7	0	0	0	0	0	0	0	0	0
+86	Gate Cleaver	2-h wpn	7	0	0	0	0	0	0	0	0	0
+87	Moon Blade	2-h wpn	5	0	0	0	0	0	0	0	0	0
+88	Shadow Brand	1-h wpn	7	0	0	0	0	0	0	0	0	0
+89	Standard of the Damned	2-h wpn	7	0	0	0	0	0	0	0	0	0
+90	Banner of the Northern Star	2-h wpn	7	0	0	0	0	0	0	0	0	0
+91	Axe of Hate	1-h wpn	7	0	0	0	0	0	0	0	0	0
+92	Treelord's Staff	2-h wpn	7	0	0	0	0	0	0	0	0	0
+93	Singing Sword	1-h wpn	7	0	0	0	0	0	0	0	0	0
+94	Blood Thorn	1-h wpn	7	0	0	0	0	0	0	0	0	0
+95	Hell Sword	2-h wpn	7	0	0	0	0	0	0	0	0	0
+96	Master's Athame	1-h wpn	7	0	0	0	0	0	0	0	0	0
+97	O'al Kan's Sceptre	1-h wpn	9	0	0	0	0	0	0	0	0	0
+98	Unquenched Sword	1-h wpn	9	0	0	0	0	0	0	0	0	0
+99	Ember	1-h wpn	9	0	0	0	0	0	0	0	0	0
+100	Sword of Justice	2-h wpn	9	0	0	0	0	0	0	0	0	0
+101	Tempest	2-h wpn	9	0	0	0	0	0	0	0	0	0
+102	Winter Bringer	1-h wpn	9	0	0	0	0	0	0	0	0	0
+103	Trident from Beyond	2-h wpn	9	0	0	0	0	0	0	0	0	0
+104	Dawn Fang	1-h wpn	9	0	0	0	0	0	0	0	0	0
+105	The Summit	1-h wpn	9	0	0	0	0	0	0	0	0	0
+106	The Stone Sword	2-h wpn	9	0	0	0	0	0	0	0	0	0
+107	Mage Bane	1-h wpn	9	0	0	0	0	0	0	0	0	0
+108	Hammer of the Forge Lord	2-h wpn	9	0	0	0	0	0	0	0	0	0
+109	The Tartarian Chains	1-h wpn	9	0	0	0	0	0	0	0	0	0
+110	The Sword of Many Colors	2-h wpn	9	0	0	0	0	0	0	0	0	0
+111	Twin Spear	1-h wpn	9	0	0	0	0	0	0	0	0	0
+112	Twin Spear	1-h wpn	9	0	0	0	0	0	0	0	0	0
+113	The Oath Rod of Kurgi	2-h wpn	9	0	0	0	0	0	0	0	0	0
+114	The Sword of Aurgelmer	1-h wpn	9	0	0	0	0	0	0	0	0	0
+115	Rod of Death	1-h wpn	9	0	0	0	0	0	0	0	0	0
+116	The Flailing Hands	2-h wpn	9	0	0	0	0	0	0	0	0	0
+117	The Sickle whose Crop is Pain	1-h wpn	9	0	0	0	0	0	0	0	0	0
+118	Sceptre of Dark Regency	1-h wpn	9	0	0	0	0	0	0	0	0	0
+119	Sword of Injustice	1-h wpn	9	0	0	0	0	0	0	0	0	0
+120	Woundflame	1-h wpn	9	0	0	0	0	0	0	0	0	0
+121	Sun Slayer	2-h wpn	9	0	0	0	0	0	0	0	0	0
+122	Picus's Axe of Rulership	1-h wpn	9	0	0	0	0	0	0	0	0	0
+123	The Sharpest Tooth	1-h wpn	9	0	0	0	0	0	0	0	0	0
+124	Sceptre of Corruption	1-h wpn	9	0	1	0	0	0	0	0	0	0
+125	Procas's Axe of Rulership	1-h wpn	9	0	0	0	0	0	0	0	0	0
+126	Harvest Blade	2-h wpn	9	0	1	0	0	0	0	0	0	0
+127	Dimensional Rod	1-h wpn	9	0	1	0	0	0	0	0	0	0
+128	Infernal Sword	2-h wpn	9	0	0	0	0	0	0	0	0	0
+129	The Staff from the Sun	2-h wpn	9	0	0	0	0	0	0	0	0	0
+130	Star of Darkness	1-h wpn	5	0	0	0	0	0	0	0	0	0
+131	Shaman's Staff	2-h wpn	3	0	0	0	0	0	0	0	0	0
+132	Black Halberd	2-h wpn	3	0	0	0	0	0	0	0	0	1
+133	God-Slayer Spear	1-h wpn	3	0	0	0	0	0	0	0	0	1
+134	Anemone Mace	1-h wpn	3	0	0	0	0	0	0	0	0	1
+135	Mercybrand	1-h wpn	3	0	0	0	0	0	0	0	0	1
+136	Cockerel Scepter	1-h wpn	5	0	0	0	0	0	0	0	0	1
+137	Jellyberd	2-h wpn	7	0	0	0	0	0	0	0	0	1
+138	Sword of the Five Elements	1-h wpn	3	0	0	0	0	0	0	0	0	1
+139	Spear of the Morrigan	1-h wpn	3	0	0	0	0	0	0	0	0	1
+140	Vajra	1-h wpn	5	0	0	0	0	0	0	0	0	1
+141	Flail of Misfortune	1-h wpn	11	0	0	0	0	0	0	0	0	1
+142	Sling of Accuracy	missile	1	0	0	0	0	0	0	0	0	0
+143	Just Man's Cross	missile	3	0	0	0	0	0	0	0	0	0
+144	Trueshot Longbow	missile	3	0	0	0	0	0	0	0	0	0
+145	The Pebble Pouch	missile	3	0	0	6	0	20	0	0	0	0
+146	Piercer	missile	3	0	0	0	0	0	0	0	0	0
+147	Black Bow of Botulf	missile	3	0	0	0	0	0	0	0	0	0
+148	Mirage Bola	missile	3	0	0	0	0	0	0	0	0	0
+149	Fire Bola	missile	5	0	0	0	0	0	0	0	0	0
+150	Thunder Bow	missile	5	0	0	0	0	0	0	0	0	0
+151	Golden Arbalest	missile	5	0	0	0	0	0	0	0	0	0
+152	Vision's Foe	missile	5	0	0	0	0	0	0	0	0	0
+153	Vine Bow	missile	5	0	0	0	0	0	0	0	0	0
+154	Sling of Crystal Shards	missile	5	0	0	0	0	0	0	0	0	0
+155	Bow of War	missile	7	0	0	0	0	0	0	0	0	0
+156	Ethereal Crossbow	missile	7	0	0	0	0	0	0	0	0	0
+157	Ivory Bow	missile	7	0	0	0	0	0	0	0	0	0
+158	Banefire Crossbow	missile	7	0	0	0	0	0	0	0	0	0
+159	Bow of the Titans	missile	9	0	0	0	0	18	0	0	0	0
+160	Blacksteel Tower Shield	shield	1	0	0	0	0	0	1	0	0	0
+161	Blacksteel Kite Shield	shield	1	0	0	0	0	0	0	0	0	0
+162	Enchanted Shield	shield	1	0	0	0	0	0	0	0	0	0
+163	Raw Hide Shield	shield	1	0	0	0	0	0	0	0	0	0
+164	Weightless Tower Shield	shield	3	0	0	0	0	0	1	0	0	0
+165	Weightless Kite Shield	shield	3	0	0	0	0	0	0	0	0	0
+166	Lead Shield	shield	3	0	0	0	0	0	0	0	0	0
+167	Shield of Valor	shield	3	0	0	0	0	0	0	0	0	0
+168	Lucky Coin	shield	3	0	0	0	0	0	0	0	0	0
+169	Shield of Meteoritic Iron	shield	3	0	0	0	0	0	1	0	0	0
+170	Eye Shield	shield	3	0	0	0	0	0	0	0	0	0
+171	Ice Aegis	shield	3	0	0	0	0	0	0	0	0	0
+172	Golden Hoplon	shield	5	0	0	0	0	0	0	0	0	0
+173	Charcoal Shield	shield	5	0	0	0	0	0	0	0	0	0
+174	Mirror of Long Lost Battles	shield	5	0	0	0	0	0	1	0	0	0
+175	Shield of the Accursed	shield	5	0	0	0	0	0	0	0	0	0
+176	Vine Shield	shield	5	0	0	0	0	0	0	0	0	0
+177	Totem Shield	shield	5	0	0	0	0	0	0	0	0	0
+178	Shield of Gleaming Gold	shield	7	0	0	0	0	0	0	0	0	0
+179	Scutata Volturnus	shield	7	0	0	0	0	0	1	0	0	0
+180	Lantern Shield	shield	7	0	0	0	0	0	0	0	0	0
+181	Immaculate Shield	shield	9	0	0	0	0	0	0	0	0	0
+182	Barrier	shield	9	0	0	0	0	0	1	0	0	0
+183	The Aegis	shield	9	0	0	0	0	0	0	0	0	0
+184	Shield of the Dawn	shield	9	0	0	0	0	0	0	0	0	0
+185	Blacksteel Helmet	helm	1	0	0	0	0	0	0	0	0	0
+186	Enchanted Helmet	helm	1	0	0	0	0	0	0	0	0	0
+187	Dragon Helmet	helm	3	0	0	0	0	0	0	0	0	0
+188	Crown of Lead	crown	3	0	0	0	0	0	0	0	0	0
+189	Ivy Crown	crown	3	0	0	0	0	0	0	0	0	0
+190	Horned Helmet	helm	3	0	0	0	0	0	0	0	0	0
+191	Ice Helmet	helm	3	0	0	0	0	0	0	0	0	0
+192	Flame Helmet	helm	5	0	0	0	0	0	0	0	0	0
+193	Helmet of Heroes	helm	5	0	0	0	0	0	0	0	0	0
+194	Dragon Crown	crown	5	0	0	0	0	0	0	0	0	0
+195	Winged Helmet	helm	5	0	0	0	0	0	0	0	0	0
+196	Crown of Command	crown	5	0	0	0	0	0	0	0	0	0
+197	Spirit Mask	helm	5	0	0	0	0	0	0	0	0	0
+198	Mistletoe Garland	crown	5	0	0	0	0	0	0	0	0	0
+199	Horror Helmet	helm	5	0	0	0	0	0	0	0	0	0
+200	Crown of Bones	crown	5	0	0	0	0	0	0	0	0	0
+201	Gossamer Veil	crown	5	0	0	0	0	0	0	0	0	0
+202	Crown of the Whispering Dead	crown	5	0	0	0	0	0	0	0	1	0
+203	Scorpion Crown	crown	7	0	0	0	0	0	0	0	0	0
+204	Spirit Helmet	helm	7	0	0	0	0	0	0	0	0	0
+205	Iron Face	helm	7	0	0	0	0	0	0	0	0	0
+206	Crown of the Titans	crown	7	0	0	0	0	0	0	0	0	0
+207	Starshine Skullcap	helm	7	0	0	0	0	0	0	0	0	0
+208	Crown of the Magi	crown	7	0	0	0	0	0	0	0	0	0
+209	Skullface	helm	7	0	0	0	0	0	0	0	0	0
+210	Wraith Crown	crown	7	0	0	0	0	0	0	0	0	0
+211	Mask of Face-borrowing	crown	7	0	0	0	0	0	0	0	0	0
+212	Headband of Woven Dreams	crown	7	0	0	0	0	0	0	0	1	0
+213	Crown of Overmight	crown	9	0	1	0	0	0	0	0	0	0
+214	Amon Hotep	crown	9	0	1	0	0	0	0	0	0	0
+215	Helmet of Perfection	helm	9	5	0	0	0	0	0	0	0	0
+216	Helmet of the Dawn	helm	9	0	0	0	0	0	0	0	0	0
+217	Crown of the Ivy King	crown	9	0	0	0	0	0	0	0	0	0
+218	The Crown of Despair	crown	9	0	1	0	0	0	0	0	0	0
+219	Crown of the Fire King	crown	9	0	1	0	0	0	0	0	0	0
+220	Crown of the Frost King	crown	9	0	1	0	0	0	0	0	0	0
+221	The First Crown	crown	9	0	1	0	0	0	0	0	0	0
+222	The Crown of Pure Blood	crown	9	0	1	0	0	0	0	0	0	0
+223	Crown of the Elements	crown	9	5	0	0	0	0	0	0	0	0
+224	Oppressors Headband	crown	1	0	0	0	0	0	0	0	0	1
+225	Crown of the Shah	crown	3	0	1	0	0	0	0	0	0	1
+226	The Jade Mask	helm	9	0	0	0	0	0	0	0	0	1
+227	Headdress of the Bull	crown	5	0	0	0	0	0	0	0	0	1
+228	Huaca Headdress	crown	5	0	0	0	0	0	0	0	0	1
+229	Black Laurel	crown	3	0	0	0	0	0	0	0	0	1
+230	Blacksteel Plate	armor	1	4	0	0	0	0	0	0	0	0
+231	Blacksteel Full Plate	armor	1	4	0	0	0	0	0	0	0	0
+232	Enchanted Ring Mail Armor	armor	1	4	0	0	0	0	0	0	0	0
+233	Berserker Pelt	armor	1	4	0	0	0	0	0	0	0	0
+234	Fire Plate	armor	3	4	0	0	0	0	0	0	0	0
+235	Robe of Missile Protection	armor	3	2	0	0	0	0	0	0	0	0
+236	Lightweight Scale Mail	armor	3	4	0	0	0	0	0	0	0	0
+237	Mirror Armor	armor	3	4	0	0	0	0	0	0	0	0
+238	Shambler Skin Armor	armor	3	4	0	0	0	0	0	0	0	0
+239	Dire Wolf Pelt	armor	3	4	0	0	0	0	0	0	0	0
+240	Kithaironic Lion Pelt	armor	3	4	0	0	0	0	0	0	0	0
+241	Ranger's Cloak	armor	3	4	0	0	0	0	0	0	0	0
+242	Gossamer Gown	armor	3	2	0	0	0	0	0	0	0	0
+243	Red Dragon Scale Mail	armor	5	6	0	0	0	0	0	0	0	0
+244	Copper Plate	armor	5	6	0	0	0	0	0	0	0	0
+245	Silver Hauberk	armor	5	6	0	0	0	0	0	0	0	0
+246	Brightmail Haubergeon	armor	5	6	0	0	0	0	0	0	0	0
+247	Brightmail Hauberk	armor	5	6	0	0	0	0	0	0	0	0
+248	Armor of Meteoritic Iron	armor	5	6	0	0	0	0	0	0	0	0
+249	Elemental Armor	armor	5	6	0	0	0	0	0	0	0	0
+250	Blue Dragon Scale Mail	armor	5	6	0	0	0	0	0	0	0	0
+251	Robe of the Sea	armor	5	2	0	0	0	0	0	0	0	0
+252	Shroud of the Battle Saint	armor	5	2	1	0	0	0	0	0	0	0
+253	Robe of Shadows	armor	5	2	0	0	0	0	0	0	0	0
+254	Shademail Haubergeon	armor	5	6	0	0	0	0	0	0	0	0
+255	Green Dragon Scale Mail	armor	5	6	0	0	0	0	0	0	0	0
+256	Chain Mail of Displacement	armor	5	6	0	0	0	0	0	0	0	0
+257	Armor of Souls	armor	5	10	0	0	0	0	0	0	0	0
+258	Armor of Twisted Thorns	armor	11	0	1	0	0	0	0	0	0	1
+259	Armor of Knights	armor	7	6	0	0	0	0	0	0	0	0
+260	Marble Armor	armor	7	8	0	0	0	0	0	0	0	0
+261	Stymphalian Wings	armor	7	10	0	0	0	0	1	0	0	0
+262	Weightless Scale Mail	armor	7	6	0	0	0	0	0	0	0	0
+263	Rainbow Armor	armor	7	8	0	0	0	0	0	0	0	0
+264	Robe of the Magi	armor	7	2	0	0	0	0	0	0	0	0
+265	Robe of Invulnerability	armor	7	8	0	0	0	0	0	0	0	0
+266	Rime Hauberk	armor	7	8	0	0	0	0	0	0	0	0
+267	Jade Armor	armor	7	8	0	0	0	0	0	0	0	0
+268	Bone Armor	armor	7	8	0	0	0	0	0	0	0	0
+269	Hydra Skin Armor	armor	7	8	0	0	0	0	0	0	0	0
+270	Cloak of Invisibility	armor	7	2	0	0	0	0	0	0	0	0
+271	Bloodstone Armor	armor	7	16	0	0	0	0	0	0	0	0
+272	Abominable Arms	misc	7	0	1	0	0	0	0	1	0	1
+273	Aseftik's Armor	armor	9	15	1	0	0	0	0	0	0	0
+274	Monolith Armor	armor	9	20	0	0	0	0	1	0	0	0
+275	Armor of the Dawn	armor	9	10	0	0	0	0	0	0	0	0
+276	Robe of Calius the Druid	armor	9	2	0	0	0	0	0	0	0	0
+277	Fenris' Pelt	armor	9	10	0	0	0	0	0	0	0	0
+278	Armor of Virtue	armor	9	10	0	0	0	0	0	0	0	0
+279	Flesh Ward	armor	9	16	1	0	0	0	0	1	0	0
+280	Pebble Skin Suit	armor	9	10	1	0	0	0	0	1	0	1
+281	Purple Silk Garments	armor	3	2	0	0	0	0	0	0	0	1
+282	Salamander Silk Garments	armor	5	2	0	0	0	0	0	0	0	1
+283	Silver Silk Garments	armor	7	2	0	0	0	0	0	0	0	1
+284	Armor of the Five Elements	armor	3	4	0	0	0	0	0	0	0	1
+285	Boots of Long Strides	boots	1	0	0	0	0	0	0	0	0	0
+286	Fish Scale Boots	boots	1	0	0	0	0	0	0	0	0	0
+287	Silent Boots	boots	1	0	0	0	0	0	0	0	0	0
+288	Chi Shoes	boots	3	0	0	0	0	0	0	0	0	0
+289	Boots of the Behemoth	boots	3	0	0	0	0	0	0	0	0	0
+290	Boots of Giant Strength	boots	3	0	0	0	0	0	0	0	0	0
+291	Birch Boots	boots	3	0	0	0	0	0	0	0	0	0
+292	Ranger's Boots	boots	3	0	0	0	0	0	0	0	0	0
+293	Brimstone Boots	boots	5	0	0	0	0	0	0	0	0	0
+294	Winged Shoes	boots	5	0	0	0	0	0	0	0	0	0
+295	Earth Boots	boots	5	0	0	0	0	0	0	0	0	0
+296	Boots of Stone	boots	5	0	0	0	0	0	0	0	0	0
+297	Boots of the Messenger	boots	5	0	0	0	0	0	0	0	0	0
+298	Pixie Shoes	boots	5	0	0	0	0	0	0	0	0	0
+299	Boots of Quickness	boots	7	0	0	0	0	0	0	0	0	0
+300	Boots of Grasping Earth	boots	7	0	0	0	0	0	0	0	0	0
+301	Boots of Youth	boots	7	0	0	0	0	0	0	0	0	0
+302	Boots of the Spider	boots	7	0	0	0	0	0	0	0	0	0
+303	Boots of Seven Mile Strides	boots	7	0	0	0	0	0	0	0	0	0
+304	Boots of Antaeus	boots	9	0	0	0	0	0	0	0	0	0
+305	Sandals of the Crane	boots	9	0	0	0	0	0	0	0	0	0
+306	Boots of the Planes	boots	9	0	0	0	0	0	0	0	0	0
+307	The Boots of Calius the Druid	boots	9	0	0	0	0	0	0	0	0	0
+308	Wyrmskin Boots	boots	9	10	1	0	0	0	0	0	0	0
+309	Ring of Fire	misc	1	0	0	0	0	0	0	0	0	0
+310	Ring of Tamed Lightning	misc	1	0	0	0	0	0	0	0	0	0
+311	Ring of Frost	misc	1	0	0	0	0	0	0	0	0	0
+312	Bear Claw Talisman	misc	1	0	0	0	0	0	0	0	0	0
+313	Rabbit Foot Charm	misc	1	0	0	0	0	0	0	0	0	0
+314	Skull Talisman	misc	1	0	0	0	0	0	0	0	0	0
+315	Snake Ring	misc	1	0	0	0	0	0	0	0	0	0
+316	Slave Collar	misc	1	0	1	0	0	0	0	0	0	0
+317	Pendant of Courage	misc	1	0	0	0	0	0	0	0	0	0
+318	Burning Pearl	misc	3	0	0	0	0	0	0	0	0	0
+319	Fire in a Jar	misc	3	0	0	0	0	0	0	0	0	0
+320	Ring of Warning	misc	3	0	0	0	0	0	0	0	0	0
+321	Ring of Levitation	misc	3	0	0	0	0	0	0	0	0	0
+322	Owl Quill	misc	3	0	0	0	0	0	0	0	0	0
+323	Eye of Aiming	misc	3	0	1	0	0	0	0	0	0	1
+324	Amulet of Missile Protection	misc	3	0	0	0	0	0	0	0	0	0
+325	Amulet of Breathing	misc	3	0	0	0	0	0	0	0	0	0
+326	Flying Ointment	misc	3	0	0	0	0	0	0	0	0	1
+327	Ring of Water Breathing	misc	3	0	0	0	0	0	0	0	0	0
+328	Flask of Holy Water	misc	3	0	0	0	0	0	0	0	0	0
+329	Clam of Pearls	misc	3	0	0	0	0	0	0	0	0	0
+330	Bracers of Protection	misc	3	0	0	0	0	0	0	0	0	0
+331	Lodestone Amulet	misc	3	0	0	0	0	0	0	0	0	0
+332	Wound Fend Amulet	misc	3	0	0	0	0	0	0	0	0	0
+333	Stone Birds	misc	3	0	0	0	0	0	0	0	0	0
+334	Cat's Eye Amulet	misc	3	0	0	0	0	0	0	0	0	0
+335	Clockwork Bird	misc	3	0	0	0	0	0	0	0	0	0
+336	Champion's Skull	misc	3	0	0	0	0	0	0	0	0	0
+337	Effigy of War	misc	3	0	0	0	0	0	0	0	0	0
+338	Handful of Acorns	misc	3	0	0	0	0	0	0	0	0	0
+339	Barkskin Amulet	misc	3	0	0	0	0	0	0	0	0	0
+340	Cat Charm	misc	3	0	0	0	0	0	0	0	0	0
+341	Enormous Cauldron of Broth	misc	3	0	0	0	0	0	0	0	0	0
+342	Pendant of Luck	misc	3	0	0	0	0	0	0	0	0	0
+343	Amulet of Clarity	misc	3	0	0	0	0	0	0	0	0	0
+344	Tablecloth of Marvelous Feasts	misc	3	0	0	0	0	0	0	0	0	0
+345	Gossamer Cloth	misc	3	0	0	0	0	0	0	0	0	0
+346	Ring of the Warrior	misc	3	0	0	0	0	0	0	0	0	0
+347	Imp Familiar	misc	3	0	1	0	0	0	0	0	0	0
+348	Soul Contract	misc	3	0	1	0	0	0	0	0	1	0
+349	Witches' Ointment	misc	3	0	0	0	0	0	0	0	0	1
+350	Medallion of Vengeance	misc	5	0	0	0	0	0	0	0	0	0
+351	Pills of Water Breathing	misc	5	0	0	0	0	0	0	0	0	0
+352	Dancing Trident	misc	5	0	0	0	0	0	0	0	0	0
+353	Storm Spool	misc	5	0	0	0	0	0	0	0	0	0
+354	Bag of Winds	misc	5	0	0	0	0	0	0	0	0	0
+355	Wall Shaker	misc	5	0	0	0	0	0	0	0	0	0
+356	Flying Carpet	misc	5	0	0	0	0	0	0	0	0	0
+357	Horn of Storms	misc	5	0	0	0	0	0	0	0	0	0
+358	Dancing Shield	misc	5	0	0	0	0	0	0	0	0	0
+359	Mirror of Trapped Images	misc	5	0	0	0	0	0	0	0	0	0
+360	Enchanted Mirror	misc	5	0	0	0	0	0	0	0	0	0
+361	Cauldron of the Elven Halls	misc	5	0	0	0	0	0	0	0	0	0
+362	Water Lens	misc	5	0	0	0	0	0	0	0	0	0
+363	Amulet of the Fish	misc	5	0	0	0	0	0	0	0	0	0
+364	Manual of Water Breathing	misc	5	0	0	0	0	0	0	0	0	0
+365	Enchanted Salt	misc	3	0	0	0	0	0	0	0	0	0
+366	Girdle of Might	misc	5	0	0	0	0	0	0	0	0	0
+367	Sky Metal Matrix	misc	5	0	0	0	0	0	0	0	0	0
+368	Slave Matrix	misc	5	0	0	0	0	0	0	0	0	0
+369	Amulet of Antimagic	misc	5	0	0	0	0	0	0	0	0	0
+370	Spell Focus	misc	5	0	0	0	0	0	0	0	0	0
+371	Eye of the Void	misc	5	0	1	0	0	0	0	0	0	1
+372	Coin of Meteoritic Iron	misc	5	0	0	0	0	0	0	0	0	0
+373	Amulet of the Dead	misc	5	0	0	0	0	0	0	0	0	0
+374	Skull Mentor	misc	5	0	0	0	0	0	0	0	0	0
+375	Bane Venom Charm	misc	5	0	0	0	0	0	0	0	0	0
+376	Spider Amulet	misc	5	0	0	0	0	0	0	0	0	0
+377	Horn of Valor	misc	5	0	0	0	0	0	0	0	0	0
+378	Acorn Necklace	misc	5	0	0	0	0	0	0	0	0	0
+379	Endless Bag of Wine	misc	5	0	0	0	0	0	0	0	0	0
+380	Amulet of Giants	misc	5	0	0	0	0	0	0	0	0	0
+381	Lychantropos' Amulet	misc	5	0	1	0	0	0	0	0	0	0
+382	Ring of Regeneration	misc	5	0	0	0	0	0	0	0	0	0
+383	Amulet of Resilience	misc	5	0	0	0	0	0	0	0	0	0
+384	Homunculus	misc	5	0	1	0	0	0	0	0	0	0
+385	Cornucopia	misc	5	0	0	0	0	0	0	0	0	0
+386	Miraculous Cure All Elixir	misc	5	0	0	0	0	0	0	0	0	0
+387	Astral Serpent	misc	5	0	0	0	0	0	0	0	0	0
+388	Pendant of Beauty	misc	5	0	0	0	0	0	0	0	0	0
+389	Dream Spool	misc	5	0	0	0	0	0	0	0	0	0
+390	Dreamstone	misc	5	0	0	0	0	0	0	0	0	1
+391	Stone Sphere	misc	5	0	0	0	0	0	0	0	0	0
+392	Neverending Keg of Mead	misc	5	0	0	0	0	0	0	0	0	0
+393	Sanguine Dowsing Rod	misc	5	0	0	0	0	0	0	0	0	0
+394	Brazen Vessel	misc	5	0	0	0	0	0	0	0	0	0
+395	The Heart of Life	misc	5	0	1	0	0	0	0	1	0	0
+396	Lifelong Protection	misc	5	0	1	0	0	0	0	0	1	0
+397	Blood Stone	misc	5	0	0	0	0	0	0	0	0	0
+398	Slave's Heart	misc	5	0	1	0	0	0	0	1	0	0
+399	Lightless Lantern	misc	7	0	0	0	0	0	0	0	0	0
+400	Skull of Fire	misc	7	0	0	0	0	0	0	0	0	0
+401	Barrel of Air	misc	7	0	0	0	0	0	0	0	0	0
+402	Mirror of False Impressions	misc	7	0	0	0	0	0	0	0	0	0
+403	Water Bracelet	misc	7	0	0	0	0	0	0	0	0	0
+404	Bottle of Living Water	misc	7	0	0	0	0	0	0	0	0	0
+405	Sea King's Goblet	misc	7	0	0	0	0	0	0	0	0	0
+406	Chains of Reconstruction	misc	7	0	0	0	0	0	0	0	0	0
+407	The Copper Arm	misc	7	0	1	0	0	0	0	0	0	1
+408	Crystal Heart	misc	7	0	1	0	0	0	0	1	0	0
+409	Stone Idol	misc	7	0	0	0	0	0	0	0	0	0
+410	Eye Pendant	misc	7	0	0	0	0	0	0	0	0	0
+411	Arcane Lens	misc	7	0	0	0	0	0	0	0	0	0
+412	Ring of Returning	misc	7	0	0	0	0	0	0	0	0	0
+413	Ring of Wizardry	misc	7	0	0	0	0	0	0	0	0	0
+414	Ring of Sorcery	misc	7	0	0	0	0	0	0	0	0	0
+415	Elixir of Life	misc	7	0	0	0	0	0	0	0	0	0
+416	Pocket Ship	misc	7	0	0	0	0	0	0	0	0	0
+417	Moonvine Bracelet	misc	7	0	0	0	0	0	0	0	0	0
+418	Eye of Innocence	misc	7	0	1	0	0	0	0	0	0	1
+419	Mirage Crystal	misc	7	0	0	0	0	0	0	0	0	0
+420	Eye of the Oracle	misc	9	0	1	0	0	0	0	0	0	1
+421	Ring of Invisibility	misc	7	0	0	0	0	0	0	0	0	0
+422	Ring of the False Prophet	misc	7	0	1	0	0	0	0	0	0	0
+423	The Black Heart	misc	7	0	1	0	0	0	0	1	0	0
+424	Blood Pendant	misc	7	0	0	0	0	0	0	0	0	0
+425	The Heart of Quickness	misc	7	0	1	0	0	0	0	1	0	0
+426	The Ruby Eye	misc	9	0	1	0	0	0	0	0	0	1
+427	Fever Fetish	misc	9	0	0	0	0	0	0	0	0	0
+428	The Ark	misc	9	0	0	0	0	0	0	0	0	0
+429	Amulet of the Doppelganger	misc	9	0	0	0	0	0	0	0	0	0
+430	The Flying Ship	misc	9	0	0	0	0	0	0	0	0	0
+431	Igor Könhelm's Tome	misc	9	0	0	0	0	0	0	0	0	0
+432	Tome of High Power	misc	9	0	0	0	0	0	0	0	0	0
+433	The Magic Lamp	misc	9	0	0	0	0	0	0	0	0	0
+434	Krupp's Bracers	misc	9	0	0	0	0	0	0	0	0	0
+435	Draupnir	misc	9	0	0	0	0	0	0	0	0	0
+436	The First Anvil	misc	9	0	0	0	0	0	0	0	0	0
+437	Holger the Head	misc	9	0	0	0	0	0	0	0	0	0
+438	Percival the Pocket Knight	misc	9	0	0	0	0	0	0	0	0	0
+439	Alchemist's Stone	misc	9	0	0	0	0	0	0	0	0	0
+440	Gate Stone	misc	9	0	0	0	0	0	0	0	0	0
+441	Atlas of Creation	misc	9	0	0	0	0	0	0	0	0	0
+442	Bell of Cleansing	misc	9	0	0	0	0	0	0	0	0	0
+443	Orb of Atlantis	misc	9	0	0	0	0	0	0	0	0	0
+444	Dome of the Ancients	misc	9	0	0	0	0	0	0	0	0	0
+445	The Astral Harpoon	misc	9	0	0	0	0	0	0	0	0	0
+446	The Forbidden Light	misc	9	0	1	0	0	0	0	0	0	0
+447	Nethgul	misc	9	0	0	0	0	0	0	0	0	0
+448	The Black Mirror	misc	9	0	0	0	0	0	0	0	0	0
+449	The Horror Harmonica	misc	9	0	0	0	0	0	0	0	0	0
+450	Tome of the Lower Planes	misc	9	0	0	0	0	0	0	0	0	0
+451	The Death Globes	misc	9	0	0	0	0	0	0	0	0	1
+452	Carcator the Pocket Lich	misc	9	0	0	0	0	0	0	0	0	0
+453	The Ankh	misc	9	0	0	0	0	0	0	0	0	0
+454	Disease Grinder	misc	9	0	0	0	0	0	0	0	0	0
+455	The Black Book of Secrets	misc	9	0	0	0	0	0	0	0	0	0
+456	The Green Eye	misc	9	0	1	0	0	0	0	0	0	1
+457	Wondrous Box of Monsters	misc	9	0	0	0	0	0	0	0	0	0
+458	Fountain of Youth	misc	9	0	0	0	0	0	0	0	0	0
+459	Midget's Revenge	misc	9	10	0	0	2	0	0	0	0	0
+460	Soulstone of the Wolves	misc	9	0	0	0	0	0	0	0	0	0
+461	The Chalice	misc	9	0	0	0	0	0	0	0	0	0
+462	The Tome of Gaia	misc	9	0	0	0	0	0	0	0	0	0
+463	The Protection of Geryon	misc	9	0	1	0	0	0	0	0	1	1
+464	The Manual of Cross Breeding	misc	9	0	0	0	0	0	0	0	0	0
+465	The Gift of Kurgi	misc	9	0	1	0	0	0	0	0	1	0
+466	Ardmon's Soul Trap	misc	9	0	0	0	0	0	0	0	0	0
+467	Tome of the Forgotten Masons	misc	9	0	1	0	0	0	0	0	0	0
+468	The Silver Arms	misc	9	10	1	0	0	0	0	0	0	1
+469	Tome of Legends	misc	9	0	0	0	0	0	0	0	0	0
+470	The Missing Tune	misc	9	0	0	0	0	0	0	0	0	0
+471	The Trapped Dreams of Hruvur	misc	9	15	1	0	0	0	0	0	0	0
+472	Orb of Elemental Fire	misc	9	0	0	0	0	0	0	0	0	0
+473	Orb of Elemental Air	misc	9	0	0	0	0	0	0	0	0	0
+474	Orb of Elemental Water	misc	9	0	0	0	0	0	0	0	0	0
+475	Orb of Elemental Earth	misc	9	0	0	0	0	16	0	0	0	0
+476	The Void Sphere	misc	9	0	1	0	0	0	0	0	0	0
+477	Windcatcher Sail	misc	5	0	0	0	0	0	0	0	0	1
+478	Companion Bracelet	misc	5	0	1	0	0	0	0	0	0	1
+479	Ring of Dwarven Gold	misc	11	0	1	0	0	0	0	0	0	1
+480	Jinn Bottle	misc	7	0	0	0	0	0	0	0	0	1
+481	Golden Apple	misc	13	0	0	0	0	0	0	0	0	1
+482	Eye of the Grey Ones	misc	15	0	0	0	0	0	0	0	0	1
+483	Holy Thing	misc	13	0	0	0	0	0	0	0	0	1
+484	Mercury Barrel	misc	7	0	0	0	0	0	0	0	0	1
+485	Enchanted Saddle	barding	3	2	0	0	0	0	0	0	0	1
+486	Enchanted Barding	barding	3	4	0	0	0	0	0	0	0	1
+487	Boar Leather Barding	barding	5	6	0	0	0	0	0	0	0	1
+488	Knight's Barding	barding	7	8	0	0	0	0	0	0	0	1
+489	Blacksteel Barding	barding	3	4	0	0	0	0	0	0	0	1
+490	Gossamer Barding	barding	5	6	0	0	0	0	0	0	0	1
+491	Fay Steed Barding	barding	7	8	0	0	0	0	0	0	0	1
+492	Lightweight Cataphract Barding	barding	5	6	0	0	0	0	0	0	0	1
+493	Golden Barding	barding	5	6	0	0	0	0	0	0	0	1
+494	Sunrise Barding	barding	9	20	0	0	0	0	0	0	0	1
+495	Shortsword	2-h wpn	13	0	0	0	0	0	0	0	0	1
+496	Hammer of the Cyclops	2-h wpn	13	0	0	0	0	0	0	0	0	1
+497	The Admiral's Sword	1-h wpn	13	0	0	0	0	0	0	0	0	1
+498	Precious	misc	13	0	0	0	0	0	0	0	0	1
+499	Vial of Frozen Tears	misc	13	0	0	0	0	0	0	0	0	1
+500	Crown of Katafagus	crown	13	0	1	0	0	0	0	0	0	1
+501	Crown of Ptah	crown	13	0	1	0	0	0	0	0	0	1
+502	Robe of the Sorceress	armor	13	2	0	0	0	0	0	0	0	1
+503	Sun Armor	armor	13	10	0	0	0	0	0	0	0	1
+504	Sun Helmet	helm	13	0	0	0	0	0	0	0	0	1
+505	Sun Sword	1-h wpn	13	0	0	0	0	0	0	0	0	1
+506	Sun Shield	shield	13	0	0	0	0	0	0	0	0	1
+507	Greenstone Armor	armor	13	10	0	0	0	0	0	0	0	1
+508	Dragon Pearl	misc	11	0	1	0	0	0	0	0	0	1
+509	Dragon Pearl	misc	11	0	1	0	0	0	0	0	0	1
+510	Dragon Pearl	misc	11	0	1	0	0	0	0	0	0	1
+511	Pearl of Light	misc	13	0	1	0	0	0	0	0	0	1
+512	Helmet of Invisibility	helm	11	0	1	0	0	0	0	0	0	1
+513	Crown of Ohya	crown	11	0	0	0	0	0	0	0	0	1
+514	Champion's Trident	2-h wpn	13	0	1	0	0	0	0	0	0	1
+515	Champion's Cuirass	armor	13	10	1	0	0	0	0	0	0	1
+516	Champion's Helmet	helm	13	0	1	0	0	0	0	0	0	1
+517	Champion's Gladius	1-h wpn	13	0	1	0	0	0	0	0	0	1
+518	Golden Sandals	boots	13	0	1	0	0	0	0	0	0	1
+519	Champion's Medal	misc	13	0	1	0	0	0	0	0	0	1
+520	Champion's Headband	crown	13	0	1	0	0	0	0	0	0	1
+521	Storm Armor	armor	13	6	0	0	0	0	0	0	0	1
+522	Carrion Seed	misc	5	0	1	0	0	0	0	0	0	1
+523	Carrion Bow	missile	5	0	0	0	0	0	0	0	0	1
+524	Soul Scales	misc	5	0	0	0	0	0	0	0	0	0
+525	White Dragon Scale Mail	armor	5	6	0	0	0	0	0	0	0	0
+526	Black Dragon Scale Mail	armor	5	6	0	0	0	0	0	0	0	0
+527	The Quintessence Chest	misc	9	0	0	0	0	0	0	0	0	0
+528	Armor of Twisting Thorns	armor	5	0	1	0	0	0	0	0	0	0
+529	Pillar of Truths	2-h wpn	9	0	0	0	0	20	0	0	0	0

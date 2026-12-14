@@ -6,6 +6,7 @@
   <title>Dom6Tester</title>
   <link rel="stylesheet" href="app.css">
   <script defer src="options.js"></script>
+  <script defer src="equipment.js"></script>
   <script defer src="roster.js"></script>
   <script defer src="app.js"></script>
   <script defer src="views.js"></script>
@@ -109,13 +110,15 @@
         <small id="gem-total" role="status"></small>
       </div>
       <div id="scout-counts"></div>
-      <div class="assumption-heading">额外士兵 <small id="extra-total"></small></div>
-      <div id="extras"></div>
-      <div class="extra-picker">
-        <input id="troop-search" type="search" aria-label="搜索兵种" placeholder="搜索兵种名称或编号" autocomplete="off">
-        <select id="troop-id" aria-label="额外兵种"></select>
-        <input id="troop-count" type="number" aria-label="增加人数" min="1" max="5000" value="1" required>
-        <button id="add-troop" type="button">添加</button>
+      <div id="reinforcements">
+        <div class="assumption-heading">额外士兵 <small id="extra-total"></small></div>
+        <div id="extras"></div>
+        <div class="extra-picker">
+          <input id="troop-search" type="search" aria-label="搜索兵种" placeholder="搜索兵种名称或编号" autocomplete="off">
+          <select id="troop-id" aria-label="额外兵种"></select>
+          <input id="troop-count" type="number" aria-label="增加人数" min="1" max="5000" value="1" required>
+          <button id="add-troop" type="button">添加</button>
+        </div>
       </div>
       <div class="bar assumptions-footer">
         <small>仅修改测试局</small>
@@ -191,6 +194,7 @@
     <select id="roster-role" aria-label="单位类别">
       <option value="">全部单位</option>
       <option value="commander">指挥官</option>
+      <option value="edited">已调整装备或出战</option>
       <option value="troop">士兵</option>
       <option value="duplicate">重复单位</option>
       <option value="excluded">已排除</option>
@@ -213,6 +217,32 @@
   <div class="bar roster-actions">
     <span id="roster-count" role="status"></span>
     <button type="button" id="roster-apply" class="primary">应用选择</button>
+  </div>
+</dialog>
+<dialog id="gear-dialog" aria-labelledby="gear-title">
+  <header class="bar battle-header">
+    <h2 id="gear-title">调整装备</h2>
+    <button type="button" id="gear-cancel">取消</button>
+  </header>
+  <p id="gear-person"></p>
+  <div id="gear-filters">
+    <input id="gear-query" type="search" aria-label="搜索装备" placeholder="按装备名称或编号筛选" autocomplete="off">
+    <select id="gear-level" aria-label="最高构造等级">
+      <option value="">全部构造等级</option>
+      <option value="1">构造 ≤ 1</option>
+      <option value="3">构造 ≤ 3</option>
+      <option value="5">构造 ≤ 5</option>
+      <option value="7">构造 ≤ 7</option>
+      <option value="9">构造 ≤ 9</option>
+    </select>
+  </div>
+  <div id="gear-slots"></div>
+  <label id="gear-deploy-row"><input type="checkbox" id="gear-deploy"> 不带兵时也参加自动进攻</label>
+  <div id="gear-note" class="hint" role="status"></div>
+  <div class="bar gear-actions">
+    <button type="button" id="gear-clear">全部卸下</button>
+    <button type="button" id="gear-reset">恢复原始装备</button>
+    <button type="button" id="gear-apply" class="primary">应用装备</button>
   </div>
 </dialog>
 <dialog id="formation-dialog" aria-labelledby="formation-title">
@@ -298,6 +328,13 @@
     <label>国家 <select class="nation" disabled></select></label>
     <ul class="picks"></ul>
     <small class="merge-note" hidden></small>
+    <div class="pretender" hidden>
+      <div class="bar">
+        <label><input type="checkbox" class="pretender-toggle"> <span></span></label>
+        <button type="button" class="pretender-gear" hidden>装备</button>
+      </div>
+      <small class="pretender-info"></small>
+    </div>
     <div class="bar research-title"><span>科研等级</span><small class="research-source">留空用测试局默认值</small><button class="all-six" type="button">全 6</button></div>
     <div class="research"></div>
   </fieldset>

@@ -178,8 +178,14 @@ def records(raw, pick, orders=None):
 
 def describe(raw, pick, orders=None):
     """Public entries contain no raw records or command bytes."""
-    return [{k: v for k, v in row.items() if k not in ("spec", "com", "mounts")}
-            for row in records(raw, pick, orders)]
+    from . import equipment
+    result = []
+    for row in records(raw, pick, orders):
+        public = {k: v for k, v in row.items() if k not in ("spec", "com", "mounts")}
+        if row.get("uid") and row.get("com"):
+            public["equipment"] = equipment.describe(row["id"], row["com"]["tail"])
+        result.append(public)
+    return result
 
 
 def exclusions(picks, rosters, turns):

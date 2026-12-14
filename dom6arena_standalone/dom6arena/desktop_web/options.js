@@ -9,7 +9,7 @@ function setupBattleOptions() {
 
   const defender = () => id("attacker").value === "player" ? "enemy" : "player";
   function hasForce(side) {
-    return Boolean(armies[side].nation.value && (selections[side].length ||
+    return Boolean(armies[side].nation.value && (selections[side].length || armies[side].pretender.selected ||
       (side === defender() && pdInput.validity.valid && pdInput.valueAsNumber > 0)));
   }
 
@@ -32,7 +32,7 @@ function setupBattleOptions() {
     pdInput.setCustomValidity(sea && pdInput.valueAsNumber > 0 ? "海洋战场暂不支持省防，请设为 0" : "");
     const side = defender(), {label, nation} = armies[side];
     const owner = nation.value ? nation.selectedOptions[0].text : "请选择国家";
-    const only = hasForce(side) && !selections[side].length;
+    const only = hasForce(side) && !selections[side].length && !armies[side].pretender.selected;
     const hint = sea ? "海洋不设置省防" : (only ? "仅省防出战" : "测试地图省防");
     const notice = id("pd-defender");
     notice.textContent = pdInput.validity.valid ? `${label}防守 · ${owner} · ${hint}` :
@@ -157,7 +157,9 @@ function setupBattleOptions() {
 
   function refresh(enemyInfo) {
     refreshDefense();
-    panel.hidden = !enemyInfo || !selections.enemy.length;
+    panel.hidden = !enemyInfo || !(selections.enemy.length || armies.enemy.pretender.selected);
+    id("reinforcements").hidden = !selections.enemy.length;
+    if (!selections.enemy.length) extras.replaceChildren();
     if (source !== enemyInfo || nation !== armies.enemy.nation.value || panel.hidden) {
       source = enemyInfo;
       nation = armies.enemy.nation.value;
