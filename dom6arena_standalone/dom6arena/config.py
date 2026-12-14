@@ -60,10 +60,12 @@ PROJECT_ROOT = BUNDLE_DIR
 ASSETS_DIR = BUNDLE_DIR / "assets"
 DATA_DIR = BUNDLE_DIR / "data"
 OUTPUT_DIR = APP_DIR / "output"
+GAME_EXECUTABLE: Path | None = None
+GAME_WORK_DIR: Path | None = None
 CONFIG_PATH = APP_DIR / "arena_config.json"
 RESOURCES_DIR = BUNDLE_DIR / "resources"
 
-EXE_NAME = "dominions6.exe"
+EXE_NAME = "dom6_mac" if sys.platform == "darwin" else "dominions6.exe"
 
 
 _GAME_DIR: Path | None = None
@@ -109,6 +111,9 @@ def _candidates() -> list[Path]:
         if here.parent == here:
             break
         here = here.parent
+    if sys.platform == "darwin":
+        candidates.append(Path.home() / "Library/Application Support/Steam/steamapps/common/Dominions6")
+        return candidates
     candidates += [
         Path(r"C:\Steam\steamapps\common\Dominions6"),
         Path(r"C:\Program Files (x86)\Steam\steamapps\common\Dominions6"),
@@ -119,14 +124,20 @@ def _candidates() -> list[Path]:
 
 @lru_cache(maxsize=1)
 def game_dir() -> Path:
-    """Directory that holds dominions6.exe (also the cwd used when hosting)."""
+    """Directory that holds the engine."""
+    if GAME_EXECUTABLE is not None:
+        return GAME_EXECUTABLE.parent
     for candidate in _candidates():
         if (candidate / EXE_NAME).is_file():
             return candidate
     raise FileNotFoundError(
-        "Could not find dominions6.exe. Set the DOM6_DIR environment "
+        f"Could not find {EXE_NAME}. Set the DOM6_DIR environment "
         "variable or the game_dir entry of arena_config.json."
     )
+
+
+def game_executable() -> Path:
+    return GAME_EXECUTABLE if GAME_EXECUTABLE is not None else game_dir() / EXE_NAME
 
 
 @lru_cache(maxsize=1)
@@ -153,9 +164,13 @@ def save_dir(game: str) -> Path:
     return saved_games_dir() / game
 
 
+def game_work_dir() -> Path:
+    """Working directory for engine output, including isolated desktop logs."""
+    return GAME_WORK_DIR if GAME_WORK_DIR is not None else game_dir()
+
+
 def log_path() -> Path:
-    """log.txt is rewritten in the install directory on every host."""
-    return game_dir() / "log.txt"
+    return game_work_dir() / "log.txt"
 
 
 def ensure_output_dir() -> Path:
@@ -167,7 +182,7 @@ def mods_dir() -> Path:
     return appdata_dir() / "mods"
 
 
-def workshop_dir() -> Path:
+def workshop_dir(installation: Path | None = None) -> Path:
     """Steam workshop content folder for Dominions 6 (may not exist).
 
     The engine loads subscribed mods from here directly, so a save that names
@@ -175,7 +190,9 @@ def workshop_dir() -> Path:
     """
     # A portable install can sit directly under a drive root. In that case
     # the optional workshop lookup must still let local mod discovery run.
-    steamapps = game_dir().resolve().parent.parent
+    install = (installation or game_dir()).resolve()
+    steamapps = next((folder for folder in install.parents if folder.name.casefold() == "steamapps"),
+                     install.parent.parent)
     return steamapps / "workshop" / "content" / "2511500"
 
 

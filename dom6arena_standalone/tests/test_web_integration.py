@@ -1,0 +1,141 @@
+"""Web and shared arena regressions. No installed game or saved turn is needed."""
+
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+from threading import Thread
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from dom6arena import cli, config, desktop_backend as backend, desktop_web as web
+from dom6arena import newgame, runner, research
+
+
+@contextmanager
+def local_server(directory):
+    settings = directory / 'settings.json'
+    settings.write_text(json.dumps({'root': str(directory), 'engine': ''}), encoding='utf-8')
+    with web.DesktopServer('Demo', settings_path=settings) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server, f'{server.origin}/{server.token}/'
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+
+
+class WebIntegrationTests(unittest.TestCase):
+    def test_cli_and_module_share_entry_point(self):
+        with patch.object(web, 'serve') as start:
+            self.assertEqual(cli.main(['web', '--game', 'My Test', '--no-browser']), 0)
+            start.assert_called_once_with('My Test', True)
+
+    def test_bundled_page_and_session(self):
+        with tempfile.TemporaryDirectory() as folder, local_server(Path(folder)) as (server, url):
+            for name in ('', 'app.css', 'app.js', 'views.js'):
+                with self.subTest(asset=name), urlopen(url + name, timeout=5) as reply:
+                    self.assertEqual(reply.read(), (web.STATIC / web.ASSETS[name][0]).read_bytes())
+            with urlopen(url + 'settings', timeout=5) as reply:
+                paths = json.load(reply)
+            self.assertEqual(paths['preferred'], 'Demo')
+            self.assertEqual(paths['forest'], (web.STATIC / 'forest.jpg').is_file())
+            self.assertEqual(paths['flags'], sorted(int(p.stem) for p in web.FLAGS.glob('*.png')
+                                                    if p.stem.isascii() and p.stem.isdecimal()))
+            with self.assertRaises(HTTPError) as failure:
+                urlopen(server.origin + '/settings', timeout=5)
+            with failure.exception as reply:
+                self.assertEqual(reply.code, 404)
+            # The server rejects this origin before looking at a body.
+            request = Request(url + 'settings', data=b'', headers={'Content-Type': 'application/json'})
+            with self.assertRaises(HTTPError) as failure:
+                urlopen(request, timeout=5)
+            with failure.exception as reply:
+                self.assertEqual(reply.code, 403)
+
+    def test_source_orders_are_hashed_without_copying(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            turn, orders = root / 'demo.trn', root / 'demo.2h'
+            turn.write_bytes(b'x' * 14 + b'\x04\0\0\0')
+            orders.write_bytes(b'y' * 14 + b'\x05\0\0\0')
+            with self.assertRaises(ValueError):
+                backend.stage_source(turn, root / 'staged')
+            self.assertFalse((root / 'staged').exists())
+            content = b'y' * 14 + b'\x04\0\0\0'
+            orders.write_bytes(content)
+            with patch.object(backend, 'map_assets', return_value=[]):
+                hashes = backend.stage_source(turn, root / 'staged')
+            self.assertEqual(hashes[str(orders)], hashlib.sha256(content).hexdigest())
+            self.assertEqual(orders.read_bytes(), content)
+            self.assertEqual([p.name for p in (root / 'staged').iterdir()], ['demo.trn'])
+
+    def test_inputs_stay_separate_from_work_and_logs(self):
+        root = Path.cwd().resolve()
+        engine = root / 'installed' / 'Dominions6.exe'
+        work = root / 'scratch'
+        saved = root / 'savedgames'
+        with patch.object(config, 'GAME_EXECUTABLE', engine), patch.object(config, 'GAME_WORK_DIR', work):
+            self.assertEqual(newgame._exe(), str(engine))
+            self.assertEqual(runner._exe(), str(engine))
+            self.assertEqual(config.log_path(), work / 'log.txt')
+            for target in (engine.parent, saved, saved / 'Demo', config.appdata_dir() / 'maps'):
+                with self.subTest(target=target), self.assertRaises(ValueError):
+                    backend.checked_output(target, saved, engine)
+
+    def test_each_side_gets_its_own_battle_phase_and_research(self):
+        sides = {}
+        for key, nation, phase, role in [('player', 14, 'before', 'attacker'), ('enemy', 12, 'after', 'defender')]:
+            sides[key] = dict(nation=nation, research={'alt': nation - 10}, picks=[
+                dict(kind='battle', province=3, seq=1, copy=role, nation=nation, phase=phase)])
+        request = dict(sides, attacker='player', terrain='plains', turn_name='example.trn')
+        cfg = backend.arena_parameters(request, 'Test', Path('Source'), [])
+        self.assertTrue(cfg['arena']['preserve_formations'])
+        for key, nation, phase in [('player', 14, 'before'), ('enemy', 12, 'after')]:
+            self.assertEqual(cfg[key]['_battle_report_picks'][0]['timing'], {str(nation): phase})
+            self.assertEqual(research.parse_levels(cfg['research_levels'][key]), {'alteration': nation - 10})
+            self.assertIn('phase', request[key]['picks'][0])
+
+    def test_batch_keeps_reports_and_selected_saves(self):
+        with tempfile.TemporaryDirectory() as folder:
+            job = Path(folder).resolve()
+            complete = []
+            for number, winner, retained in [(1, 14, True), (2, 14, False), (3, 12, True)]:
+                trial = backend.trial_directory(job, number)
+                row = dict(attempt=number, winner=winner, game=trial.name)
+                row['retained'] = backend.retain_save(row, complete, 'representative')
+                self.assertEqual(row['retained'], retained)
+                self.assertTrue(backend.retain_save(row, complete, 'all'))
+                for kind in ('maps', 'savedgames'):
+                    (trial / 'user-data' / kind / trial.name).mkdir(parents=True)
+                (trial / 'host.log.gz').write_bytes(b'log')
+                (trial / 'battle.json.gz').write_bytes(b'detail')
+                backend.publish(job, row)
+                complete.append(row)
+                backend.save_progress(job, {'battles': complete}, number)
+                self.assertFalse(trial.exists())
+                for kind in ('maps', 'savedgames'):
+                    self.assertEqual((job / kind / trial.name).exists(), retained)
+                self.assertTrue((job / 'host_logs' / f'{trial.name}.log.gz').is_file())
+                self.assertTrue((job / 'battle_details' / f'{trial.name}.json.gz').is_file())
+            self.assertEqual(json.loads((job / 'batch_results.json').read_bytes())['battles'], complete)
+            self.assertTrue(backend.retain_save({'mode': 'prebattle'}, complete, 'representative'))
+
+    def test_failed_verification_keeps_worker_evidence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            job = Path(folder).resolve()
+            work = backend.trial_directory(job, 1)
+            work.mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                backend.publish(job, dict(game='../other', attempt=1, retained=True))
+            with patch.object(backend, 'load', return_value='{}'), self.assertRaises(OSError):
+                backend.save_progress(job, {'battles': []}, 1)
+            self.assertTrue(work.exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

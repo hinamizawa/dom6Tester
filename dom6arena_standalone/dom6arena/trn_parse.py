@@ -326,8 +326,8 @@ def _plural_word(word: str) -> set[str]:
     if len(word) > 1:
         if word.endswith("y") and word[-2].lower() not in "aeiou":
             forms.add(word[:-1] + "ies")
-        if word.endswith("man"):
-            forms.add(word[:-3] + "men")
+        if word.endswith(("man", "Man")):
+            forms.add(word[:-2] + "en")
         if word.endswith("f"):
             forms.add(word[:-1] + "ves")
         if word.endswith("fe"):

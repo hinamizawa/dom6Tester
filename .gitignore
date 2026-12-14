@@ -1,0 +1,16 @@
+# Local Web UI settings, generated games and logs
+/dom6arena_standalone/desktop_settings.json
+/dom6arena_standalone/arena_runs/
+/dom6arena_standalone/output/
+# Optional local artwork from the game and manual
+/dom6arena_standalone/dom6arena/desktop_web/flags/*.png
+/dom6arena_standalone/dom6arena/desktop_web/forest.jpg
+# Never publish a user's campaign, generated worlds or replay exports.
+*.trn
+*.2h
+ftherlnd
+*.log
+*.log.gz
+*.zip
+__pycache__/
+*.py[cod]

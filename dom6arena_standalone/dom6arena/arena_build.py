@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import random
 import shutil
+import re
 import struct
 import sys
 from collections import deque
@@ -36,8 +37,8 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     __package__ = 'dom6arena'
 
-from . import (blesses, config, gamedata, moddata, newgame, savecrc, saveedit,
-               trn_parse)
+from . import (blesses, config, gamedata, moddata, newgame, research, savecrc,
+               saveedit, trn_parse)
 
 XOR = 0x4F
 STRIDE = saveedit.UNIT_TABLE_STRIDE
@@ -985,7 +986,7 @@ T_ITEMS = 0
 T_ITEMS_END = 46
 
 
-def _item_max_from_mods(mods) -> int:
+def _item_max_from_mods(mods, installed=None) -> int:
     """Largest item id defined by the loaded mods (vanilla floor 529).
 
     A mod named ``dir/file.dm`` is not necessarily shipped in
@@ -997,7 +998,8 @@ def _item_max_from_mods(mods) -> int:
     already indexes both locations.
     """
     root = config.RESOURCES_DIR / 'mods'
-    installed = _installed_mods()
+    if installed is None:
+        installed = _installed_mods()
     best = VANILLA_ITEM_MAX
     for mod in mods:
         name = Path(str(mod)).name
@@ -1692,13 +1694,16 @@ def _apply_side_picks(cfg: dict) -> bool:
                 raise ValueError(
                     f'{label}: 省份 {province} 的战报选择无效（copy={copy!r}）；'
                     f'GUI 模式只支持攻方或守方')
+            timing = pick.get('timing') or side.get('battle_timing') or 'before'
+            if isinstance(timing, dict):
+                participant = pick.get(copy) or pick.get('nation') or side.get('nation')
+                timing = timing.get(str(participant), timing.get(participant, 'before'))
             battle = {
                 'battle_trn': str(side.get('battle_trn') or '').strip(),
                 'battle_province': province,
                 'battle_report': pick.get('seq') or 0,
                 'battle_side': copy,
-                'battle_timing': str(side.get('battle_timing') or 'before')
-                .strip().lower(),
+                'battle_timing': str(timing).strip().lower(),
             }
             resolved = _resolve_side_battle(save_dir, battle, label)
             if resolved is None:
@@ -2623,7 +2628,8 @@ def _check_arena_outputs(game: str, map_name: str,
 def _ensure_arena(game: str, era: int, player_nation: gamedata.Nation,
                   enemy_nation: gamedata.Nation, mods: list[str],
                   map_name: str, player_start: int, enemy_start: int,
-                  indepstr: int = 0) -> None:
+                  indepstr: int = 0,
+                  battlefield: dict | None = None) -> None:
     """Create the arena game with both nations as human players.
 
     The map is a fixed, hand made one: ``arena.map`` names a folder under
@@ -2665,6 +2671,26 @@ def _ensure_arena(game: str, era: int, player_nation: gamedata.Nation,
                   [(player_nation.id, player_start),
                    (enemy_nation.id, enemy_start)],
                   cave_count)
+    if battlefield is not None:
+        province = int(battlefield['province'])
+        mask = int(battlefield['mask'])
+        defender = int(battlefield['defender'])
+        terrain_flags = 4 | 16 | 32 | 64 | 128 | 256 | 2048 | 8388608
+        map_text = staged_map.read_text(encoding='utf-8')
+        map_text, changed = re.subn(
+            rf'(?m)^#terrain {province} (\d+)$',
+            lambda match: f'#terrain {province} {(int(match[1]) & ~terrain_flags) | mask}',
+            map_text)
+        if changed != 1:
+            raise ValueError(f'arena battlefield {province} is missing from the surface map')
+        owners = battlefield.get('owners', {province: defender})
+        for location, nation in owners.items():
+            map_text, owned = re.subn(
+                rf'(?m)^#owner {int(location)} \d+$', f'#owner {int(location)} {int(nation)}', map_text)
+            if owned != 1:
+                raise ValueError(f'arena deployment province {location} is missing from the surface map')
+        map_text += f'\n#setland {province}\n#defence 0\n'
+        staged_map.write_text(map_text, encoding='utf-8')
     _check_start_terrain(staged / f'{game}.map',
                          [(player_nation, player_start, 'player'),
                           (enemy_nation, enemy_start, 'enemy')])
@@ -4643,7 +4669,7 @@ def _archive_source_trns(player_cfg: dict, enemy_cfg: dict, save_dir: Path,
     return folder
 
 
-def build(cfg: dict, indepstr: int = 0) -> dict:
+def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -> dict:
     if not _apply_side_picks(cfg):
         if not _apply_side_battles(cfg):
             _apply_battle_selection(cfg)
@@ -4733,15 +4759,17 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
                     if source_nation in gamedata.nations() else None)
         print(f'player source {save_dir.name}: {trn_path.name} '
               f'(player.trn)')
-        if own_base and trn_path.stem != own_base:
-            print(f'  NOTE: {trn_path.name} is not {own_base}.trn; the .2h '
-                  f'orders are not read')
-            h2_raw = None
-        else:
-            h2_path = trn_path.with_suffix('.2h')
-            h2_raw = h2_path.read_bytes() if h2_path.exists() else None
     else:
         trn_path, trn_raw = _player_trn(save_dir, source_nation)
+        own_base = None
+    if own_base and trn_path.stem != own_base:
+        print(f'  NOTE: {trn_path.name} is not {own_base}.trn; the .2h '
+              f'orders are not read')
+        h2_raw = None
+    elif player_orders is not None:
+        # The Web UI supplies orders read from the original file in memory.
+        h2_raw = player_orders
+    else:
         h2_path = trn_path.with_suffix('.2h')
         h2_raw = h2_path.read_bytes() if h2_path.exists() else None
     src_raw = trn_raw
@@ -4996,7 +5024,7 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
                   map_name=map_name,
                   player_start=int(player_cfg.get('start_province') or 1),
                   enemy_start=int(enemy_cfg.get('start_province') or 5),
-                  indepstr=indepstr)
+                  indepstr=indepstr, battlefield=arena.get('battlefield'))
 
     save = config.save_dir(game)
     ft = save / 'ftherlnd'
@@ -5908,21 +5936,23 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
             auid = arena_uid[r['uid']]
             cmdr_type = r['type']
             groups: list[tuple[int, list[int], int | None]] = []
-            budget = _capacity(cmdr_type)
+            preserve = bool(arena.get('preserve_formations'))
+            budget = None if preserve else _capacity(cmdr_type)
 
             # --- Part A: consume valid_slots (most certain) ---
             for sq in valid_slots:
                 sid, assigned = _try_assign_squad(sq, cmdr_prov, budget)
                 if assigned:
                     groups.append((sid, assigned, sq))
-                    budget -= len(assigned)
+                    if budget is not None:
+                        budget -= len(assigned)
 
             # --- Part B (pri 0 & 1 only): leftover stamped squads same prov ---
             # Only take enough to reach the com record's original slot count.
             # A pri-0 commander whose valid_slots already match or exceed its
             # original count gets nothing here.  A pri-1 commander (all stale)
             # gets exactly ``len(com['squads'])`` slots from stamped.
-            if pri <= 1:
+            if not preserve and pri <= 1:
                 target_slots = len(com['squads'])
                 need = max(0, target_slots - len(valid_slots))
                 if need > 0:
@@ -5972,53 +6002,54 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
         # squads above only fill each commander up to its leadership, so the
         # remaining formation members are handed to commanders of the same
         # province that still have spare room.
-        pools: dict[int, list[int]] = {}
-        cmdr_auids = {plan['auid'] for plan in plans}
-        god_auid = arena_uid.get(god_uid) if god_uid is not None else None
-        for m, r in uid_at.items():
-            a = arena_uid.get(m)
-            if a is None or a in taken or a in cmdr_auids or a == god_auid:
-                continue
-            if r['province'] not in province_copy:
-                continue
-            # A squad an undead leader already took but could not fill up hit
-            # its undead leadership (the 40 extra Ghouls of two undeadleader
-            # 50 kings); no living commander may take them, and pooling would
-            # only let the host cut them again.  Living overflow (a squad of
-            # 181 Soldier Priests led by a leader 100) is pooled: another
-            # commander of the province can still lead it.
-            if stamp_of.get(m) in undead_src_squads:
-                continue
-            pools.setdefault(r['province'], []).append(a)
-        for prov, members in pools.items():
-            for plan in plans:
-                if not members:
-                    break
-                if plan['prov'] != prov:
+        if not arena.get('preserve_formations'):
+            pools: dict[int, list[int]] = {}
+            cmdr_auids = {plan['auid'] for plan in plans}
+            god_auid = arena_uid.get(god_uid) if god_uid is not None else None
+            for m, r in uid_at.items():
+                a = arena_uid.get(m)
+                if a is None or a in taken or a in cmdr_auids or a == god_auid:
                     continue
-                room = (_capacity(plan['type'])
-                        - sum(len(a) for _, a, _ in plan['groups']))
-                if room <= 0:
+                if r['province'] not in province_copy:
                     continue
-                if len(plan['groups']) >= 5:
-                    # A fifth squad already sits in slot 0, the bodyguard
-                    # slot the host caps to 5 units; nothing can be added.
+                # A squad an undead leader already took but could not fill up hit
+                # its undead leadership (the 40 extra Ghouls of two undeadleader
+                # 50 kings); no living commander may take them, and pooling would
+                # only let the host cut them again.  Living overflow (a squad of
+                # 181 Soldier Priests led by a leader 100) is pooled: another
+                # commander of the province can still lead it.
+                if stamp_of.get(m) in undead_src_squads:
                     continue
-                if plan['groups']:
-                    sid, auids, _ = min(plan['groups'],
-                                        key=lambda g: len(g[1]))
-                else:
-                    max_squad += 1
-                    sid, auids = max_squad, []
-                    plan['groups'].append((sid, auids, None))
-                take = members[:room]
-                del members[:room]
-                for a in take:
-                    auids.append(a)
-                    struct.pack_into('<I', raw, base + (a - 1) * stride + 28,
-                                     sid)
-                print(f'  leadership: {len(take)} unit(s) moved to '
-                      f'"{plan["com"]["name"]}" (province {prov})')
+                pools.setdefault(r['province'], []).append(a)
+            for prov, members in pools.items():
+                for plan in plans:
+                    if not members:
+                        break
+                    if plan['prov'] != prov:
+                        continue
+                    room = (_capacity(plan['type'])
+                            - sum(len(a) for _, a, _ in plan['groups']))
+                    if room <= 0:
+                        continue
+                    if len(plan['groups']) >= 5:
+                        # A fifth squad already sits in slot 0, the bodyguard
+                        # slot the host caps to 5 units; nothing can be added.
+                        continue
+                    if plan['groups']:
+                        sid, auids, _ = min(plan['groups'],
+                                            key=lambda g: len(g[1]))
+                    else:
+                        max_squad += 1
+                        sid, auids = max_squad, []
+                        plan['groups'].append((sid, auids, None))
+                    take = members[:room]
+                    del members[:room]
+                    for a in take:
+                        auids.append(a)
+                        struct.pack_into('<I', raw, base + (a - 1) * stride + 28,
+                                         sid)
+                    print(f'  leadership: {len(take)} unit(s) moved to '
+                          f'"{plan["com"]["name"]}" (province {prov})')
 
         # Records are written after the rebalance so the com slots and the
         # .2h carry the final squad ids.
@@ -6765,11 +6796,16 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
 
     return {
         'game': game,
+        'mods': mods,
         'player_nation': own_nation,
         'enemy_nation': enemy_nation.id,
         'source_nation': source_nation,
         'player_province': player_prov,
         'enemy_province': enemy_prov,
+        'placeholder_gods': {
+            own_nation: (p_god - base) // stride + 1 if src_god_rec is None else None,
+            enemy_nation.id: (e_god - base) // stride + 1 if enemy_god_index is None else None,
+        },
         # Use the final specs supplied to _write_nation_army on both sides.
         'player_composition': [s['type'] for s in src_specs],
         'enemy_composition': [s['type'] for s in enemy_specs],
@@ -6778,7 +6814,7 @@ def build(cfg: dict, indepstr: int = 0) -> dict:
     }
 
 
-def main(config_path: str | Path, attempts: int = 30) -> dict:
+def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | None = None) -> dict:
     """Build and host the arena, recreating it on a retryable failure.
 
     Two failure modes are fixed by recreation: the engine's game creation
@@ -6803,6 +6839,18 @@ def main(config_path: str | Path, attempts: int = 30) -> dict:
             pass
     cfg_path = Path(config_path)
     cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
+    # Example: "research_levels": {"player": "conj=5,alt=3", "enemy": "conj=6"}.
+    profiles = cfg.get('research_levels', {})
+    if (not isinstance(profiles, dict)
+            or any(side not in ('player', 'enemy') or not isinstance(value, str)
+                   for side, value in profiles.items())):
+        raise ValueError('research_levels must map player or enemy to school=level settings')
+    profiles = {side: research.parse_levels(value) for side, value in profiles.items()}
+    if profiles:
+        chosen = Path(cfg.get('debug_mod') or DEBUG_MODS[1]).name
+        if chosen != DEBUG_MODS[1]:
+            raise ValueError(f'research_levels requires {DEBUG_MODS[1]}')
+        cfg['debug_mod'] = chosen
     # Give a useful message when a manual copy lacks its national turn.
     missing = _own_nation_error(cfg)
     if missing:
@@ -6813,7 +6861,7 @@ def main(config_path: str | Path, attempts: int = 30) -> dict:
     last_count = -1
     for attempt in range(1, tries + 1):
         try:
-            result = build(cfg, indepstr=indepstr)
+            result = build(cfg, indepstr=indepstr, player_orders=player_orders)
         except ArenaCapacityError as exc:
             if attempt >= tries:
                 raise
@@ -6834,7 +6882,14 @@ def main(config_path: str | Path, attempts: int = 30) -> dict:
             print(f'  recreating the arena and retrying '
                   f'(attempt {attempt}/{tries}, indepstr {indepstr})')
             continue
-        raw = config.save_dir(result['game']).joinpath('ftherlnd').read_bytes()
+        save = config.save_dir(result['game'])
+        if profiles:
+            # Host the preparation turn with the intended levels. It refreshes
+            # the spell list before the arena's first battle, and the existing
+            # post-host patch below restores the original spell orders.
+            expected_research = research.set_levels(
+                save, {result[f'{side}_nation']: levels for side, levels in profiles.items()})
+        raw = save.joinpath('ftherlnd').read_bytes()
         pp = result['player_province']
         ep = result['enemy_province']
         pgot = saveedit.province_composition(raw, pp)
@@ -6847,7 +6902,7 @@ def main(config_path: str | Path, attempts: int = 30) -> dict:
         print(f"  counts: {sorted(Counter(epgot).items())}")
 
         log, over = newgame.host_once(result['game'], timeout=180.0,
-                                      mods=cfg.get('mods') or [])
+                                      mods=result['mods'] if profiles else cfg.get('mods') or [])
         print('game_over:', over)
         for line in log.splitlines():
             s = line.strip()
@@ -6878,6 +6933,11 @@ def main(config_path: str | Path, attempts: int = 30) -> dict:
             # of a copied bless; write the source design back into ftherlnd and
             # the turn files before the client opens the save.
             result['patch_turn_files']()
+            if profiles:
+                actual_research = research.read_levels(save)
+                if any(actual_research[nation] != levels
+                       for nation, levels in expected_research.items()):
+                    raise RuntimeError('the preparation turn changed the requested research levels')
         raw = config.save_dir(result['game']).joinpath('ftherlnd').read_bytes()
         print('after host (as seen in each side\'s own .trn):')
         for nat_id, prov in ((result['player_nation'], pp),

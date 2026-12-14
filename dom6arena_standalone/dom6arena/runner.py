@@ -43,7 +43,7 @@ class RunResult:
 
 
 def _exe() -> str:
-    return str(config.game_dir() / config.EXE_NAME)
+    return str(config.game_executable())
 
 
 def _read_log(settle: float = 0.4) -> str:
@@ -79,7 +79,7 @@ def host_turn(game: str, timeout: float = 180.0,
 
     process = subprocess.Popen(
         [_exe(), "-g", game, "-d", *HOST_FLAGS, *config.mod_flags(mods)],
-        cwd=str(config.game_dir())
+        cwd=config.game_work_dir()
     )
     deadline = time.time() + timeout
     advanced = False
@@ -149,7 +149,7 @@ def create_game(arena: ResolvedArena, extra_flags: list[str] | None = None,
         "--era", str(arena.era), "--startprov", "1", "--indepstr", "0",
         "--magicsites", "0", "--conqall", *HOST_FLAGS, "-d",
     ] + flags
-    process = subprocess.Popen(args, cwd=str(config.game_dir()))
+    process = subprocess.Popen(args, cwd=config.game_work_dir())
     deadline = time.time() + timeout
     while time.time() < deadline and process.poll() is None:
         time.sleep(0.25)

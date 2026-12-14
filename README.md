@@ -1,37 +1,56 @@
 # Dom6Tester
 
-读取Dom6存档中的trn和半过2h，可以根据你中的省份拷贝战报、侦察报告或己方已有单位，创建一个双方都能操作的测试存档。可以让原来的攻守双方再打一场, 也可以从两局游戏中各取一方, 比较不同的布阵和施法脚本。
+Dom6Tester 从 Dominions 6 的 `.trn` 文件读取战报、侦察报告和己方部队, 在独立的测试局里比较布阵、科研和施法脚本. Web 界面与原有 Tk 界面、命令行共用同一个 `dom6arena` 包. 只需下载本仓库, 无需另装 Dom6Tester-Web.
 
+## 在 Windows 上启动 Web 界面
 
-使用测试工具会在dom6存档目录创建一个名为"xxx_Arena"的存档用于测试，创建一个名为"xxx_campaign"的目录用于按回合备份你测试的trn文件
+1. 安装 Dominions 6 和 Python 3.10 或更新版本. 保留完整的 `dom6arena_standalone` 目录, 其中包含程序、数据、地图和测试用 Mod.
+2. 双击 [Launch-Dom6Tester.cmd](dom6arena_standalone/Launch-Dom6Tester.cmd). 启动器会打开默认浏览器. 若浏览器未自动打开, 可复制终端显示的本机地址.
+3. 在「路径设置」中选择存档目录、游戏程序和测试输出目录, 点击「应用」. 存档可选 `savedgames`、它的上级目录或具体的一局. 游戏程序可选 `Dominions6.exe` 或安装目录. 输出目录应与游戏安装目录、游戏数据和原存档分开.
+4. 使用完毕后点击「退出」以停止本地服务. 服务仅监听 `127.0.0.1`, 启动地址含本次会话的随机令牌, 请勿分享.
 
+在仓库根目录也可用 PowerShell 启动. 下例只打印本机地址, 适合手动选择浏览器.
 
-目前仅支持 Windows, 需要本机已安装 Dominions 6。
+```powershell
+.\dom6arena_standalone\Launch-Dom6Tester.cmd --no-browser
+```
 
+在 `dom6arena_standalone` 目录下可直接使用 Python. `--game` 可选, 其参数是存档文件夹名.
 
-工具会加载左边国家存档的mod，支持de 战锤 spark等
- 
+```powershell
+python -B -X utf8 -m dom6arena web --help
+python -B -X utf8 -m dom6arena web --game MyGame
+```
 
-## 下载文件
+启动器支持通过 `DOM6_DESKTOP_PYTHON` 指定 Python 路径. 也保留了 [macOS 启动脚本](dom6arena_standalone/Launch-Dom6Tester.command). 这次集成在 Windows 上验证.
 
+## 用地图配置战斗
 
-把下载好的dom6arena_standalone解压到你的dom6根目录(如果拷贝这个也没关系，只拷贝下面两项也能用)
+1. 选择存档和玩家回合文件. 地图需要本机已有的 `.map` 和 v3 `.d6m` 文件. 可缩放、平移、切换地表与地下, 或输入省份编号定位. 国家归属和地形可分别着色.
+2. 选择「我方」或「敌方」, 在地图上点选省份. 从当前部队、战报或侦察估计中选取来源. 战报可选择攻方或守方及战前或战后, 再点「加入我方」或「加入敌方」. 同一方可合并多个省份.
+3. 检查双方国家和七系科研, 选择战场与进攻方. 有对应国家的同回合文件时可以预填科研. 点击「预览布阵」查看指挥官、小队和重叠位置. 侦察估计可能缺少坐标和准确数量.
+4. 选择模式并点击「生成测试」. 源存档只读. 如有同回合 `.2h`, 程序会在原位置读取, 记录其哈希. 若命令发生变化, 重新载入后再测试.
 
+| 模式 | 生成内容 |
+| --- | --- |
+| 战前存档 | 一份可以在游戏中继续调整的独立测试局. |
+| 自动结算 | 一场完整战斗, 包括战后存档、战斗详情和日志. |
+| 批量结算 | 1 到 500 场, 记录逐场胜负、双方损失、回放种子、战斗详情和压缩日志, 并显示汇总和曲线. |
 
-拷贝 dom6arena_standalone\resources 下面的map和mods分别到你的 `%APPDATA%\Dominions6` 目录下面，这个是测试存档用的dubgmod和debug地图。里面的pretender_placeholder.2h放着不要删。
+批量模式默认「各胜方保留一场」, 每个胜方首次通过验证的战斗保留完整地图和存档. 其余行标为「仅战报」, 可查看详情和日志. 如果之后要挑选任意一场回放, 开跑前请选择「保留全部存档」. 只凭种子无法恢复舍弃的存档. 点击「在游戏中打开」会在独立副本中载入选定的测试局.
 
+## 路径、输出和隐私
 
-拷贝 dom6arena_standalone\dist 下面的 Dom6Arena.exe 到你的dom6根目录
+- 本机路径保存在 `dom6arena_standalone/desktop_settings.json`. 首次启动可用 `DOM6_SAVE`、`DOM6_DIR` 和 `DOM6_DESKTOP_OUTPUT` 设置默认值. 独立安装默认写入 `dom6arena_standalone/arena_runs/`. 在配有 `tools.local.json` 的 Dom6 工作区中, 程序还会读取本机路径, 默认写入工作区的 `build/Dom6Tester/arena_runs/`.
+- 每批使用独立目录. `batch_results.json` 记录设置、源文件哈希、汇总及每场结果. `retained` 表示是否保留完整存档. 生成失败时请保留现场日志. 取消批次后, 已写入的结果仍可查阅.
+- 试验目录含源回合快照、个人路径和其他私有数据. 请勿把整个试验目录上传或分享. 界面可使用[本地旗帜](dom6arena_standalone/dom6arena/desktop_web/flags/SOURCES.md)和自备的 `desktop_web/forest.jpg`. 没有图片时使用归属色和渐变背景.
+- Windows 的系统路径选择器使用 Tk. 如果没有 Tk, 可手动填写路径. 新 Web 界面通过源码启动, `dist/Dom6Arena.exe` 仍为原版 Tk 程序.
 
+## 原版 Tk 界面
 
-## 运行
+Tk 界面可以从两局游戏中各取一方. 它会在游戏存档目录里创建测试局和按回合保存的 `.trn` 备份. 避免与已有存档重名, 测试前请关闭已打开的同名测试局.
 
-
-直接使用 Windows 程序时无需安装 Python. 如果要运行刚修改的源码, 可以按第二种方法操作. 只有自行打包时才需要 PyInstaller.
-
-
-使用Dom6Arena.exe 或 在 dom6arena_standalone 目录中运行 'python -m dom6arena.arena_gui' 
-
+使用原版 Windows 程序时可运行 `dom6arena_standalone/dist/Dom6Arena.exe`. 从源码启动时请将 `resources/maps` 和 `resources/mods` 中所需的测试资源放入 `%APPDATA%\Dominions6` 下的对应目录, 保留 `resources/pretender_placeholder.2h` 模板. 在 `dom6arena_standalone` 中运行 `python -B -m dom6arena.arena_gui`. 只有自行打包时才需要 PyInstaller.
 
 ## 使用注意事项
 

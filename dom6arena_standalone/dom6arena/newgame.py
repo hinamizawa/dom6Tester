@@ -40,7 +40,7 @@ class NewGameError(RuntimeError):
 
 
 def _exe() -> str:
-    return str(config.game_dir() / config.EXE_NAME)
+    return str(config.game_executable())
 
 
 def _read_log(settle: float = 0.4) -> str:
@@ -63,7 +63,7 @@ def _run(args: list[str], timeout: float) -> str:
     log_file = config.log_path()
     if log_file.exists():
         log_file.unlink()
-    process = subprocess.Popen(args, cwd=str(config.game_dir()))
+    process = subprocess.Popen(args, cwd=config.game_work_dir())
     deadline = time.time() + timeout
     while process.poll() is None and time.time() < deadline:
         time.sleep(0.25)

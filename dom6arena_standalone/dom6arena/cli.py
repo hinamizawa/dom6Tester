@@ -264,12 +264,23 @@ def cmd_units(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_web(args: argparse.Namespace) -> int:
+    from .desktop_web import serve
+    serve(args.game, args.no_browser)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dom6arena",
         description="Scripted Dominions 6 battles on a small arena map.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    web = sub.add_parser("web", help="open the local browser interface for maps and battle trials")
+    web.add_argument("--game", default="", help="select a saved game on startup")
+    web.add_argument("--no-browser", action="store_true", help="print the local URL without opening it")
+    web.set_defaults(func=cmd_web)
 
     build = sub.add_parser("build", help="write the arena map for a scenario")
     build.add_argument("scenario")

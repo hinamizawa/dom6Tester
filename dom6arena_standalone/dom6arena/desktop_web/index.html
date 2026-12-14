@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dom6Tester</title>
+  <link rel="stylesheet" href="app.css">
+  <script defer src="app.js"></script>
+  <script defer src="views.js"></script>
+</head>
+<body>
+<header class="masthead"><div class="heading-lockup">
+  <span class="standard" aria-hidden="true">✦</span><div><div class="brand">DOM6TESTER</div><h1>战争推演室</h1></div></div>
+  <nav aria-label="工作区"><a href="#workspace">战场配置</a><a href="#reports">战报簿</a></nav>
+</header>
+<div class="top">
+  <label>存档 <select id="game" aria-label="存档" disabled><option>正在扫描存档…</option></select></label>
+  <label>回合文件 <select id="turn" aria-label="回合文件" disabled><option>选择回合</option></select></label>
+  <button id="reload" type="button">重新读取</button>
+  <button id="settings" type="button" disabled>路径设置</button>
+</div>
+<main id="workspace">
+  <section class="map-area" aria-label="战役地图">
+    <div class="panel-heading"><h2>战役地图</h2><button id="preview" type="button" disabled>预览布阵</button></div>
+    <div class="bar map-toolbar">
+      <select id="planes" aria-label="地图位面" disabled></select>
+      <label class="map-view">着色
+        <select id="map-view" disabled><option value="owners">国家归属</option><option value="terrain">地形</option></select>
+      </label>
+      <button id="fit" type="button" disabled>适合窗口</button>
+      <form id="province-search" class="bar"><label class="sr-only" for="province-id">省份编号</label>
+        <input id="province-id" type="number" min="1" max="65535" placeholder="省份编号" required disabled><button id="locate" disabled>定位</button>
+      </form>
+      <fieldset class="sides" aria-label="省份加入哪一方">
+        <label><input type="radio" name="side" value="player" checked> 选我方</label>
+        <label><input type="radio" name="side" value="enemy"> 选敌方</label>
+      </fieldset>
+    </div>
+    <div id="viewport">
+      <canvas id="map" aria-label="可点击的省份地图"></canvas>
+      <p id="empty">正在扫描 Dominions 6 存档…</p>
+    </div>
+    <div class="map-info">
+      <span id="province">点选地图上的省份</span>
+      <span class="hint">滚轮缩放 · 拖动平移</span>
+    </div>
+    <div id="map-key" class="map-key" hidden>
+      <ul id="map-legend" aria-label="地图着色图例"></ul>
+      <ul class="map-selection-key" aria-label="部队标记">
+        <li><span class="map-swatch player-mark"></span>我方已选</li>
+        <li><span class="map-swatch enemy-mark"></span>敌方已选</li>
+      </ul>
+    </div>
+    <fieldset class="source-picker">
+      <legend>选取部队</legend>
+      <label class="sr-only" for="pick">部队来源</label>
+      <select id="pick" disabled><option>请先点选省份</option></select>
+      <div class="bar action">
+        <label class="sr-only" for="phase">战报时间</label>
+        <select id="phase"><option value="before">战前</option><option value="after">战后</option></select>
+        <button id="add" type="button" disabled>加入当前一方</button>
+      </div>
+    </fieldset>
+  </section>
+
+  <section class="configuration" aria-label="测试配置">
+    <div class="panel-heading"><h2>交战配置</h2></div>
+    <div id="armies"></div>
+    <fieldset>
+      <legend>测试设置</legend>
+      <div class="test-settings">
+        <label>战场地形
+          <select id="terrain"><option value="plains">平原</option><option value="forest">森林</option><option value="mountains">山地</option><option value="swamp">沼泽</option><option value="waste">荒地</option><option value="farm">农田</option><option value="sea">海洋</option></select>
+        </label>
+        <label>进攻方 <select id="attacker"><option value="player">我方</option><option value="enemy">敌方</option></select></label>
+        <label>模式 <select id="mode"><option value="prebattle">战前存档</option><option value="auto">自动结算</option><option value="batch">批量结算</option></select></label>
+        <label id="count-group" hidden>场数 <input id="count" type="number" min="1" max="500" value="30"></label>
+        <label id="retention-group" hidden>批量存档
+          <select id="retention">
+            <option value="representative">各胜方保留一场</option>
+            <option value="all">保留全部存档</option>
+          </select>
+          <span class="hint">每场均保留战报和日志。只有保留的存档可在游戏中回放。</span>
+        </label>
+      </div>
+    </fieldset>
+    <div class="bar run-actions">
+      <button id="start" class="primary" type="button" disabled>生成测试</button>
+      <button id="cancel" type="button" disabled>取消结算</button>
+    </div>
+  </section>
+</main>
+
+<section id="reports" class="results" aria-label="测试结果">
+  <div class="panel-heading"><h2>战报簿</h2><span class="hint">本批结果</span></div>
+  <div id="batch-summary" hidden>
+    <table>
+      <caption id="batch-summary-title">批量汇总</caption>
+      <thead><tr><th scope="col">阵营</th><th scope="col">胜场</th><th scope="col">负场</th><th scope="col">胜率</th><th scope="col">估计金币损失 / 场</th><th scope="col">指挥官损失 / 场</th></tr></thead>
+      <tbody id="batch-averages"></tbody>
+    </table>
+    <p class="hint">金币合计仅计入有估计招募价的单位。</p>
+  </div>
+  <section id="loss-chart" hidden aria-labelledby="chart-title">
+    <div class="chart-tools"><h3 id="chart-title">逐场战损</h3>
+      <label>指标 <select id="chart-metric"><option value="gold_loss">估计金币损失</option><option value="lost_commanders">指挥官损失</option><option value="lost_units">总单位损失</option></select></label>
+      <span id="chart-legend"></span>
+    </div>
+    <canvas id="chart-plot" aria-label="双方逐场损失折线图，具体数值可用下方场次选择器查看"></canvas>
+    <div class="bar chart-probe"><label for="chart-trial">查看场次</label><input id="chart-trial" type="range" min="1" value="1"><output id="chart-values" for="chart-trial"></output></div>
+  </section>
+  <div class="table-scroll">
+    <table><thead><tr><th scope="col">场次</th><th scope="col">胜方 / 状态</th><th scope="col">我方总损失 / 指挥官</th><th scope="col">敌方总损失 / 指挥官</th><th scope="col">估计金币损失（我方 / 敌方）</th><th scope="col">回放种子</th><th scope="col">存档</th></tr></thead>
+      <tbody id="results"><tr><td colspan="7">等待生成测试</td></tr></tbody>
+    </table>
+  </div>
+</section>
+<footer>
+  <span id="status" role="status" aria-live="polite">正在扫描存档…</span>
+  <button id="quit" type="button">退出 Dom6Tester</button>
+</footer>
+
+<dialog id="formation-dialog" aria-labelledby="formation-title">
+  <header class="bar battle-header"><h2 id="formation-title">战前布阵</h2><button id="close-formation" type="button">关闭</button></header>
+  <p id="formation-status" role="status"></p>
+  <div id="formation-view" hidden>
+    <label class="formation-filter"><input type="checkbox" id="field-only"> 仅显示自动结算时的出战部队</label>
+    <div class="field-head"><strong id="left-army"></strong><strong id="right-army"></strong></div>
+    <canvas id="formation-plot" aria-label="交战双方指挥官和小队的相对站位"></canvas>
+    <div class="formation-key">● 指挥官　■ 小队　◎ 多支部队重叠</div>
+    <label for="formation-choice">查看站位</label><select id="formation-choice"></select>
+    <ul id="formation-detail"></ul><p id="formation-notes" class="hint"></p>
+  </div>
+</dialog>
+<dialog id="battle-dialog" aria-labelledby="battle-title">
+  <header class="battle-header bar">
+    <h2 id="battle-title">战斗详情</h2>
+    <a id="download-log" download>下载原始日志</a>
+    <button id="close-battle" type="button">关闭</button>
+  </header>
+  <div class="battle-views bar" aria-label="详情视图">
+    <button id="view-losses" type="button" aria-pressed="true">战损</button>
+    <button id="view-timeline" type="button" aria-pressed="false">单位日志</button>
+  </div>
+  <section id="loss-details">
+    <p class="hint">战前和战后人数来自下回合战报。金币按可估价单位的招募成本估算，未计价单位单独标出。</p>
+    <div id="loss-tables"></div>
+  </section>
+  <section id="timeline-details" hidden>
+    <div class="bar timeline-controls">
+      <label>查找单位 <input id="unit-search" type="search" placeholder="名称或单位 ID"></label>
+      <label>筛选 <select id="unit-filter">
+        <option value="all">全部</option><option value="commanders">指挥官</option>
+        <option value="troops">士兵</option><option value="deaths">有死亡记录</option>
+      </select></label>
+      <label class="unit-choice">单位 <select id="unit-choice"></select></label>
+    </div>
+    <p id="log-explanation" class="hint"></p>
+    <div id="unit-outcome" aria-live="polite"></div>
+    <div class="timeline-scroll">
+      <table class="battle-timeline">
+        <thead><tr><th scope="col">日志行</th><th scope="col">约第几战斗轮</th><th scope="col">事件</th><th scope="col">原文</th></tr></thead>
+        <tbody id="unit-events"></tbody>
+      </table>
+    </div>
+    <div class="bar timeline-pages">
+      <button id="earlier-events" type="button" disabled>上一页</button>
+      <button id="later-events" type="button" disabled>下一页</button>
+      <span id="event-count" aria-live="polite"></span>
+    </div>
+  </section>
+</dialog>
+
+<dialog id="path-dialog" aria-labelledby="path-title">
+  <h2 id="path-title">路径设置</h2>
+  <div class="path-field">
+    <label for="root">存档目录</label>
+    <input id="root" spellcheck="false">
+    <button type="button" data-pick="root" hidden>选择目录…</button>
+  </div>
+  <div class="path-field">
+    <label for="engine">Dominions 6 游戏程序</label>
+    <input id="engine" spellcheck="false">
+    <button type="button" data-pick="engine" hidden>选择程序…</button>
+  </div>
+  <div class="path-field">
+    <label for="output">输出目录</label>
+    <input id="output" spellcheck="false">
+    <button type="button" data-pick="output" hidden>选择目录…</button>
+  </div>
+  <p id="path-status" class="hint" role="status" hidden></p>
+  <div class="bar path-actions">
+    <button id="default-root" type="button">使用默认存档目录</button>
+    <button id="apply-paths" type="button" class="primary">应用</button>
+    <button id="close-paths" type="button">取消</button>
+  </div>
+</dialog>
+
+<template id="army">
+  <fieldset class="army">
+    <legend></legend>
+    <label>国家 <select class="nation" disabled></select></label>
+    <ul class="picks"></ul>
+    <div class="bar research-title"><span>科研等级</span><small class="research-source">留空用测试局默认值</small><button class="all-six" type="button">全 6</button></div>
+    <div class="research"></div>
+  </fieldset>
+</template>
+</body>
+</html>

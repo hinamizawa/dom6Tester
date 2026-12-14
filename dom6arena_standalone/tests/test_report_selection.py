@@ -1,0 +1,131 @@
+"""Battle selection across the army, mount, squad and GUI lookups."""
+
+import struct
+import tkinter as tk
+import unittest
+from unittest.mock import patch
+
+from dom6arena import arena_build as build, arena_gui as gui
+
+
+class ComboStub(dict):
+    def configure(self, **kwargs):
+        self.update(kwargs)
+
+
+class ReportSelectionTests(unittest.TestCase):
+    def setUp(self):
+        # Two battles between the same nations follow an unrelated battle.
+        self.reports = [
+            dict(attacker=a, defender=d, vcr=i * 100, bcd=i * 100 + 80,
+                 cstlmode=0, seed=i)
+            for i, (a, d) in enumerate([(1, 2), (3, 4), (3, 4)])
+        ]
+        reports = patch.object(build.trn_parse, 'battle_reports',
+                               return_value=self.reports)
+        reports.start()
+        self.addCleanup(reports.stop)
+
+    def test_snapshots_use_original_report_number_for_both_sides(self):
+        for seq in (1, 2):
+            for side, nation in [('attacker', 3), ('defender', 4)]:
+                with self.subTest(seq=seq, side=side):
+                    entry = dict(province=7, attacker=3, defender=4,
+                                 seq=seq, copy=side)
+                    with patch.object(build, '_scan_vcr_snapshots') as scan:
+                        build._selected_snapshots(b'turn', entry)
+                    scan.assert_called_once_with(
+                        b'turn', seq * 100, seq * 100 + 80, nation)
+
+    def test_scout_report_splits_vine_men_and_the_following_type(self):
+        text = 'The army consists of mainly Foul Spawns, Vine Men and Woodsman Blowpipes.'
+        self.assertEqual(build.trn_parse.scout_type_names(text),
+                         ['Foul Spawns', 'Vine Men', 'Woodsman Blowpipes'])
+        self.assertEqual(build.trn_parse.unit_id_by_name('Vine Men'), 361)
+
+    def test_no_silent_fallback_to_first_battle(self):
+        entry = dict(province=7, attacker=3, defender=4, copy='defender')
+        with self.assertRaisesRegex(ValueError, '2 battle reports'):
+            build._selected_snapshots(b'turn', entry)
+        with self.assertRaisesRegex(ValueError, 'no battle report seq 0'):
+            build._selected_snapshots(b'turn', dict(entry, seq=0))
+        # Legacy picks can omit the index when the match is unique.
+        self.assertEqual(build._selected_report(b'turn', dict(province=7, attacker=1)),
+                         (0, self.reports[0]))
+
+    def test_gui_index_is_not_a_second_list_of_units(self):
+        with patch.object(build, '_report_details', return_value=([101], [])) as read:
+            for index in (0, 1, '2'):
+                self.assertEqual(build._report_units(b'turn', index, 'own'), [])
+            read.assert_not_called()
+            legacy = dict(province=7, seq=2, copy='attacker')
+            for entries in (legacy, [legacy]):
+                self.assertEqual(build._report_units(b'turn', entries, 'own'), [101])
+                read.assert_called_with(b'turn', entries, 'own')
+
+    def test_enemy_snapshot_beats_same_type_from_another_battle(self):
+        # The number 770 occurs in the report bytes, but the second soldier
+        # in the selected battle was unit 17. Its turn record is unavailable.
+        raw = bytes(200) + struct.pack('<I', 770) + bytes(100)
+        self.reports[2].update(start={4: {101: 2}}, end={4: {}},
+                               start_commanders={3: {}, 4: {}})
+        visible = [dict(uid=u, type=101, province=7, nation=4, pos=0)
+                   for u in (770, 16)]
+        snaps = {u: dict(type=101, hp=12, squad=42) for u in (16, 17)}
+        pick = dict(province=7, attacker=3, defender=4, seq=2, copy='defender')
+        with patch.object(build.trn_parse, 'unit_records', return_value=visible), \
+                patch.object(build, '_scan_vcr_snapshots', return_value=snaps), \
+                patch.object(build, '_battle_com_candidates', return_value=[]):
+            units, records = build._report_details(raw, [pick], 'enemy')
+        self.assertEqual(units, [101, 101])
+        self.assertEqual([(r['uid'], r['report_squad']) for r in records],
+                         [(16, 42), (17, 42)])
+
+    def test_mount_links_follow_the_copied_rider_to_its_new_slot(self):
+        rider = {'type': 101}
+        specs = [rider]
+        snapshots = {10: dict(type=101, master=-2, hp=12),
+                     11: dict(type=102, master=10, hp=17),
+                     12: dict(type=102, master=99, hp=16)}
+        with patch.object(build, '_selected_snapshots', return_value=snapshots):
+            build._copy_report_mounts(b'turn', [{}, {}], specs, {10: rider})
+        self.assertEqual(len(specs), 2)
+        self.assertEqual(rider['rider'], 1)
+        self.assertEqual(specs[1]['hp'], 17)
+        raw = bytearray(346)
+        struct.pack_into('<I', raw, 0, 50)
+        struct.pack_into('<I', raw, 173, 51)
+        build._apply_master_chain(raw, [0, 173], specs)
+        self.assertEqual(struct.unpack_from('<i', raw, 81)[0], -2)
+        self.assertEqual(struct.unpack_from('<i', raw, 173 + 81)[0], 50)
+
+    def test_mount_already_in_roster_is_linked_once(self):
+        specs = [{'type': 101}, {'type': 102}]
+        snapshots = {11: dict(type=102, master=10, hp=17)}
+        with patch.object(build, '_selected_snapshots', return_value=snapshots):
+            build._copy_report_mounts(b'turn', [{}], specs, {10: specs[0], 11: specs[1]})
+        self.assertEqual(len(specs), 2)
+        self.assertEqual(specs[1]['master'], specs[0]['src_uid'])
+
+    def test_switching_reports_preserves_the_current_role(self):
+        # Tcl variables exercise the selection callback without a window.
+        root = tk.Tcl()
+        window = gui.ArenaGui.__new__(gui.ArenaGui)
+        window.raw = {'enemy': {'battle_side': 'defender'}}
+        window._nat_name = str
+        state = dict(reports=self.reports, report_map={'first': 0, 'next': 1},
+                     report_var=tk.StringVar(root, 'first'),
+                     side_var=tk.StringVar(root), side_combo=ComboStub(), side_map={},
+                     nation_var=tk.StringVar(root), nation_map={},
+                     nation_combo=ComboStub(values=[]))
+        window.battle_state = {'enemy': state}
+        window._update_battle_side('enemy')
+        self.assertEqual(state['side_map'][state['side_var'].get()], 'defender')
+        self.assertEqual(state['side_combo']['state'], 'readonly')
+        self.assertEqual(window.raw['enemy']['nation'], 2)
+        state['side_var'].set(state['side_combo']['values'][0])
+        state['report_var'].set('next')
+        window._update_battle_side('enemy')
+        self.assertEqual(state['side_map'][state['side_var'].get()], 'attacker')
+        self.assertEqual(window.raw['enemy']['nation'], 3)
+        self.assertEqual(state['nation_map'][state['nation_var'].get()], 3)
