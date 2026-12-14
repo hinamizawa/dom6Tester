@@ -329,10 +329,9 @@ def apply(mods, installed: dict[str, list[Path]]) -> None:
     ``installed`` maps a mod file name to every installed copy
     (``arena_build._installed_mods``): the engine may load a workshop copy
     while the bundled ``resources/mods`` copy exists too, and the commands used
-    here are idempotent, so every copy is read in load order.  The GUI reads
-    several .trn files from one process, so an unchanged mod set is a no-op and
-    a changed one first restores the CSV tables (``reset``) instead of stacking
-    both overlays.
+    here are idempotent, so every copy is read in load order. Reuse the
+    overlay for an unchanged mod set. Otherwise restore the CSV tables
+    before applying the new set.
     """
     global _APPLIED_KEY
     paths: list[Path] = []

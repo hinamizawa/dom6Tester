@@ -39,7 +39,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     print(f"map written: {map_path}")
     print(f"image copied: {tga_path}")
     print()
-    print("Create the game without the GUI, then host it:")
+    print("Create the game and host the scenario with these commands:")
     print(f"  1. python -m dom6arena newgame {args.scenario}")
     print(f"  2. python -m dom6arena run {args.scenario} --runs {args.runs}")
     return 0
@@ -138,7 +138,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     ok, log = runner.create_game(arena, extra_flags=args.extra, timeout=args.timeout)
     print(f"save created: {ok}")
     if not ok:
-        print("the game did not create a save; use the GUI flow described by `build`")
+        print("No save was created. Run `python -m dom6arena build` with the scenario to see the next steps.")
         return 1
     print("note: a scripted game normally ends immediately because Dominions 6 needs a")
     print("human player who owns a pretender; check `run` output before trusting it")

@@ -1,16 +1,11 @@
-"""Battle selection across the army, mount, squad and GUI lookups."""
+"""Battle selection across the Web, army, mount and squad lookups."""
 
+from pathlib import Path
 import struct
-import tkinter as tk
 import unittest
 from unittest.mock import patch
 
-from dom6arena import arena_build as build, arena_gui as gui
-
-
-class ComboStub(dict):
-    def configure(self, **kwargs):
-        self.update(kwargs)
+from dom6arena import arena_build as build, desktop_backend
 
 
 class ReportSelectionTests(unittest.TestCase):
@@ -53,7 +48,7 @@ class ReportSelectionTests(unittest.TestCase):
         self.assertEqual(build._selected_report(b'turn', dict(province=7, attacker=1)),
                          (0, self.reports[0]))
 
-    def test_gui_index_is_not_a_second_list_of_units(self):
+    def test_legacy_index_is_not_a_second_list_of_units(self):
         with patch.object(build, '_report_details', return_value=([101], [])) as read:
             for index in (0, 1, '2'):
                 self.assertEqual(build._report_units(b'turn', index, 'own'), [])
@@ -107,25 +102,28 @@ class ReportSelectionTests(unittest.TestCase):
         self.assertEqual(len(specs), 2)
         self.assertEqual(specs[1]['master'], specs[0]['src_uid'])
 
-    def test_switching_reports_preserves_the_current_role(self):
-        # Tcl variables exercise the selection callback without a window.
-        root = tk.Tcl()
-        window = gui.ArenaGui.__new__(gui.ArenaGui)
-        window.raw = {'enemy': {'battle_side': 'defender'}}
-        window._nat_name = str
-        state = dict(reports=self.reports, report_map={'first': 0, 'next': 1},
-                     report_var=tk.StringVar(root, 'first'),
-                     side_var=tk.StringVar(root), side_combo=ComboStub(), side_map={},
-                     nation_var=tk.StringVar(root), nation_map={},
-                     nation_combo=ComboStub(values=[]))
-        window.battle_state = {'enemy': state}
-        window._update_battle_side('enemy')
-        self.assertEqual(state['side_map'][state['side_var'].get()], 'defender')
-        self.assertEqual(state['side_combo']['state'], 'readonly')
-        self.assertEqual(window.raw['enemy']['nation'], 2)
-        state['side_var'].set(state['side_combo']['values'][0])
-        state['report_var'].set('next')
-        window._update_battle_side('enemy')
-        self.assertEqual(state['side_map'][state['side_var'].get()], 'attacker')
-        self.assertEqual(window.raw['enemy']['nation'], 3)
-        self.assertEqual(state['nation_map'][state['nation_var'].get()], 3)
+    def test_web_picks_keep_the_chosen_report_role_and_phase(self):
+        # Two reports have identical participants. Follow the selected
+        # sequence number through Web configuration and arena resolution.
+        save = Path("Source")
+        for seq in (1, 2):
+            sides = {}
+            for side, role, phase in (("player", "attacker", "before"),
+                                      ("enemy", "defender", "after")):
+                nation = self.reports[seq][role]
+                pick = dict(kind="battle", province=7, seq=seq, copy=role,
+                            phase=phase, nation=nation, attacker=3, defender=4)
+                sides[side] = dict(nation=nation, research={}, picks=[pick])
+            request = dict(sides, terrain="plains", attacker="player", turn_name="demo.trn")
+            cfg = desktop_backend.arena_parameters(request, "Trial", save, [])
+            with patch.object(build, "_source_dir", return_value=save), \
+                    patch.object(build, "_enemy_source_dir", return_value=save), \
+                    patch.object(build, "_battle_observer_trn", return_value=save / "demo.trn"), \
+                    patch.object(Path, "read_bytes", return_value=b"turn"):
+                self.assertTrue(build._apply_side_picks(cfg))
+            for side, role, nation, phase in (("player", "attacker", 3, "before"),
+                                              ("enemy", "defender", 4, "after")):
+                with self.subTest(seq=seq, role=role):
+                    pick, = cfg[side]["_battle_report_picks"]
+                    self.assertEqual((pick["seq"], pick["copy"], cfg[side]["nation"]), (seq, role, nation))
+                    self.assertEqual(pick["timing"], {nation: phase})

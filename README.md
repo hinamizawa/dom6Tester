@@ -1,6 +1,6 @@
 # Dom6Tester
 
-Dom6Tester 从 Dominions 6 的 `.trn` 文件读取战报、侦察报告和己方部队, 在独立的测试局里比较布阵、科研和施法脚本. Web 界面与原有 Tk 界面、命令行共用同一个 `dom6arena` 包. 只需下载本仓库, 无需另装 Dom6Tester-Web.
+Dom6Tester 从 Dominions 6 的 `.trn` 文件读取战报、侦察报告和己方部队, 在独立的测试局里比较布阵、科研和施法脚本. Web 界面和命令行共用同一个 `dom6arena` 包. 下载本仓库即可启动, 无需单独的 Web 压缩包或桌面程序.
 
 ## 在 Windows 上启动 Web 界面
 
@@ -44,58 +44,21 @@ python -B -X utf8 -m dom6arena web --game MyGame
 - 本机路径保存在 `dom6arena_standalone/desktop_settings.json`. 首次启动可用 `DOM6_SAVE`、`DOM6_DIR` 和 `DOM6_DESKTOP_OUTPUT` 设置默认值. 独立安装默认写入 `dom6arena_standalone/arena_runs/`. 在配有 `tools.local.json` 的 Dom6 工作区中, 程序还会读取本机路径, 默认写入工作区的 `build/Dom6Tester/arena_runs/`.
 - 每批使用独立目录. `batch_results.json` 记录设置、源文件哈希、汇总及每场结果. `retained` 表示是否保留完整存档. 生成失败时请保留现场日志. 取消批次后, 已写入的结果仍可查阅.
 - 试验目录含源回合快照、个人路径和其他私有数据. 请勿把整个试验目录上传或分享. 界面可使用[本地旗帜](dom6arena_standalone/dom6arena/desktop_web/flags/SOURCES.md)和自备的 `desktop_web/forest.jpg`. 没有图片时使用归属色和渐变背景.
-- Windows 的系统路径选择器使用 Tk. 如果没有 Tk, 可手动填写路径. 新 Web 界面通过源码启动, `dist/Dom6Arena.exe` 仍为原版 Tk 程序.
+- 在 Windows 上, 「选择目录」和「选择程序」按钮可调用 Python 自带的 Tk 文件选择器. 如果当前 Python 没有安装 Tk, 仍可直接输入或粘贴路径. Web 服务和命令行均可独立运行.
 
-## 原版 Tk 界面
+## 命令行与配置
 
-Tk 界面可以从两局游戏中各取一方. 它会在游戏存档目录里创建测试局和按回合保存的 `.trn` 备份. 避免与已有存档重名, 测试前请关闭已打开的同名测试局.
+在 `dom6arena_standalone` 目录中运行 `python -B -m dom6arena --help` 可查看命令列表. 例如, `python -B -m dom6arena nations --era 1` 列出早期国家. Web 界面自动生成独立的测试配置, 无需编辑 `arena_config.json`.
 
-使用原版 Windows 程序时可运行 `dom6arena_standalone/dist/Dom6Arena.exe`. 从源码启动时请将 `resources/maps` 和 `resources/mods` 中所需的测试资源放入 `%APPDATA%\Dominions6` 下的对应目录, 保留 `resources/pretender_placeholder.2h` 模板. 在 `dom6arena_standalone` 中运行 `python -B -m dom6arena.arena_gui`. 只有自行打包时才需要 PyInstaller.
+已有 JSON 脚本仍可通过 `python -B -m dom6arena.arena_build 配置文件路径` 调用构建器. 手动调用构建器前, 请确认 `DOM6_APPDATA` 指向独立的测试数据目录, 并检查源文件和测试局名称. 构建器会重建同名测试局. 请保留 `resources/pretender_placeholder.2h` 模板.
 
-## 使用注意事项
+配置中的 `pretender` 可以指定伪神和魔法路径, `extra_units` 可以添加额外部队. 例如, 下列片段用于一方的配置, 实际数值需按场景调整.
 
+```json
+{
+  "pretender": {"id": 1967, "magic_paths": {"F": 4, "S": 4}},
+  "extra_units": [{"id": 3714, "count": 100, "as_commander": false}]
+}
+```
 
-### 选择国家
-
-选择国家是连祝福一起拷贝的，如果没有侦察这个国家的到祝福就是白板。如果是测开野怪就随便指定一个没有侦察到祝福的国家。
-
-
-### 省份配置
-
-
-**注意：**：测试地图 1 2 3 4是陆省，5 6 7是水省，8 9 10是地下省。如果是创建海国首都要改成5，出生点根据测试要求配置水下或地上。
-
-
-
-### 读取省份
-
-
-先配省份编号，可以配当前地图上的多个省份，用于合并拷贝。
-
-
-
-配好省份先点'读取省份'，然后在下面'选择省份'的下拉菜单中选择我们要读取的信息。如果选择省份中有敌人伪神会配置给敌人方，如果读取的省份和选择国家不一致就不会拷贝。如果拷贝中立省份存在野泰坦也会刷成配置方的伪神，所以这种开荒省份不要和己方或敌方国家省份混在一起拷贝。
-
-
-
-我们读取的省份有战报就会有多个选项，注意区分battle和assassinate，下拉菜单的顺序和游戏中message顺序一致，都是从上往下数。
-
-
-
-下拉菜单选好以后点'读取省份战报或侦察报告或当前己方兵力'，可能会卡一下。
-
-
-### 额外配置
-
-从侦察报告拷贝敌人伪神通常是不准确的，有时候我们需要强制配置敌人伪神，使用这个参数 {"id": 1967, "magic_paths": {"F": 4,"A": 0,"W": 0,"E": 0,"S": 4,"D": 0,"N": 0,"G": 0,"B": 0,"H": 0}}  根据实际情况调整，己方伪神没有醒也用同样方式指定。
-
-
-有时我们要配置地图上不存在的单位，使用这个数组 [{"id": 3714, "count": 100, "as_commander": false}]，因为存在gor的情况，要指定是否是将领。
-
-
-
-## 你需要测试
-
-侦察报告中的敌军数量和构成只是估计. 开荒时可以用来粗略测试, 对付其他玩家时尽量使用战报.
-
-不要等到首都被压几回合后才想到测试. 敌人一出现就可以测试, 有条件的话也可以在每次开荒前先测一下。
+测试地图 `ww21duel` 的 1–4 号省为陆地, 5–7 号省为水域, 8–10 号省在地下. 手动设置出生点时请核对地形. 侦察报告只能估计兵种和数量, 对手的伪神和祝福信息也可能不完整. 复盘已有战斗时优先使用对应战报.

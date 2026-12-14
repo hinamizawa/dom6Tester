@@ -1,4 +1,4 @@
-"""Read a local Dominions map's province IDs and draw a simple selectable map."""
+"""Read map geometry, province IDs and terrain for the Web UI."""
 from __future__ import annotations
 
 from array import array
@@ -25,7 +25,6 @@ TERRAIN = {
     "plains": (0, "平原", "#c5cfac"),
     "freshwater": (8, "淡水", None),
 }
-OWNERS = ("#37a5a1", "#c77b59", "#8067b1", "#ac8c39", "#637dc5", "#bf678e")
 
 
 def terrain_types(mask):
@@ -38,14 +37,6 @@ def terrain_types(mask):
     if mask & TERRAIN["freshwater"][0]:
         types.append("freshwater")
     return types
-
-
-def terrain_name(mask):
-    return "、".join(TERRAIN[i][1] for i in terrain_types(mask))
-
-
-def rgb(hex_color):
-    return tuple(bytes.fromhex(hex_color.lstrip("#")))
 
 
 @dataclass
@@ -93,52 +84,3 @@ class Plane:
             if x >= width or y < 0 or pixels[y * width + x] != local:
                 raise ValueError(f"{path}: 省份 {local} 的锚点与 ID 图层不一致")
         return cls(width, height, anchors, pixels, first)
-
-    def at(self, x, y):
-        if 0 <= x < self.width and 0 <= y < self.height:
-            local = self.pixels[y * self.width + x]
-            if 1 <= local <= len(self.anchors):
-                return self.first + local - 1
-        return None
-
-    def paint(self, width, height, origin, scale, provinces, selection):
-        """Render the visible viewport as PPM for both Tk 8.5 and newer Tk."""
-        background = rgb("#222b33")
-        palette = [background]
-        for local, (_, _, mask) in enumerate(self.anchors):
-            province = self.first + local
-            color = rgb(TERRAIN[terrain_types(mask)[0]][2])
-            owner = provinces.get(str(province), {}).get("owner")
-            if owner:
-                tint = rgb(OWNERS[int(owner) % len(OWNERS)])
-                color = tuple(round(base * .65 + shade * .35) for base, shade in zip(color, tint))
-            if province in selection:
-                color = rgb(selection[province])
-            palette.append(color)
-        palette = [bytes(c) for c in palette]
-        border = bytes(rgb("#45505a"))
-        outside = palette[0]
-        ox, oy = origin
-        xs = [int((x - ox) // scale) for x in range(width)]
-        ys = [int((y - oy) // scale) for y in range(height)]
-        previous = None
-        rows = [f"P6\n{width} {height}\n255\n".encode()]
-        for y in ys:
-            if not 0 <= y < self.height:
-                rows.append(outside * width)
-                previous = None
-                continue
-            base = y * self.width
-            pixels = [self.pixels[base + x] if 0 <= x < self.width else 0 for x in xs]
-            row = []
-            left = 0
-            for i, local in enumerate(pixels):
-                if local and ((left and left != local) or (previous and previous[i] not in (0, local))):
-                    color = border
-                else:
-                    color = palette[local] if local < len(palette) else outside
-                row.append(color)
-                left = local
-            rows.append(b"".join(row))
-            previous = pixels
-        return b"".join(rows)

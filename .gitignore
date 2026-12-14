@@ -2,6 +2,7 @@
 /dom6arena_standalone/desktop_settings.json
 /dom6arena_standalone/arena_runs/
 /dom6arena_standalone/output/
+/dom6arena_standalone/dist/
 # Optional local artwork from the game and manual
 /dom6arena_standalone/dom6arena/desktop_web/flags/*.png
 /dom6arena_standalone/dom6arena/desktop_web/forest.jpg

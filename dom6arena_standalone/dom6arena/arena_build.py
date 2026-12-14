@@ -47,7 +47,7 @@ CHUNK_TAIL = 175          # name length + 175 == offset of the f4 01 00 00 marke
 # arena's own grant stays (see _keep_offsets); a copied army never brings
 # one along (see _without_debug).
 DEBUG_TYPES = {46, 9001, 9002}
-# ``_battle_report_picks`` may also carry the GUI's non-battle choices
+# ``_battle_report_picks`` may also carry non-battle choices
 # (``copy`` = "own"/"scout").  Only these values describe a battle report;
 # every consumer of the list that expects attacker/defender/seq filters with
 # :func:`_battle_picks` first.
@@ -223,7 +223,7 @@ def _keep_status(record: bytes, original: bytes) -> bytes:
 def incarnate_bless_mode(side: dict) -> str:
     """``'active'`` or ``'inactive'`` for one side's incarnate setting.
 
-    ``incarnate_bless`` is the two-way key the GUI writes.  A config saved
+    ``incarnate_bless`` accepts active or inactive.  A config saved
     before this option existed holds the old boolean ``force_incarnate_bless``;
     it keeps its meaning (true = active, false = inactive).
     """
@@ -1192,7 +1192,7 @@ def _write_arena_h2(path: Path, god_name: str, god_uid: int, god_tail: bytes,
 
     The client draws squad attachment and battle scripts from the .2h, not
     from ftherlnd; the freshly created arena .2h holds only the forged
-    god's (empty) com record, so the GUI shows default orders.  Replace it
+    god's (empty) com record, so the game shows default orders.  Replace it
     with the source god's record plus one record per transplanted
     commander, reusing the comids and squad ids assigned in ftherlnd.
     """
@@ -1651,15 +1651,11 @@ def _apply_side_battles(cfg: dict) -> bool:
 
 
 def _apply_side_picks(cfg: dict) -> bool:
-    """Apply the GUI's mixed pick lists.
+    """Resolve Web and saved picks for each side.
 
-    The window can add several choices per column: battle reports (copy one
-    side of the fight), an own province (the current garrison, equipment,
-    gems and scripts) and a scout report (the units sighted there).  They all
-    live in ``_battle_report_picks``; the non-battle entries carry
-    ``copy`` = "own"/"scout" and are ignored by the battle-report readers.
-    ``_picks_ui`` marks a side as GUI owned, so the legacy single-battle keys
-    are not used for it.  Returns False when neither side uses the new mode.
+    The mixed list may include a report side, an observed garrison or a
+    scout estimate. When _picks_ui is set, it replaces the single-report
+    fields. Only the report picks contribute replay units.
     """
     player = cfg.setdefault('player', {})
     enemy = cfg.setdefault('enemy', {})
@@ -1692,8 +1688,8 @@ def _apply_side_picks(cfg: dict) -> bool:
                 continue
             if copy not in ('attacker', 'defender'):
                 raise ValueError(
-                    f'{label}: 省份 {province} 的战报选择无效（copy={copy!r}）；'
-                    f'GUI 模式只支持攻方或守方')
+                    f'{label}: 省份 {province} 的战报选择无效 (copy={copy!r}), '
+                    '请选择攻方或守方')
             timing = pick.get('timing') or side.get('battle_timing') or 'before'
             if isinstance(timing, dict):
                 participant = pick.get(copy) or pick.get('nation') or side.get('nation')
@@ -1728,7 +1724,7 @@ def _apply_side_picks(cfg: dict) -> bool:
         side['timing'] = str(side.get('battle_timing') or 'before').lower()
         if chosen_nation is not None:
             side['nation'] = chosen_nation
-        # Honour the window's .trn choice even when the column only has
+        # Honour the selected .trn file even when the column only has
         # own/scout picks: an AI enemy has no turn of its own, so the chosen
         # observer turn is the only way to see its province.
         if not side.get('trn') and str(side.get('battle_trn') or '').strip():
@@ -2525,8 +2521,7 @@ def _mod_list(value) -> list[str]:
 
 
 def _resolve_mods(cfg: dict, save_dir: Path,
-                  player_cfg: dict | None = None,
-                  quiet: bool = False) -> list[str]:
+                  player_cfg: dict | None = None) -> list[str]:
     """The ``-M`` list for arena creation.
 
     The shipped one-age mod is always loaded (the arena map pins nation ids
@@ -2537,36 +2532,17 @@ def _resolve_mods(cfg: dict, save_dir: Path,
     mods = _mod_list(cfg.get('mods', []))
     if not mods:
         mods = _source_mods(save_dir, player_cfg)
-        if not quiet:
-            print(f'mods from the player side of the source save: {mods}')
+        print(f'mods from the player side of the source save: {mods}')
     chosen = Path(str(cfg.get('debug_mod') or DEBUG_MODS[0])).name
     if chosen not in DEBUG_MODS:
         raise ValueError(
             f'debug_mod must be one of {list(DEBUG_MODS)}, got '
             f'{cfg.get("debug_mod")!r}')
     kept = [m for m in mods if not _arena_managed_mod(m)]
-    if len(kept) != len(mods) and not quiet:
+    if len(kept) != len(mods):
         print('  one-age/debug mods replaced by the shipped OneAge_EAMALA '
               f'and {chosen}')
     return kept + [_one_age_entry(), chosen]
-
-
-def apply_mod_data(cfg: dict) -> None:
-    """Overlay the mod data of ``cfg``'s player-side source save.
-
-    Both the build and the GUI read .trn files that name monster ids from the
-    save's mods.  The GUI keeps one process alive while the user browses
-    provinces, so the overlay is cached by mod file and re-applied only when
-    the save or a mod file changes (``moddata.apply``).
-    """
-    player_cfg = cfg.get('player') or cfg.get('source') or {}
-    if not (str(player_cfg.get('save') or '').strip()
-            or str(player_cfg.get('path') or '').strip()):
-        moddata.reset()
-        return
-    save_dir = _source_dir({}, player_cfg)
-    mods = _resolve_mods(cfg, save_dir, player_cfg, quiet=True)
-    moddata.apply(mods, _installed_mods())
 
 
 # Vanilla nations that start under water (the one-age mods keep the ids).
@@ -3433,7 +3409,7 @@ def _take_spare_commander(pool: dict[int | None, list[dict]],
 
 def _report_units(raw: bytes, entries, side: str) -> list[int]:
     """Additional units from legacy report objects in hand-written configs."""
-    # The two-column GUI stores a zero-based report number in this field.
+    # Older configs can store a zero-based report number in this field.
     # Its units are already handled via _battle_report_picks on both sides.
     if not isinstance(entries, (dict, list)):
         return []
@@ -4858,7 +4834,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
     if extra:
         print(f'  extra units not in .trn: {len(extra)} ({[e["type"] for e in extra]})')
     src_specs += extra
-    # GUI scout picks: a province this column does not own contributes the
+    # Scout picks: a province this column does not own contributes the
     # units sighted there.  The province owns no record of our nation (that
     # is what made it a scout pick), so the scout report / visible garrison
     # is copied with the same machinery the enemy column uses.
@@ -6955,7 +6931,4 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
 
 
 if __name__ == '__main__':
-    # No argument: use the config next to the exe (frozen) or next to this
-    # checkout, whether the tool is started from the project root or from
-    # inside the package.
     main(sys.argv[1] if len(sys.argv) > 1 else str(config.CONFIG_PATH))

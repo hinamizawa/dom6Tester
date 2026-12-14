@@ -35,6 +35,27 @@ class WebIntegrationTests(unittest.TestCase):
             self.assertEqual(cli.main(['web', '--game', 'My Test', '--no-browser']), 0)
             start.assert_called_once_with('My Test', True)
 
+    def test_manual_paths_work_without_the_optional_windows_picker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            saves = root / 'savedgames'
+            saves.mkdir()
+            with local_server(root) as (server, url), patch.object(web.sys, 'platform', 'win32'), \
+                    patch.object(web, 'find_spec', return_value=None):
+                with urlopen(url + 'settings', timeout=5) as reply:
+                    self.assertFalse(json.load(reply)['native_picker'])
+                with urlopen(url, timeout=5) as reply:
+                    self.assertIn(b'id="path-dialog"', reply.read())
+                with self.assertRaises(ValueError):
+                    web.pick_path('root', str(root))
+                paths = dict(root=str(root), output=str(root / 'output'), engine='')
+                request = Request(url + 'settings', data=json.dumps(paths).encode(),
+                                  headers={'Origin': server.origin, 'Content-Type': 'application/json'})
+                with urlopen(request, timeout=5) as reply:
+                    settings = json.load(reply)
+                self.assertEqual(settings['root'], str(saves))
+                self.assertEqual(settings['output'], paths['output'])
+
     def test_bundled_page_and_session(self):
         with tempfile.TemporaryDirectory() as folder, local_server(Path(folder)) as (server, url):
             for name in ('', 'app.css', 'app.js', 'views.js'):
