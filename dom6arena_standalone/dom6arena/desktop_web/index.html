@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dom6Tester</title>
   <link rel="stylesheet" href="app.css">
+  <script defer src="options.js"></script>
+  <script defer src="roster.js"></script>
   <script defer src="app.js"></script>
   <script defer src="views.js"></script>
 </head>
@@ -14,14 +16,34 @@
   <nav aria-label="工作区"><a href="#workspace">战场配置</a><a href="#reports">战报簿</a></nav>
 </header>
 <div class="top">
-  <label>存档 <select id="game" aria-label="存档" disabled><option>正在扫描存档…</option></select></label>
-  <label>回合文件 <select id="turn" aria-label="回合文件" disabled><option>选择回合</option></select></label>
-  <button id="reload" type="button">重新读取</button>
+  <div class="turn-row">
+    <label>我方来源 <select id="game" aria-label="我方存档" disabled><option>正在扫描存档…</option></select></label>
+    <select id="turn" aria-label="我方回合文件" disabled><option>选择回合</option></select>
+    <button id="archive" type="button">历史文件</button>
+    <button id="reload" type="button">重新读取</button>
+  </div>
+  <label><input id="linked" type="checkbox" checked>敌方使用相同回合</label>
   <button id="settings" type="button" disabled>路径设置</button>
+  <div class="turn-row" id="enemy-row" hidden>
+    <label>敌方来源 <select id="enemy-game" aria-label="敌方存档" disabled></select></label>
+    <select id="enemy-turn" aria-label="敌方回合文件" disabled></select>
+    <button id="enemy-archive" type="button">历史文件</button>
+    <button id="enemy-reload" type="button">重新读取</button>
+  </div>
 </div>
+<dialog id="archive-dialog" aria-labelledby="archive-title">
+  <h2 id="archive-title">选择历史回合</h2>
+  <p>只读取 .trn 和必要的地图、模组。历史回合不读取 .2h 命令。</p>
+  <label>回合文件路径 <textarea id="archive-path" rows="1" placeholder="粘贴 .trn 文件完整路径"></textarea></label>
+  <div class="bar">
+    <button id="browse-turn" type="button">选择文件</button>
+    <button id="load-archive" class="primary" type="button">载入回合</button>
+    <button id="close-archive" type="button">取消</button>
+  </div>
+</dialog>
 <main id="workspace">
   <section class="map-area" aria-label="战役地图">
-    <div class="panel-heading"><h2>战役地图</h2><button id="preview" type="button" disabled>预览布阵</button></div>
+    <div class="panel-heading"><h2>战役地图</h2><span id="view-turn" class="hint"></span><button id="preview" type="button" disabled>预览布阵</button></div>
     <div class="bar map-toolbar">
       <select id="planes" aria-label="地图位面" disabled></select>
       <label class="map-view">着色
@@ -35,6 +57,12 @@
         <label><input type="radio" name="side" value="player" checked> 选我方</label>
         <label><input type="radio" name="side" value="enemy"> 选敌方</label>
       </fieldset>
+    </div>
+    <div class="bar turn-shelf">
+      <label for="source-view">取兵回合</label>
+      <select id="source-view" disabled></select>
+      <button type="button" id="append-turn" disabled>＋ 追加回合</button>
+      <button type="button" id="drop-turn" hidden>移除回合</button>
     </div>
     <div id="viewport">
       <canvas id="map" aria-label="可点击的省份地图"></canvas>
@@ -66,6 +94,34 @@
   <section class="configuration" aria-label="测试配置">
     <div class="panel-heading"><h2>交战配置</h2></div>
     <div id="armies"></div>
+    <details id="assumptions" hidden>
+      <summary>敌方假设 <small id="assumption-summary"></small></summary>
+      <label>法师宝石
+        <select id="enemy-gems">
+          <option value="recorded">保持原始数据</option>
+          <option value="none">不携带宝石</option>
+          <option value="three">每种 3 个，含血奴</option>
+          <option value="custom">自定义每名法师的携带量</option>
+        </select>
+      </label>
+      <div id="custom-gems" hidden>
+        <div id="gem-fields"></div>
+        <small id="gem-total" role="status"></small>
+      </div>
+      <div id="scout-counts"></div>
+      <div class="assumption-heading">额外士兵 <small id="extra-total"></small></div>
+      <div id="extras"></div>
+      <div class="extra-picker">
+        <input id="troop-search" type="search" aria-label="搜索兵种" placeholder="搜索兵种名称或编号" autocomplete="off">
+        <select id="troop-id" aria-label="额外兵种"></select>
+        <input id="troop-count" type="number" aria-label="增加人数" min="1" max="5000" value="1" required>
+        <button id="add-troop" type="button">添加</button>
+      </div>
+      <div class="bar assumptions-footer">
+        <small>仅修改测试局</small>
+        <button id="reset-assumptions" type="button">恢复原始数据</button>
+      </div>
+    </details>
     <fieldset>
       <legend>测试设置</legend>
       <div class="test-settings">
@@ -73,6 +129,11 @@
           <select id="terrain"><option value="plains">平原</option><option value="forest">森林</option><option value="mountains">山地</option><option value="swamp">沼泽</option><option value="waste">荒地</option><option value="farm">农田</option><option value="sea">海洋</option></select>
         </label>
         <label>进攻方 <select id="attacker"><option value="player">我方</option><option value="enemy">敌方</option></select></label>
+        <div class="pd-settings">
+          <label>省份防御 <input id="pd" type="number" min="0" max="100" value="0" required></label>
+          <span id="pd-presets" role="group" aria-label="常用省防等级"></span>
+          <small id="pd-defender" role="status"></small>
+        </div>
         <label>模式 <select id="mode"><option value="prebattle">战前存档</option><option value="auto">自动结算</option><option value="batch">批量结算</option></select></label>
         <label id="count-group" hidden>场数 <input id="count" type="number" min="1" max="500" value="30"></label>
         <label id="retention-group" hidden>批量存档
@@ -92,7 +153,7 @@
 </main>
 
 <section id="reports" class="results" aria-label="测试结果">
-  <div class="panel-heading"><h2>战报簿</h2><span class="hint">本批结果</span></div>
+  <div class="panel-heading"><h2>战报簿</h2><span id="run-settings" class="hint">本批结果</span></div>
   <div id="batch-summary" hidden>
     <table>
       <caption id="batch-summary-title">批量汇总</caption>
@@ -110,8 +171,8 @@
     <div class="bar chart-probe"><label for="chart-trial">查看场次</label><input id="chart-trial" type="range" min="1" value="1"><output id="chart-values" for="chart-trial"></output></div>
   </section>
   <div class="table-scroll">
-    <table><thead><tr><th scope="col">场次</th><th scope="col">胜方 / 状态</th><th scope="col">我方总损失 / 指挥官</th><th scope="col">敌方总损失 / 指挥官</th><th scope="col">估计金币损失（我方 / 敌方）</th><th scope="col">回放种子</th><th scope="col">存档</th></tr></thead>
-      <tbody id="results"><tr><td colspan="7">等待生成测试</td></tr></tbody>
+    <table><thead><tr><th scope="col">场次</th><th scope="col">胜方 / 状态</th><th scope="col">我方总损失 / 指挥官</th><th scope="col">敌方总损失 / 指挥官</th><th scope="col">省防损失（士兵 / 指挥官）</th><th scope="col">估计金币损失（我方 / 敌方）</th><th scope="col">回放种子</th><th scope="col">存档</th></tr></thead>
+      <tbody id="results"><tr><td colspan="8">等待生成测试</td></tr></tbody>
     </table>
   </div>
 </section>
@@ -120,6 +181,40 @@
   <button id="quit" type="button">退出 Dom6Tester</button>
 </footer>
 
+<dialog id="roster-dialog" aria-labelledby="roster-title">
+  <header class="bar battle-header"><h2 id="roster-title">筛选参战单位</h2>
+    <button id="roster-cancel" type="button">取消</button>
+  </header>
+  <p id="roster-source"></p>
+  <div id="roster-filters">
+    <input id="roster-query" type="search" aria-label="查找参战单位" placeholder="名称、兵种编号或单位 ID" autocomplete="off">
+    <select id="roster-role" aria-label="单位类别">
+      <option value="">全部单位</option>
+      <option value="commander">指挥官</option>
+      <option value="troop">士兵</option>
+      <option value="duplicate">重复单位</option>
+      <option value="excluded">已排除</option>
+    </select>
+    <select id="roster-type" aria-label="兵种"></select>
+    <select id="roster-squad" aria-label="小队"></select>
+  </div>
+  <div class="bar roster-actions">
+    <button type="button" id="roster-include">勾选匹配项</button>
+    <button type="button" id="roster-exclude">排除匹配项</button>
+    <button type="button" id="roster-restore">全部恢复</button>
+  </div>
+  <div id="roster-list" role="group" aria-label="勾选保留的单位"></div>
+  <div class="bar" id="roster-pages" hidden>
+    <button type="button" id="roster-prev">上一页</button>
+    <span id="roster-page"></span>
+    <button type="button" id="roster-next">下一页</button>
+  </div>
+  <div id="roster-note" class="hint"></div>
+  <div class="bar roster-actions">
+    <span id="roster-count" role="status"></span>
+    <button type="button" id="roster-apply" class="primary">应用选择</button>
+  </div>
+</dialog>
 <dialog id="formation-dialog" aria-labelledby="formation-title">
   <header class="bar battle-header"><h2 id="formation-title">战前布阵</h2><button id="close-formation" type="button">关闭</button></header>
   <p id="formation-status" role="status"></p>
@@ -145,6 +240,7 @@
   <section id="loss-details">
     <p class="hint">战前和战后人数来自下回合战报。金币按可估价单位的招募成本估算，未计价单位单独标出。</p>
     <div id="loss-tables"></div>
+    <div id="pd-details"></div>
   </section>
   <section id="timeline-details" hidden>
     <div class="bar timeline-controls">
@@ -201,6 +297,7 @@
     <legend></legend>
     <label>国家 <select class="nation" disabled></select></label>
     <ul class="picks"></ul>
+    <small class="merge-note" hidden></small>
     <div class="bar research-title"><span>科研等级</span><small class="research-source">留空用测试局默认值</small><button class="all-six" type="button">全 6</button></div>
     <div class="research"></div>
   </fieldset>

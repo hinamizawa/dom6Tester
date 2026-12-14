@@ -1,0 +1,125 @@
+"""Synthetic field and battle records. No installed game required."""
+
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+from dom6arena import defense, savecrc, saveedit, trn_parse
+
+
+def land(province, owner, pd):
+    fields = bytearray(56)
+    struct.pack_into("<HH", fields, 34, owner, owner)
+    fields[44] = pd
+    struct.pack_into("<H", fields, 51, defense.LAND_POPTYPE)
+    struct.pack_into("<H", fields, 54, 355)
+    return struct.pack("<I", province) + b"abcOabcO" + fields
+
+
+def battle():
+    header = trn_parse.VCR_MAGIC + struct.pack("<6I", 4, 3, 12, 14, 2, 371)
+    # Include identical unit types among the standing and PD troops.
+    entries = [
+        struct.pack("<BBBB4x", 0, 31, 4, 0),
+        struct.pack("<BBBB4x", 2, 29, 1, 0),
+        struct.pack("<BBBB4x", 4, 29, 11, 0),
+        struct.pack("<BBHBH5x", 4, 129, 31, 129, 270),
+        struct.pack("<BBHBB4x", 4, 129, 1215, 0, 1),
+        struct.pack("<BBBB4x", 5, 29, 3, 0),
+        struct.pack("<BBHBB4x", 5, 129, 31, 19, 0),
+        struct.pack("<BBHBB4x", 5, 129, 1215, 0, 0),
+    ]
+    return header + bytes(32) + trn_parse.BCD_HEAD + b"".join(entries) + b"\xff\x2c"
+
+
+class DefenseTests(unittest.TestCase):
+    log = "crvcr: put land 3, owner 12, fortowner 12, pd 11\n"
+
+    def test_range_and_pd_only(self):
+        for value in (0, 1, 11, 16, 19, 20, 30, 100):
+            self.assertEqual(defense.level(value), value)
+        for value in (-1, 101, "11", True, 1.0, None):
+            with self.assertRaises(ValueError):
+                defense.level(value)
+        attacker, defender = {"nation": 14}, {"nation": 12, "pd_only": True}
+        field = {"pd": 11, "defender": 12}
+        defense.validate(field, attacker, defender)
+        defense.validate(field, defender, attacker)
+        with self.assertRaises(ValueError):
+            defense.validate(dict(field, pd=0), attacker, defender)
+        with self.assertRaises(ValueError):
+            defense.validate(dict(field, defender=14), attacker, defender)
+        with self.assertRaises(ValueError):
+            defense.validate(field, attacker, dict(defender, extra_units=[31]))
+
+    def test_preparation_corrects_conscription_and_preserves_replays(self):
+        with tempfile.TemporaryDirectory() as directory:
+            save = Path(directory)
+            world = save / "ftherlnd"
+            turns = [save / "a.trn", save / "b.trn"]
+            before = land(3, 12, 1) + land(4, 14, 30)
+            replay = trn_parse.VCR_MAGIC + land(3, 12, 1) + trn_parse.BCD_HEAD + bytes(4)
+            world.write_bytes(before)
+            for path in turns:
+                path.write_bytes(savecrc.fix(before + replay))
+            for n in (0, 1, 11, 16, 19, 20, 30, 100):
+                defense.prepare(save, {"province": 3, "defender": 12, "pd": n}, False)
+                expected = land(3, 12, n) + land(4, 14, 30)
+                self.assertEqual(world.read_bytes(), expected)
+                for path in turns:
+                    self.assertEqual(path.read_bytes(), savecrc.fix(expected + replay))
+
+    def test_ambiguous_or_unexpected_province_is_rejected(self):
+        for raw in (land(3, 14, 11), land(4, 12, 11), land(3, 12, 11) * 2, land(3, 12, 11)[:-1]):
+            with self.assertRaises(ValueError):
+                defense._offset(raw, 3, 12)
+
+    def test_only_explicitly_empty_field_can_reclaim_neutral_land(self):
+        raw = bytearray(land(3, 0, 11))
+        struct.pack_into("<H", raw, 12 + 38, 12)
+        self.assertEqual(defense._offset(raw, 3, 12, pd_only=True), 12 + 44)
+        with self.assertRaises(ValueError):
+            defense._offset(raw, 3, 12)
+        with self.assertRaises(ValueError):
+            defense._offset(land(3, 12, 11), 3, 14, pd_only=True)
+
+    def test_bad_turn_or_unwanted_standing_units_stop_before_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            save = Path(directory)
+            field = {"province": 3, "defender": 12, "pd": 16}
+            record = land(3, 12, 11)
+            world = save / "ftherlnd"
+            table = bytearray(11 * saveedit.UNIT_TABLE_STRIDE)
+            for index in range(11):
+                struct.pack_into("<I", table, index * saveedit.UNIT_TABLE_STRIDE, index + 1)
+            struct.pack_into("<HHH", table, 32, 29, 10, 3)
+            struct.pack_into("<H", table, 64, 12)
+            world.write_bytes(record + table)
+            (save / "a.trn").write_bytes(savecrc.fix(record + bytes(2)))
+            (save / "b.trn").write_bytes(record + bytes(2))
+            with self.assertRaisesRegex(ValueError, "常备军"):
+                defense.prepare(save, field, True)
+            with self.assertRaisesRegex(ValueError, "校验失败"):
+                defense.prepare(save, field, False)
+            self.assertEqual(world.read_bytes(), record + table)
+            self.assertEqual((save / "a.trn").read_bytes(), savecrc.fix(record + bytes(2)))
+
+    def test_report_sections_are_separate(self):
+        report, = trn_parse.battle_reports(battle(), 3)
+        self.assertEqual(report["start"][12], {29: 1})
+        data = defense.result([report, report], self.log * 2, 3, 12, 11)
+        self.assertEqual(data["starting_troops"], 281)
+        self.assertEqual(data["lost_troops"], 259)
+        self.assertEqual(data["lost_commanders"], 1)
+        self.assertEqual(data["commanders"][0]["id"], 1215)
+        with self.assertRaises(ValueError):
+            defense.result([report, report], self.log, 3, 12, 11, pd_only=True)
+        report["start"][12].clear()
+        defense.result([report, report], self.log, 3, 12, 11, pd_only=True)
+        with self.assertRaises(ValueError):
+            defense.result([report, dict(report, pd_end={})], self.log, 3, 12, 11)
+        with self.assertRaises(ValueError):
+            defense.result([report, report], self.log, 3, 12, 1)
+        with self.assertRaises(ValueError):
+            defense.result([report, report], "", 3, 12, 11)

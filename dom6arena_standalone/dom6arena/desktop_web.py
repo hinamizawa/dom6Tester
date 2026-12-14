@@ -19,8 +19,8 @@ from threading import Event, Lock, Thread, Timer
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
-from . import config
-from .desktop_backend import checked_output, load
+from . import config, roster
+from .desktop_backend import checked_output, compatible_sources, load
 from .desktop_process import command, start_backend
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -31,6 +31,8 @@ SETTINGS_PATH = PROJECT / "desktop_settings.json"
 ASSETS = {
     "": ("index.html", "text/html; charset=utf-8"),
     "app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "options.js": ("options.js", "text/javascript; charset=utf-8"),
+    "roster.js": ("roster.js", "text/javascript; charset=utf-8"),
     "views.js": ("views.js", "text/javascript; charset=utf-8"),
     "forest.jpg": ("forest.jpg", "image/jpeg"),
     "app.css": ("app.css", "text/css; charset=utf-8"),
@@ -117,7 +119,7 @@ def native_picker_available():
 
 
 def pick_path(kind, initial):
-    if not isinstance(kind, str) or kind not in PATH_FIELDS or not isinstance(initial, str):
+    if kind not in (*PATH_FIELDS, "turn", "turns") or not isinstance(initial, str):
         raise ValueError("无效的路径设置")
     initial = entered_path(initial) if initial else Path.home()
     folder = next((path for path in (initial, *initial.parents) if path.is_dir()), Path.home())
@@ -132,6 +134,8 @@ def pick_path(kind, initial):
     if process.returncode:
         raise ValueError(f"无法打开系统选择器。也可直接填写路径。{process.stderr.strip()}")
     result = process.stdout.removesuffix("\n")
+    if kind == "turns":
+        return {"paths": json.loads(result) if result else []}
     if not result:
         return {"path": None}
     path = Path(result)
@@ -276,7 +280,137 @@ class DesktopServer(ThreadingHTTPServer):
         return ("--engine", self.paths["engine"]) if self.paths["engine"] else ()
 
 
+def checked_picks(info, picks):
+    seen = set()
+    for pick in picks:
+        province = pick["province"]
+        identity = (province, pick.get("kind"), pick.get("seq"), pick.get("copy"))
+        if identity in seen or not any(p["first"] <= province <= p["last"] for p in info["planes"]):
+            raise ValueError("所选省份无效")
+        seen.add(identity)
+        if not isinstance(pick.get("excluded", []), list) or not all(isinstance(k, str) for k in pick.get("excluded", [])):
+            raise ValueError("移除名单无效")
+        if pick.get("phase") not in ("before", "after"):
+            raise ValueError("战报时间无效")
+        land = info["provinces"].get(str(province), {})
+        if pick["kind"] == "battle":
+            matches = [r for r in info["reports"].get(str(province), [])
+                       if all(r[k] == pick.get(k) for k in ("seq", "seed", "copy", "nation"))]
+            if not matches or (pick["phase"] == "after" and not matches[0]["counts"][1]):
+                raise ValueError("所选回合没有匹配的战报或战后部队")
+        elif pick["kind"] == "own":
+            if pick["nation"] != info["nation"] or not land.get("own_units"):
+                raise ValueError("当前回合没有该国部队")
+        elif pick["kind"] != "scout" or not land.get("scout"):
+            raise ValueError("当前回合没有该侦察记录")
+    return picks
+
+
 class Handler(BaseHTTPRequestHandler):
+    def inspect_turn(self, path, archive=False, keep=None):
+        if path.suffix.lower() != ".trn" or not path.is_file():
+            raise ValueError("请选择已有的 .trn 回合文件")
+        child = subprocess.run(command("inspect", path, *self.server.engine_args()), cwd=PROJECT,
+                               encoding="utf-8", errors="replace", capture_output=True, timeout=60)
+        if child.returncode:
+            raise ValueError(child.stderr.splitlines()[-1] if child.stderr else "读取存档失败")
+        info = dict(json.loads(child.stdout), archive=archive, filename=path.name)
+        token = secrets.token_urlsafe(12)
+        with self.server.state_lock:
+            self.server.turns[token] = (path, info)
+            retained = set((keep or "").split(","))
+            while len(self.server.turns) > 24:
+                old = next((k for k in self.server.turns if k not in retained and k != token), None)
+                if old is None:
+                    break  # keep every selected turn until the user removes it
+                self.server.turns.pop(old)
+        self.reply({**info, "id": token})
+
+    def sources(self, data):
+        with self.server.state_lock:
+            try:
+                left = self.server.turns[data["id"]]
+                right = self.server.turns[data.get("enemy_id", data["id"])]
+            except KeyError:
+                raise ValueError("回合选择已过期，请重新读取") from None
+        compatible_sources(left[1]["signature"], right[1]["signature"])
+        if left[0] == right[0] and left[1]["turn_hash"] != right[1]["turn_hash"]:
+            raise ValueError("同一路径的回合已被改写，请重新读取或选择独立的历史文件")
+        return {"player": left, "enemy": right}
+
+    def selection(self, data, sides):
+        """Resolve browser tokens only. Never accept a staged filename from a pick."""
+        primary = self.sources(data)
+        sources = list(primary.values())
+        for side, (main, info) in primary.items():
+            scouts = set()
+            groups = {}
+            for pick in sides[side]:
+                for key in list(pick):
+                    if key.startswith("_"):
+                        del pick[key]
+                token = pick.pop("sourceId", None)
+                if token:
+                    with self.server.state_lock:
+                        if token not in self.server.turns:
+                            raise ValueError("选择的历史回合已过期，请重新载入")
+                        path, meta = self.server.turns[token]
+                else:
+                    path, meta = main, info
+                compatible_sources(info["signature"], meta["signature"])
+                index = next((i for i, (p, _) in enumerate(sources) if p == path), len(sources))
+                if index == len(sources):
+                    sources.append((path, meta))
+                elif sources[index][1]["turn_hash"] != meta["turn_hash"]:
+                    raise ValueError("同一路径的回合已被改写，请重新读取或选择独立的历史文件")
+                pick.update(file_index=index, turn=meta["turn"])
+                groups.setdefault(index, []).append(pick)
+                if pick["kind"] == "scout":
+                    if pick["province"] in scouts:
+                        raise ValueError("同一省份只能使用一份侦察估计，请先移除旧估计")
+                    scouts.add(pick["province"])
+            for index, selected in groups.items():
+                checked_picks(sources[index][1], selected)
+        return sources
+
+    def deployment(self, source, side, picks, attacker, use_orders, describe=False):
+        path, info = source
+        query = {"hash": info["turn_hash"], "attacker": attacker, "use_orders": use_orders,
+                 "planes": [(p["first"], p["last"]) for p in info["planes"]], "player": [], "enemy": []}
+        query[side] = picks
+        if describe:
+            query["describe"] = picks[0]
+        child = subprocess.run(command("preview", path, *self.server.engine_args()), cwd=PROJECT,
+                               encoding="utf-8", errors="replace", input=json.dumps(query),
+                               capture_output=True, timeout=90)
+        if child.returncode:
+            raise ValueError(child.stderr.splitlines()[-1] if child.stderr else "读取布阵失败")
+        return json.loads(child.stdout)
+
+    def preview(self, data):
+        if data["attacker"] not in ("player", "enemy"):
+            raise ValueError("进攻方无效")
+        sources = self.selection(data, data)
+        result = {"stale_orders": False}
+        for side in ("player", "enemy"):
+            picks = data[side]
+            result[side] = []
+            def inspect_group(group, describe=False):
+                index = group[0]["file_index"]
+                orders = side == "player" and index == 0 and not sources[0][1]["archive"]
+                return self.deployment(sources[index], side, group, data["attacker"], orders, describe)
+
+            if len(picks) > 1:
+                rows = [inspect_group([p], True)["units"] for p in picks]
+                dropped = roster.exclusions(picks, rows, [p["turn"] for p in picks])
+                for pick, keys in zip(picks, dropped):
+                    pick["excluded"] = sorted(keys)
+            for pick in picks:
+                response = inspect_group([pick])
+                result[side].extend(dict(group, turn=pick["turn"]) for group in response[side])
+                result["stale_orders"] |= response["stale_orders"]
+        return result
+
     def log_message(self, _format, *_args):
         return
 
@@ -381,20 +515,8 @@ class Handler(BaseHTTPRequestHandler):
                 game, name = args["game"][0], args["turn"][0]
                 if any(Path(value).name != value or value in (".", "..") for value in (game, name)):
                     raise ValueError("存档名称无效")
-                if not name.lower().endswith(".trn"):
-                    raise ValueError("请选择回合文件")
                 path = (root / game / name).resolve()
-                child = subprocess.run(command("inspect", path, *self.server.engine_args()), cwd=PROJECT,
-                                       encoding="utf-8", errors="replace", capture_output=True, timeout=60)
-                if child.returncode:
-                    raise ValueError(child.stderr.splitlines()[-1] if child.stderr else "读取存档失败")
-                info = json.loads(child.stdout)
-                token = secrets.token_urlsafe(12)
-                with self.server.state_lock:
-                    self.server.turns[token] = (path, info)
-                    while len(self.server.turns) > 16:
-                        self.server.turns.pop(next(iter(self.server.turns)))
-                self.reply({**info, "id": token})
+                self.inspect_turn(path, keep=args.get("keep", [None])[0])
             elif action == "plane":
                 from .desktop_map import Plane, TERRAIN, terrain_types
 
@@ -440,6 +562,8 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if action == "settings":
                 self.reply(self.server.apply_paths(data))
+            elif action == "archive":
+                self.inspect_turn(entered_path(data["path"]), archive=True, keep=data.get("keep"))
             elif action == "pick-path":
                 lock = self.server.picker_lock
                 if not lock.acquire(blocking=False):
@@ -449,36 +573,30 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     lock.release()
                 self.reply(result)
+            elif action == "roster":
+                side = data["side"]
+                if side not in ("player", "enemy"):
+                    raise ValueError("无效阵营")
+                source = self.sources({"id": data["id"]})[side]
+                picks = checked_picks(source[1], [data["pick"]])
+                orders = side == "player" and not source[1]["archive"]
+                self.reply(self.deployment(source, side, picks, "player", orders, describe=True))
             elif action == "preview":
-                path, info = self.server.turns[data["id"]]
-                if data["attacker"] not in ("player", "enemy"):
-                    raise ValueError("进攻方无效")
-                query = {"hash": info["turn_hash"], "attacker": data["attacker"],
-                         "planes": [(plane["first"], plane["last"]) for plane in info["planes"]]}
-                for side in ("player", "enemy"):
-                    picks = data[side]
-                    seen = set()
-                    for pick in picks:
-                        province = pick["province"]
-                        if province in seen or not any(a <= province <= b for a, b in query["planes"]):
-                            raise ValueError("所选省份无效")
-                        seen.add(province)
-                        if pick.get("phase") not in ("before", "after"):
-                            raise ValueError("战报时间无效")
-                    query[side] = picks
-                child = subprocess.run(command("preview", path, *self.server.engine_args()), cwd=PROJECT,
-                                       encoding="utf-8", errors="replace", input=json.dumps(query),
-                                       capture_output=True, timeout=90)
-                if child.returncode:
-                    raise ValueError(child.stderr.splitlines()[-1] if child.stderr else "读取布阵失败")
-                self.reply(json.loads(child.stdout))
+                self.reply(self.preview(data))
             elif action == "run":
-                path, info = self.server.turns[data["id"]]
                 request = data["request"]
+                sources = self.selection(data, {side: request[side]["picks"] for side in ("player", "enemy")})
+                (path, info), (enemy, other) = sources[:2]
                 engine = engine_file(entered_path(request["engine"]))
-                output = checked_output(entered_path(data["output"]), path.parent.parent, engine)
+                output = entered_path(data["output"])
+                for source, meta in sources:
+                    output = checked_output(output, source.parent if meta["archive"] else source.parent.parent, engine)
+                request["additional_sources"] = [
+                    {"path": str(p), "hash": m["turn_hash"], "turn": m["turn"]} for p, m in sources[2:]]
                 request["engine"] = str(engine)
-                request.update(turn=str(path), turn_hash=info["turn_hash"])
+                request.update(turn=str(path), turn_hash=info["turn_hash"], signature=info["signature"],
+                               use_orders=not info["archive"], enemy_archive=other["archive"],
+                               enemy_turn=str(enemy), enemy_turn_hash=other["turn_hash"])
                 with self.server.state_lock:
                     if self.server.job and not self.server.job.done:
                         raise ValueError("已有一批正在测试")

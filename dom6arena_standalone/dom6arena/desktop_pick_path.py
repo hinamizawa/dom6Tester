@@ -1,4 +1,5 @@
 """Open a native Windows file or folder chooser from the Web UI."""
+import json
 import sys
 import tkinter as tk
 from tkinter import filedialog
@@ -9,7 +10,15 @@ def main(kind, folder):
     root.withdraw()
     root.attributes("-topmost", True)
     try:
-        if kind == "engine":
+        if kind == "turns":
+            paths = filedialog.askopenfilenames(parent=root, initialdir=folder, title="追加历史回合文件",
+                                                filetypes=[("Dominions 6 回合", "*.trn")])
+            print(json.dumps(list(paths)))
+            return
+        if kind == "turn":
+            path = filedialog.askopenfilename(parent=root, initialdir=folder, title="选择历史回合文件",
+                                              filetypes=[("Dominions 6 回合", "*.trn")])
+        elif kind == "engine":
             path = filedialog.askopenfilename(parent=root, initialdir=folder, title="选择 Dominions 6 游戏程序",
                                               filetypes=[("Windows 程序", "*.exe")])
         else:

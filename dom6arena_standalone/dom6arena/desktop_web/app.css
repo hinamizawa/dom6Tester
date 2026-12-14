@@ -235,3 +235,81 @@ h3 { font-size: 18px; margin: 0; }
 .field-head small { display: block; color: #c4ccba; font: 12px system-ui,sans-serif; margin-top: 3px; }
 .field-head strong:last-child { text-align: right; }
 .top label { white-space: nowrap; }
+.turn-shelf { margin: 0 14px 9px; font-size: 13px; color: var(--muted); }
+#source-view { min-width: 90px; flex: 1; }
+.merge-note { display: block; color: var(--accent); margin: 5px 0; }
+.army .picks li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.army .picks li { gap: 4px; }
+.turn-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.turn-row select { width: clamp(130px, 15vw, 225px); min-width: 0; }
+#enemy-row { flex-basis: 100%; }
+#linked { accent-color: var(--accent); }
+#archive-dialog { max-width: min(560px,95vw); }
+#archive-path { width: 100%; margin: 5px 0 16px; font: inherit; padding: 7px; resize: vertical; box-sizing: border-box; }
+.turn-label { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 8px; overflow-wrap: anywhere; }
+#run-settings { text-align: right; flex: 1; margin-left: 12px; }
+@media (max-width: 540px) {
+  .turn-row { flex: 1 1 100%; }
+  .turn-row label { min-width: 0; }
+  .turn-row #turn, .turn-row #game { min-width: 0; }
+  .turn-row > select { flex-basis: 42%; }
+  #view-turn { font-size: 12px; }
+}
+
+.pd-settings { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.pd-settings label { display: flex; align-items: center; }
+#pd { width: 64px; padding-inline: 5px; }
+#pd-presets { display: flex; flex: 1; gap: 3px; }
+#pd-presets button { flex: 1; min-width: 22px; min-height: 27px; padding: 2px; font-size: 12px; }
+#pd-presets button[aria-pressed="true"] { background: var(--accent); color: #fff6d9; border-color: var(--accent); }
+#pd-defender { flex-basis: 100%; overflow-wrap: anywhere; }
+.army .picks.pd-only:empty::before { content: "仅省防出战"; color: var(--accent); }
+#assumptions { margin-top: 9px; border-top: 1px solid var(--line); font-size: 13px; }
+#assumptions summary { padding-top: 7px; color: #803b2e; font-weight: 600; cursor: pointer; }
+#assumptions summary small { margin-left: 6px; font-weight: 400; }
+#assumptions > label { margin-top: 9px; }
+#assumptions input, #assumptions select { min-width: 0; width: 100%; }
+#assumptions input[type="number"] { padding-inline: 5px; }
+#gem-fields { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px 9px; margin: 6px 0; }
+#gem-fields label { grid-template-columns: 36px 1fr; gap: 3px; font-size: 12px; }
+#gem-fields input { min-height: 27px; }
+.assumption-heading { margin: 10px 0 5px; font-weight: 600; }
+.assumption-heading small { font-weight: 400; }
+.assumption-row, .extra-picker {
+  display: grid; grid-template-columns: minmax(0,1fr) auto 72px; align-items: center;
+  gap: 5px; margin-top: 4px; overflow-wrap: anywhere;
+}
+.extra-row, .extra-picker { grid-template-columns: minmax(0,1fr) 72px auto; }
+#troop-search { grid-column: 1 / -1; }
+.assumptions-footer { margin-top: 10px; justify-content: space-between; }
+.assumptions-footer button { min-height: 26px; font-size: 12px; }
+#pd-defender.invalid, #gem-total.invalid { color: #9a3325; font-weight: 600; }
+@media (max-width: 390px) { #gem-fields { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+
+#roster-dialog { width: min(785px, calc(100% - 22px)); max-height: 92vh; }
+#roster-dialog[open] { display: flex; flex-direction: column; gap: 9px; }
+#roster-source { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+#roster-filters { display: grid; gap: 6px; grid-template-columns: 2fr 1fr 1.5fr 1.5fr; }
+#roster-filters > * { min-width: 0; width: 100%; }
+.roster-actions { font-size: 13px; }
+#roster-restore, #roster-apply { margin-left: auto; }
+#roster-list { border: 1px solid var(--line); overflow-y: auto; min-height: 85px; max-height: 48vh; background: #fcfaf2; }
+#roster-list label {
+  display: flex; align-items: center; gap: 10px; padding: 7px 10px; margin: 0;
+  cursor: pointer; overflow-wrap: anywhere;
+}
+#roster-list label + label { border-top: 1px solid #e4dfcd; }
+#roster-list label:hover { background: #f0eddf; }
+#roster-list input { width: 17px; min-height: 17px; flex: none; margin: 0; padding: 0; accent-color: var(--accent); }
+#roster-list input:not(:checked) + span { text-decoration: line-through; color: var(--muted); }
+#roster-list small { display: block; margin-top: 2px; }
+#roster-list strong { margin-left: auto; font-size: 12px; font-weight: 500; color: #803b2e; }
+#roster-list p { text-align: center; }
+#roster-note { font-size: 13px; line-height: 1.5; }
+#roster-note:empty { display: none; }
+#roster-pages { justify-content: center; font-size: 12px; }
+@media (max-width: 670px) {
+  #roster-filters { grid-template-columns: 3fr 2fr; }
+  #roster-dialog { padding: 10px; }
+  #roster-dialog button { padding-inline: 5px; }
+}

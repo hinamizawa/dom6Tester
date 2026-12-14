@@ -80,10 +80,10 @@ async function openFormation() {
   const version = ++formationVersion;
   const attacker = id("attacker").value, defender = attacker === "player" ? "enemy" : "player";
   const order = [attacker,defender];
-  const payload = { id: info.id, attacker, player: selections.player, enemy: selections.enemy };
+  const payload = { ...sourceIds(), attacker, player: selectedPicks("player"), enemy: selectedPicks("enemy") };
   const names = order.map(side => {
-    const nation = selections[side][0]?.nation;
-    return nation ? info.nations[nation] ?? nation : armies[side].label;
+    const nation = armies[side].nation.value;
+    return (turns[side].nations[nation] ?? armies[side].label) + " · T" + turns[side].turn;
   });
   id("formation-view").hidden = true;
   id("formation-status").textContent = "正在读取编队命令…";
@@ -92,13 +92,15 @@ async function openFormation() {
     const data = await api("preview",null,payload);
     if (version !== formationVersion) return;
     const notes = [], groups = new Map();
-    if (data.stale_orders) notes.push("命令文件与回合不匹配，本预览使用 .trn 的回合初站位。请在游戏中保存本回合命令后再生成测试");
+    if (battleOptions.pd()) notes.push("防守方省防 " + battleOptions.pd() + "，仅在结算时生成");
+    if (battleOptions.assumptions().extra?.length) notes.push("额外部队由测试局分配，原始布阵未显示");
+    if (data.stale_orders) notes.push("命令与所选游戏、国家或回合不匹配，本预览使用 .trn 的回合初站位。请在游戏中保存本回合命令后再生成测试");
     for (const [i,side] of order.entries()) {
       const label = names[i];
       id(i ? "right-army" : "left-army").textContent = i ? '← 防守 · '+label : label+' · 进攻 →';
-      if (!data[side].length) notes.push(label+'尚未加入部队');
+      if (!data[side].length && !(i && battleOptions.pd())) notes.push(label+'尚未加入部队');
       for (const source of data[side]) {
-        const prefix = label+' · 省 '+source.province+'　';
+        const prefix = 'T'+source.turn+' · 省 '+source.province+'　';
         if (source.scout) notes.push(prefix+'侦察估计，站位未知');
         if (source.unknown) notes.push(prefix+source.unknown+' 个单位缺少布阵记录');
         if (source.held) notes.push(prefix+source.held+' 个单位无有效编队，自动进攻时留守');

@@ -1,0 +1,138 @@
+"""Source identity and isolation at the Web/worker boundary."""
+import hashlib
+import json
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+from threading import Lock
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from dom6arena import desktop_backend as backend, desktop_web as web, research
+
+
+def header(number, nation=14, order=False, campaign=42):
+    return (research.TURN_MAGIC + bytes(4) + struct.pack('<IIIII', 641, number, int(not order),
+                                                        campaign, nation) + bytes(8) + b'GameO')
+
+
+def pick(source, nation=14):
+    return dict(sourceId=source, province=2, nation=nation, phase='before', kind='own', copy='own')
+
+
+class SourceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.handler = web.Handler.__new__(web.Handler)
+        self.handler.server = SimpleNamespace(state_lock=Lock(), turns={})
+        self.turns = self.handler.server.turns
+        for name, number in (('current', 36), ('previous', 35), ('oldest', 34)):
+            path = self.root / name / 'same.trn'
+            path.parent.mkdir()
+            raw = header(number)
+            path.write_bytes(raw)
+            path.with_suffix('.2h').write_bytes(header(36, order=True))
+            info = dict(archive=number != 36, turn_hash=hashlib.sha256(raw).hexdigest(),
+                        turn=number, signature=backend.source_signature(raw, [], []),
+                        planes=[dict(first=1, last=10)], nation=14,
+                        provinces={'2': {'own_units': 7, 'scout': 30}})
+            self.turns[name] = path, info
+        self.ids = dict(id='current', enemy_id='previous')
+
+    def test_multiple_native_paths_include_spaces_and_non_ascii(self):
+        paths = [str(self.root / 'old turns' / '我方.trn'), str(self.root / 'new.trn')]
+        process = SimpleNamespace(returncode=0, stdout=json.dumps(paths) + '\n')
+        with patch.object(web.sys, 'platform', 'win32'), patch.object(web, 'native_picker_available', return_value=True), \
+                patch.object(web.subprocess, 'run', return_value=process):
+            self.assertEqual(web.pick_path('turns', str(self.root)), {'paths': paths})
+            process.stdout = '[]\n'
+            self.assertEqual(web.pick_path('turns', str(self.root)), {'paths': []})
+
+    def test_replaced_supplement_is_rejected_before_hosting(self):
+        turn = self.turns['current'][0]
+        old, info = self.turns['oldest']
+        old.write_bytes(header(33))
+        request = dict(player={}, enemy={}, additional_sources=[dict(path=str(old), hash=info['turn_hash'])])
+        with patch.object(backend, 'map_assets', return_value=[]), \
+                patch.object(backend, 'source_mod_roots', return_value=[]), \
+                patch.object(backend, 'source_mods', return_value=[]), self.assertRaisesRegex(ValueError, '有变化'):
+            backend.stage_inputs(request, turn, turn, self.root, None)
+
+    def test_three_same_filenames_and_only_main_orders(self):
+        picks = dict(player=[pick('current'), pick('oldest', 14)], enemy=[
+            dict(pick('previous', 12), kind='scout', copy='scout')])
+        picks['player'][1]['_source'] = 'untrusted'
+        sources = self.handler.selection(self.ids, picks)
+        self.assertEqual([p['file_index'] for p in picks['player']], [0, 2])
+        self.assertNotIn('_source', picks['player'][1])
+        req = dict(player=dict(nation=14, picks=picks['player'], research={}),
+                   enemy=dict(nation=12, picks=picks['enemy'], research={}),
+                   terrain='plains', attacker='player', turn_name='same.trn', separate_enemy=True,
+                   turn_hash=sources[0][1]['turn_hash'], enemy_turn_hash=sources[1][1]['turn_hash'],
+                   additional_sources=[dict(path=str(sources[2][0]), hash=sources[2][1]['turn_hash'])])
+        job = self.root / 'snapshot'
+        job.mkdir()
+        with patch.object(backend, 'map_assets', return_value=[]), \
+                patch.object(backend, 'source_mod_roots', return_value=[]), \
+                patch.object(backend, 'source_mods', return_value=[]), \
+                patch.object(backend, 'read_orders', wraps=backend.read_orders) as read:
+            digests = backend.stage_inputs(req, sources[0][0], sources[1][0], job, None)
+        read.assert_called_once_with(sources[0][0].with_suffix('.2h'))
+        self.assertEqual(len(digests), 4)
+        self.assertFalse(list(job.rglob('*.2h')))
+        for folder, source in zip(('source', 'enemy_source', 'turn_2'), sources):
+            self.assertEqual((job / folder / 'same.trn').read_bytes(), source[0].read_bytes())
+        cfg = backend.arena_parameters(req, 'Trial', job / 'Source', [], job)
+        self.assertTrue(cfg['player']['_combine'])
+        self.assertEqual(cfg['enemy']['save'], 'EnemySource')
+        self.assertEqual(cfg['player']['_battle_report_picks'][1]['_source'], str(job / 'turn_2' / 'same.trn'))
+        self.assertEqual(req['enemy']['turn'], 35)
+
+    def test_preview_uses_each_turn_and_drops_older_duplicates(self):
+        data = dict(self.ids, attacker='player', player=[pick('current'), pick('oldest')], enemy=[])
+        observed = []
+
+        def fake(source, side, picks, attacker, use_orders, describe):
+            if describe:
+                return {'units': [dict(key='u2', uid=2)]}
+            observed.append((source[1]['turn'], use_orders, picks[0]['excluded']))
+            return {side: [{}], 'stale_orders': False}
+
+        with patch.object(self.handler, 'deployment', side_effect=fake):
+            self.handler.preview(data)
+        self.assertEqual(observed, [(36, True, []), (34, False, ['u2'])])
+
+    def test_incompatible_and_expired_turns_are_rejected(self):
+        for key in ('campaign', 'maps', 'mods'):
+            with self.subTest(key=key), patch.dict(self.turns['previous'][1]['signature'], {key: 'other'}):
+                with self.assertRaises(ValueError):
+                    self.handler.sources(self.ids)
+        with self.assertRaises(ValueError):
+            self.handler.selection(self.ids, {'player': [pick('expired')], 'enemy': []})
+        with self.assertRaises(ValueError):
+            self.handler.selection(self.ids, {'player': [], 'enemy': [
+                dict(pick(name, 12), kind='scout') for name in ('previous', 'oldest')]})
+        stale = dict(self.turns['current'][1], turn_hash='changed')
+        self.turns['changed'] = self.turns['current'][0], stale
+        with self.assertRaises(ValueError):
+            self.handler.sources(dict(self.ids, enemy_id='changed'))
+
+    def test_order_header_must_match_format_game_turn_and_nation(self):
+        self.assertTrue(backend.orders_match(header(36), header(36, order=True)))
+        for wrong in (header(36, 15, True), header(35, order=True), header(36, order=True, campaign=7),
+                      header(36), b'', bytes(28)):
+            self.assertFalse(backend.orders_match(header(36), wrong))
+
+    def test_empty_defender_only_allowed_with_positive_land_pd(self):
+        sides = dict(player=dict(nation=14, picks=[pick('current')], research={}),
+                     enemy=dict(nation=12, picks=[], research={}))
+        request = dict(sides, attacker='player', terrain='plains', turn_name='a.trn', pd=11)
+        cfg = backend.arena_parameters(request, 'Trial', self.root, [])
+        self.assertTrue(cfg['enemy']['pd_only'])
+        self.assertEqual(cfg['arena']['battlefield']['pd'], 11)
+        for changes in ({'pd': 0}, {'pd': 101}, {'attacker': 'enemy'}, {'terrain': 'sea'}):
+            with self.assertRaises(ValueError):
+                backend.arena_parameters(dict(request, **changes), 'Trial', self.root, [])

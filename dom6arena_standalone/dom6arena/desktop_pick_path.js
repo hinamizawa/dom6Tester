@@ -5,15 +5,19 @@ function run([kind, directory]) {
   application.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   const panel = $.NSOpenPanel.openPanel;
   const titles = {root: "选择 Dominions 6 存档目录", engine: "选择 Dominions 6 游戏程序", output: "选择测试输出目录"};
-  panel.title = titles[kind];
+  panel.title = kind === "turns" ? "追加历史回合文件" : kind === "turn" ? "选择历史回合文件" : titles[kind];
   panel.prompt = "选择";
-  panel.canChooseDirectories = kind !== "engine";
-  panel.canChooseFiles = kind === "engine";
+  panel.canChooseDirectories = !["engine", "turn", "turns"].includes(kind);
+  panel.canChooseFiles = !panel.canChooseDirectories;
   panel.canCreateDirectories = kind === "output";
   panel.treatsFilePackagesAsDirectories = false;
-  panel.allowsMultipleSelection = false;
+  panel.allowsMultipleSelection = kind === "turns";
   panel.showsHiddenFiles = kind === "root";
   panel.directoryURL = $.NSURL.fileURLWithPath(directory);
   application.activateIgnoringOtherApps(true);
-  return panel.runModal === $.NSModalResponseOK ? ObjC.unwrap(panel.URL.path) : "";
+  if (panel.runModal !== $.NSModalResponseOK) return "";
+  if (kind !== "turns") return ObjC.unwrap(panel.URL.path);
+  const paths = [];
+  for (let i = 0; i < panel.URLs.count; i++) paths.push(ObjC.unwrap(panel.URLs.objectAtIndex(i).path));
+  return JSON.stringify(paths);
 }

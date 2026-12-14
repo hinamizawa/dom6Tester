@@ -592,7 +592,8 @@ def scout_army(raw: bytes, province_id: int) -> list[tuple[int, int | None]]:
 # +20 the battle's RNG seed.
 #
 # side 0/1 = attacker's army, 2/3 = defender's army (0/2 = at battle
-# start, 1/3 = what is left at the end); 4/5 are unrelated to either army.
+# start, 1/3 = what is left at the end). Sections 4/5 are generated province
+# defense at the start/end. Keep them out of both permanent army copies.
 # Counts: lo byte, except commander
 # entries which store a 1 in the hi byte instead (lo=0).  Battle casualties
 # are absent from the unit record table (dead units are removed), so these
@@ -635,6 +636,8 @@ def battle_reports(raw: bytes, province: int) -> list[dict]:
         start_cmdrs: dict[int, dict[int, int]] = {nat_a: {}, nat_b: {}}
         end: dict[int, dict[int, int]] = {nat_a: {}, nat_b: {}}
         end_cmdrs: dict[int, dict[int, int]] = {nat_a: {}, nat_b: {}}
+        pd_start = {'troops': {}, 'commanders': {}}
+        pd_end = {'troops': {}, 'commanders': {}}
         i = b + len(BCD_HEAD)
         last_side = -1
         while i + 8 <= len(raw) and raw[i:i + 2] != b'\xff\x2c':
@@ -659,7 +662,7 @@ def battle_reports(raw: bytes, province: int) -> list[dict]:
                     if typ in VALID_UNITS:
                         lo, hi = raw[i + 2], raw[i + 3]
                         count, is_cmdr, step = lo or hi, lo == 0 and hi, 8
-            # The four army sections come in file order (0, 2, 1, 3 ...), so a
+            # The army and defense sections come in file order (0 through 5), so a
             # smaller side after a larger one can only be a byte inside the
             # previous record (the 8-byte form's zero tail matches such bytes).
             if step and side >= last_side:
@@ -667,7 +670,7 @@ def battle_reports(raw: bytes, province: int) -> list[dict]:
                 if count:
                     # 0/2 = army at battle start, 1/3 = what is left at the
                     # end; survivors are the side the "after battle" copy
-                    # reads.  4/5 are not either army's list.
+                    # reads.  Defense is generated afresh by the host.
                     if side in (0, 1, 2, 3):
                         table = start if side in (0, 2) else end
                         table[nation][typ] = table[nation].get(typ, 0) + count
@@ -676,6 +679,10 @@ def battle_reports(raw: bytes, province: int) -> list[dict]:
                                      else end_cmdrs)
                             cmdrs[nation][typ] = (cmdrs[nation].get(typ, 0)
                                                   + count)
+                    else:
+                        group = pd_start if side == 4 else pd_end
+                        totals = group['commanders' if is_cmdr else 'troops']
+                        totals[typ] = totals.get(typ, 0) + count
                 last_side = side
                 i += step
             else:
@@ -684,6 +691,7 @@ def battle_reports(raw: bytes, province: int) -> list[dict]:
                     'cstlmode': cstl, 'seed': seed, 'start': start,
                     'start_commanders': start_cmdrs, 'end': end,
                     'end_commanders': end_cmdrs,
+                    'pd_start': pd_start, 'pd_end': pd_end,
                     'vcr': v, 'bcd': b})
     return out
 

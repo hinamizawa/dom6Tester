@@ -58,7 +58,7 @@ class WebIntegrationTests(unittest.TestCase):
 
     def test_bundled_page_and_session(self):
         with tempfile.TemporaryDirectory() as folder, local_server(Path(folder)) as (server, url):
-            for name in ('', 'app.css', 'app.js', 'views.js'):
+            for name in ('', 'app.css', 'app.js', 'views.js', 'options.js', 'roster.js'):
                 with self.subTest(asset=name), urlopen(url + name, timeout=5) as reply:
                     self.assertEqual(reply.read(), (web.STATIC / web.ASSETS[name][0]).read_bytes())
             with urlopen(url + 'settings', timeout=5) as reply:
@@ -82,12 +82,13 @@ class WebIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             turn, orders = root / 'demo.trn', root / 'demo.2h'
-            turn.write_bytes(b'x' * 14 + b'\x04\0\0\0')
-            orders.write_bytes(b'y' * 14 + b'\x05\0\0\0')
+            prefix = research.TURN_MAGIC + bytes(8)
+            turn.write_bytes(prefix + b'\x04\0\0\0\x01' + bytes(9))
+            orders.write_bytes(prefix + b'\x05' + bytes(13))
             with self.assertRaises(ValueError):
                 backend.stage_source(turn, root / 'staged')
             self.assertFalse((root / 'staged').exists())
-            content = b'y' * 14 + b'\x04\0\0\0'
+            content = prefix + b'\x04' + bytes(13)
             orders.write_bytes(content)
             with patch.object(backend, 'map_assets', return_value=[]):
                 hashes = backend.stage_source(turn, root / 'staged')

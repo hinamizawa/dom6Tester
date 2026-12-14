@@ -1,0 +1,160 @@
+"""Convert selected rows from separate turns into one arena-side roster."""
+
+from pathlib import Path
+import struct
+
+from . import assumptions, gamedata, trn_parse
+
+EMPTY = 0xFFFFFFFF
+
+
+def _scouts(raw, pick, changes):
+    from . import arena_build as build, roster
+
+    if pick.get('excluded') and changes:
+        raise ValueError('同一省份不能同时排除侦察单位并修改侦察数量')
+    if not changes:
+        rows = roster.scouts(raw, pick)
+    else:
+        report = trn_parse.scout_report(raw, pick['province'])
+        entries = [list(row) for row in report.units]
+        build._estimate_scout_counts(entries, report.total)
+        assumptions.override(entries, changes)
+        rows = [dict(id=kind, commander=build._unit_role(kind) != 'unit')
+                for kind, count in entries for _ in range(count)]
+    keys = pick.get('excluded', [])
+    if not isinstance(keys, list) or any(not isinstance(k, str) for k in keys):
+        raise ValueError('排除的单位编号无效')
+    excluded = set(keys)
+    if excluded - {row.get('key') for row in rows}:
+        raise ValueError('侦察部队已变化, 请重新选择排除的单位')
+    kept = []
+    for row in rows:
+        if row.get('key') in excluded:
+            continue
+        unit = gamedata.units()[row['id']]
+        mounts = [{'type': unit.mount}] if unit.mount else []
+        spec = {'type': unit.id}
+        if assumptions.ordinary(unit.id):
+            spec['assumed'] = 'scout'
+        kept.append(dict(id=unit.id, spec=spec, mounts=mounts, uid=None,
+                         squad=None, commander=row['commander'], com=None))
+    return kept, len(excluded)
+
+
+def _normalize(rows):
+    """Namespace source squads and unit links. Never look in a different turn
+    for a missing commander. Each mounted row and its mount travel together.
+    """
+    from . import arena_build as build
+
+    # Large temporary ids exist in Python only. The transplant writes the
+    # real arena ids after it allocates the unit table.
+    start = 10_000_000
+    identities = {(r['source_index'], r['uid']): i + start
+                  for i, r in enumerate(rows) if r.get('uid')}
+    groups = {}
+
+    def squad(index, original):
+        if original is None or original == EMPTY:
+            return EMPTY
+        return groups.setdefault((index, original), len(groups) + 1)
+
+    records = []
+    mount_id = start + len(rows)
+    for i, row in enumerate(rows):
+        uid = start + i
+        source = row['source_index']
+        spec = dict(row['spec'], src_uid=uid)
+        unit = gamedata.units()[row['id']]
+        com = row.get('com')
+        if com:
+            tail = bytearray(com['tail'])
+            ref, = struct.unpack_from('<I', tail, build.T_UIDREF)
+            if ref:
+                struct.pack_into('<I', tail, build.T_UIDREF, identities.get((source, ref), 0))
+            slots = [squad(source, group) for group in com['slots']]
+            com = dict(com, uid=uid, tail=bytes(tail), slots=slots,
+                       squads=[s for s in slots if s != EMPTY])
+        elif row['commander']:
+            tail = bytearray(build.COM_TAIL)
+            tail[build.T_PATHS:build.T_PATHS + 10] = bytes(unit.paths or [0] * 10)
+            # A nonzero source province directs the existing transplant to
+            # replace it with the chosen side's staging province.
+            struct.pack_into('<I', tail, build.T_PROV, 1)
+            com = dict(name=unit.name, uid=uid, slots=[EMPTY] * 5, squads=[], tail=bytes(tail))
+        if row['mounts']:
+            spec.update(master=-2, rider=1)
+        records.append(dict(uid=uid, type=unit.id, hp=spec.get('hp'), pos=None,
+                            report_squad=squad(source, row.get('squad')), com=com, spec=spec))
+        for mount in row['mounts']:
+            part = dict(mount, src_uid=mount_id, rider=0, master=uid)
+            records.append(dict(uid=mount_id, type=part['type'], hp=part.get('hp'), pos=None,
+                                report_squad=EMPTY, com=None, spec=part))
+            mount_id += 1
+    return records
+
+
+def prepare(side, primary, orders=None, model=None):
+    """Resolve each pick in its staged source using the roster editor's rules."""
+    from . import roster
+
+    picks = []
+    for entry in side['_battle_report_picks']:
+        path = Path(entry['_source'])
+        if not path.is_absolute() or path.suffix.lower() != '.trn':
+            raise ValueError('部队来源需要有效的回合文件')
+        picks.append(dict(entry, _primary=path == primary))
+    rows, stats = roster.prepare(picks, side['nation'], orders)
+    changes = dict(model['counts']) if model else {}
+    seen = set()
+    for i, pick in enumerate(picks):
+        if pick['kind'] != 'scout':
+            continue
+        province = pick['province']
+        if province in seen:
+            raise ValueError(f'同一方的省份 {province} 只能使用一份侦察报告')
+        seen.add(province)
+        raw = Path(pick['_source']).read_bytes()
+        if roster.is_visible_scout(raw, pick):
+            continue
+        scout_rows, excluded = _scouts(raw, pick, changes.pop(str(province), {}))
+        rows.extend(dict(row, source_index=i) for row in scout_rows)
+        stats['excluded'] += excluded
+    if changes:
+        raise ValueError('不能修改直接可见的驻军或未选择的侦察报告')
+    if not rows:
+        raise ValueError('排除单位后部队为空, 请调整选择')
+    gods = [r for r in rows if r['id'] in gamedata.pretender_chassis()]
+    if len(gods) > 1:
+        raise ValueError('合并的来源中有多位神明, 请只保留一位')
+    if gods and gods[0]['mounts']:
+        raise ValueError('合并来源暂不支持带独立坐骑的神明')
+    return _normalize(rows), stats
+
+
+def check_staged(raw, base, stride, slots, specs, selected, splices, god=None):
+    """Match selected bodies and commander payloads to generated arena slots."""
+    from . import arena_build as build
+
+    by_source = {r['uid']: r for r in selected if r is not god}
+    commands = {struct.unpack_from('<I', rec, -build.COM_BODY)[0]: rec[-build.COM_TAIL:]
+                for _, _, rec in splices}
+    for off, spec in zip(slots, specs, strict=True):
+        if 'src_uid' not in spec:  # explicit reinforcements have no source
+            continue
+        row = by_source.pop(spec['src_uid'], None)
+        if not row or struct.unpack_from('<H', raw, off + 32)[0] != row['type']:
+            raise ValueError('合并后的部队与选择的兵种不一致')
+        uid = (off - base) // stride + 1
+        actual = commands.get(uid)
+        if bool(row['com']) != bool(actual):
+            raise ValueError(f'合并后的单位 {uid} 的指挥官身份不一致')
+        if actual:
+            tail = row['com']['tail']
+            items = [v if 0 < v <= build.ITEM_MAX_ID else 0 for v in build._items_of(tail)]
+            if (build._items_of(actual) != items or actual[112:122] != tail[112:122]
+                    or actual[130:140] != tail[130:140] or actual[141:150] != tail[141:150]):
+                raise ValueError(f'合并后指挥官 {uid} 的装备, 魔法或脚本不一致')
+    if by_source:
+        raise ValueError('缺少选中的单位, 请重新读取来源')

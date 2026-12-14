@@ -295,12 +295,16 @@ def parse(paths) -> ModData:
 
 
 _APPLIED_KEY: tuple | None = None
+# The bundled unit export also contains an unrelated mod. Only offer its
+# monsters as manual additions when the selected mods actually define them.
+active_unit_ids: set[int] = set()
 
 
 def reset() -> None:
     """Drop every overlay and reload the CSV tables."""
     global _APPLIED_KEY
     _APPLIED_KEY = None
+    active_unit_ids.clear()
     gamedata.units.cache_clear()
     gamedata.recruit_lists.cache_clear()
     gamedata.pretenders.cache_clear()
@@ -345,6 +349,7 @@ def apply(mods, installed: dict[str, list[Path]]) -> None:
         _APPLIED_KEY = key
         return
     data = parse(paths)
+    active_unit_ids.update(data.units)
     table = gamedata.units()
     for uid, fields in data.units.items():
         table[uid] = gamedata.Unit(
