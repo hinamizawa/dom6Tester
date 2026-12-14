@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from dom6arena import arena_build as build, combined, deployment, desktop_backend as backend
-from dom6arena import participants, pretenders
+from dom6arena import participants, pretenders, savecrc
 
 
 def leader(uid=31, kind=251):
@@ -71,6 +71,55 @@ class ParticipantTests(unittest.TestCase):
                               ([leader()], [dict(edit, items=gear(0))])):
             with self.assertRaises(ValueError):
                 participants.apply_selection(rows, [dict(adjustments=changes)], {}, None, None)
+
+    def test_finalize_checks_both_sides_before_writing_gear_and_hp(self):
+        # Give the pretender and the opposing commander the same name.
+        player = dict(uid=1, type=251, name="Raven", pretender=True, paths=[1] + [0] * 9,
+                      original=[0] * 23, items=gear(), hp_delta=4)
+        enemy = dict(uid=2, type=251, name="Raven", pretender=False, paths=[2] + [0] * 9,
+                     original=gear(), items=gear(17, 318), hp_delta=-4)
+        result = dict(player_nation=79, enemy_nation=67, player_province=4, enemy_province=3,
+                      participants={"player": [player], "enemy": [enemy]})
+
+        def snapshot(player_hp, enemy_hp, equipment_key):
+            files, units, commands = {}, [], []
+            for entry, nation, stem, province, hp in ((player, 79, "mid_rus", 4, player_hp),
+                                                      (enemy, 67, "mid_ind", 3, enemy_hp)):
+                unit = bytearray(173)
+                struct.pack_into("<I", unit, 0, entry["uid"])
+                struct.pack_into("<HHHH", unit, 32, 251, hp, province, province)
+                struct.pack_into("<H", unit, 64, nation)
+                if entry["pretender"]:
+                    unit[21] = 4
+                    struct.pack_into("<H", unit, 42, 636)
+                tail = bytearray(build.COM_TAIL)
+                struct.pack_into("<23H", tail, 0, *entry[equipment_key])
+                tail[130:140] = bytes(entry["paths"])
+                tail[141] = 3  # Carried gems must survive the edit.
+                com = build._com_record(30 + entry["uid"], "Raven", entry["uid"], [], bytes(tail))
+                units.append(unit)
+                commands.append(com)
+                for suffix in (".trn", ".2h"):
+                    files[stem + suffix] = savecrc.fix(bytes(68) + unit + com + bytes(8))
+            files["ftherlnd"] = b"".join(units + commands) + bytes(8)
+            return files
+
+        before = snapshot(11, 23, "original")
+        after = snapshot(15, 19, "items")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(build, "_ftherlnd_unit_table", return_value=(0, 173, 2)):
+            save = Path(tmp)
+            # A stale final view must prevent writes even to the already checked side.
+            stale = {**before, "mid_ind.2h": after["mid_ind.2h"]}
+            for name, data in stale.items():
+                (save / name).write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "mid_ind[.]2h"):
+                participants.finalize(save, result)
+            self.assertEqual({p.name: p.read_bytes() for p in save.iterdir()}, stale)
+
+            (save / "mid_ind.2h").write_bytes(before["mid_ind.2h"])
+            participants.finalize(save, result)
+            self.assertEqual({p.name: p.read_bytes() for p in save.iterdir()}, after)
+            self.assertEqual((player["hp"], enemy["hp"]), (15, 19))
 
     def test_god_squads_preserve_slots_and_skip_unrelated_troops(self):
         raw = bytearray(3 * 173)
