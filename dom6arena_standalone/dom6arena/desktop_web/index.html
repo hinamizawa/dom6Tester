@@ -7,11 +7,16 @@
   <link rel="stylesheet" href="app.css">
   <link rel="stylesheet" href="research.css">
   <link rel="stylesheet" href="roster.css">
+  <link rel="stylesheet" href="library.css">
+  <link rel="stylesheet" href="tests-library.css">
   <script defer src="options.js"></script>
   <script defer src="equipment.js"></script>
   <script defer src="roster.js"></script>
   <script defer src="app.js"></script>
   <script defer src="research.js"></script>
+  <script defer src="library.js"></script>
+  <script defer src="reuse.js"></script>
+  <script defer src="tests-library.js"></script>
   <script defer src="map-tools.js"></script>
   <script defer src="views.js"></script>
 </head>
@@ -20,6 +25,7 @@
   <span class="standard" aria-hidden="true">✦</span><div><div class="brand">DOM6TESTER</div><h1>战争推演室</h1></div></div>
   <nav aria-label="工作区"><a href="#workspace">战场配置</a><a href="#reports">战报簿</a>
     <button id="open-research" type="button" aria-haspopup="dialog" disabled>诸国科研</button>
+    <button id="open-library" type="button" aria-haspopup="dialog" disabled>存档管理</button>
     <label class="replay-option" title="可能含未参战国家的科研，请遵守多人局约定"><input type="checkbox" id="replay-research" autocomplete="off">读取回放科研</label>
   </nav>
 </header>
@@ -49,13 +55,199 @@
 </dialog>
 <dialog id="archive-dialog" aria-labelledby="archive-title">
   <h2 id="archive-title">选择历史回合</h2>
-  <p>只读取 .trn 和必要的地图、模组。历史回合不读取 .2h 命令。</p>
+  <p>原始 .trn 会自动备份。历史回合不读取 .2h 命令。</p>
   <label>回合文件路径 <textarea id="archive-path" rows="1" placeholder="粘贴 .trn 文件完整路径"></textarea></label>
   <div class="bar">
     <button id="browse-turn" type="button">选择文件</button>
     <button id="load-archive" class="primary" type="button">载入回合</button>
     <button id="close-archive" type="button">取消</button>
   </div>
+</dialog>
+<dialog id="turn-library" aria-labelledby="turn-library-heading">
+  <header class="bar battle-header">
+    <h2 id="turn-library-heading">存档管理</h2>
+    <div id="library-tabs" role="tablist" aria-label="存档类别">
+      <button type="button" role="tab" id="library-turns" aria-controls="turn-panel" aria-selected="true">回合档案</button>
+      <button type="button" role="tab" id="library-tests" aria-controls="test-panel" aria-selected="false" tabindex="-1">测试存档</button>
+    </div>
+    <span id="library-total"></span>
+    <span id="test-total" hidden></span>
+    <button id="close-turn-library" type="button">关闭</button>
+  </header>
+  <section id="turn-panel" role="tabpanel" aria-labelledby="library-turns">
+  <p class="library-policy">打开或导入的原始回合一律备份，旧格式也会保留。程序不会删除原件或备份。如确需删除，请自行在程序外处理。</p>
+  <div class="bar library-tools">
+    <input id="library-search" type="search" placeholder="游戏、国家、T35、文件名或备注" aria-label="搜索回合档案" autocomplete="off">
+    <select id="library-game" aria-label="按游戏筛选"></select>
+    <select id="library-nation" aria-label="按国家筛选"></select>
+    <label><input id="library-favorites" type="checkbox"> 只看收藏</label>
+    <button type="button" id="library-reset">重置筛选</button>
+    <button type="button" id="library-refresh">刷新</button>
+  </div>
+  <details id="library-import-tools">
+    <summary>导入历史回合或旧版档案</summary>
+    <div class="bar">
+      <select id="library-import-kind" aria-label="导入方式">
+        <option value="paths">回合文件</option>
+        <option value="folder">旧版目录</option>
+      </select>
+      <button type="button" id="library-browse">浏览…</button>
+      <button type="button" class="primary" id="library-import">导入</button>
+    </div>
+    <textarea id="library-import-path" rows="3" spellcheck="false" aria-label="导入路径" placeholder="每行粘贴一个 .trn 文件的完整路径"></textarea>
+    <small>只导入 .trn，不复制 .2h 命令。相同内容只备份一次，同回合不同版本分别保留。</small>
+  </details>
+  <div id="library-status" role="status"></div>
+  <details id="library-warnings" hidden><summary></summary><ul></ul></details>
+  <div class="library-content">
+    <div id="library-list" tabindex="0" aria-label="回合列表">
+      <table>
+        <caption class="sr-only">点击文件查看详情，勾选多个回合可追加或比较科研。点击列名排序。</caption>
+        <thead><tr id="library-columns">
+          <th scope="col"><input id="library-all" type="checkbox" aria-label="勾选当前列表中可载入的回合"></th>
+          <th scope="col"><button type="button" data-sort="game">游戏 / 文件</button></th>
+          <th scope="col"><button type="button" data-sort="nation_name">国家</button></th>
+          <th scope="col"><button type="button" data-sort="turn">回合</button></th>
+          <th scope="col">格式</th>
+          <th scope="col">状态</th>
+          <th scope="col"><button type="button" data-sort="captured">归档日期</button></th>
+        </tr></thead>
+        <tbody id="library-rows"></tbody>
+      </table>
+      <p id="library-empty" hidden></p>
+    </div>
+    <section id="library-detail" aria-label="回合详情" hidden>
+      <h3 id="library-heading"></h3>
+      <dl id="library-fields"></dl>
+      <p id="library-warning"></p>
+      <details>
+        <summary>文件位置和校验信息</summary>
+        <dl id="library-identity"></dl>
+      </details>
+      <label for="library-note">备注</label>
+      <textarea id="library-note" rows="2" maxlength="500" placeholder="记录这个回合的重要事件"></textarea>
+      <div class="bar">
+        <label><input id="library-favorite" type="checkbox"> 收藏本回合</label>
+        <button type="button" id="library-save">保存备注及收藏</button>
+      </div>
+    </section>
+  </div>
+  <div class="bar library-actions">
+    <strong id="library-selection"></strong>
+    <button type="button" id="library-player">设为我方来源</button>
+    <button type="button" id="library-enemy">设为敌方来源</button>
+    <div class="bar">
+      <select id="library-side" aria-label="追加目标"><option value="player">我方</option><option value="enemy">敌方</option></select>
+      <button type="button" id="library-append">追加回合</button>
+    </div>
+    <button type="button" class="primary" id="library-compare">比较科研</button>
+  </div>
+  <small id="library-help"></small>
+  <div class="bar library-storage">
+    <small id="library-root"></small>
+    <button type="button" id="library-rebuild" title="根据归档记录重建索引，保留全部回合文件">重建索引</button>
+  </div>
+  </section>
+  <section id="test-panel" role="tabpanel" aria-labelledby="library-tests" hidden>
+    <div class="bar library-tools">
+      <input id="test-search" type="search" placeholder="批次名称、国家、T35、备注或编号" aria-label="查找测试存档" autocomplete="off">
+      <select id="test-campaign" aria-label="按游戏筛选"></select>
+      <select id="test-mode" aria-label="按模式筛选">
+        <option value="">全部模式</option>
+        <option value="prebattle">战前存档</option>
+        <option value="auto">自动结算</option>
+        <option value="batch">批量结算</option>
+      </select>
+      <label>日期 <input id="test-date" type="date"></label>
+      <label><input id="test-favorites" type="checkbox"> 只看收藏</label>
+      <button id="test-reset" type="button">重置筛选</button>
+      <button id="test-refresh" type="button">刷新</button>
+    </div>
+    <div id="test-status" role="status"></div>
+    <details id="test-warnings" hidden><summary></summary><ul></ul></details>
+    <div class="library-content">
+      <div id="test-list" tabindex="0" aria-label="测试批次列表">
+        <table>
+          <caption class="sr-only">按日期显示历史测试。选择批次查看配置、战报和可用存档。</caption>
+          <thead><tr>
+            <th scope="col">游戏 / 批次</th><th scope="col">我方 / 敌方</th><th scope="col">完成场次</th>
+            <th scope="col">胜率</th><th scope="col">存档</th><th scope="col">大小</th>
+          </tr></thead>
+          <tbody id="test-rows"></tbody>
+        </table>
+        <p id="test-empty" hidden></p>
+      </div>
+      <section id="test-detail" aria-label="批次详情" hidden>
+        <h3 id="test-heading"></h3>
+        <p id="test-subtitle" class="hint"></p>
+        <div class="bar">
+          <button id="test-reports" class="primary" type="button">查看战报</button>
+          <button id="test-reuse" type="button">复制配置</button>
+        </div>
+        <details id="test-settings">
+          <summary>原始战斗设置</summary>
+          <dl id="test-fields"></dl>
+          <details><summary>完整配置</summary><pre id="test-request"></pre></details>
+        </details>
+        <p id="test-warning" class="hint"></p>
+        <label for="test-target">管理批次或已保留的存档</label>
+        <select id="test-target"></select>
+        <div class="bar" id="test-actions">
+          <button id="test-open" type="button">在游戏中打开</button>
+          <button id="test-export" type="button" aria-haspopup="dialog">导出战前存档</button>
+        </div>
+        <div id="test-labels">
+          <label for="test-name">批次名称</label>
+          <input id="test-name" type="text" maxlength="80" placeholder="留空使用默认名称" autocomplete="off">
+          <label for="test-note">批次备注</label>
+          <textarea id="test-note" rows="2" maxlength="500" placeholder="记录测试目的或值得回看的细节"></textarea>
+        </div>
+        <div class="bar test-annotations">
+          <label><input id="test-favorite" type="checkbox"> <span id="test-mark">收藏批次</span></label>
+          <button id="test-save" type="button">保存名称、备注及收藏</button>
+        </div>
+      </section>
+    </div>
+    <div class="library-storage">
+      <small id="test-root"></small>
+      <small>如需查看其他目录中的旧批次，请在「路径设置」切换测试输出目录。原始回合及其档案始终保留。</small>
+    </div>
+  </section>
+</dialog>
+<dialog id="test-export-dialog" aria-labelledby="test-export-title">
+  <header class="bar battle-header">
+    <h2 id="test-export-title">导出独立战前存档</h2>
+    <button type="button" id="test-export-close">关闭</button>
+  </header>
+  <p id="test-export-source" class="hint"></p>
+  <form id="test-export-form">
+    <label>存档名称
+      <input type="text" id="test-export-name" maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,39}" required autocomplete="off" spellcheck="false">
+      <small>以英文字母或数字开头，可用下划线和连字符，最多 40 个字符。已有同名存档不会被覆盖。</small>
+    </label>
+    <label>导出位置
+      <select id="test-export-mode">
+        <option value="separate">独立用户数据目录</option>
+        <option value="game">游戏默认用户数据目录</option>
+      </select>
+    </label>
+    <div id="test-export-folder" class="path-field">
+      <label for="test-export-path">目标目录（其中将包含 savedgames 和 mods）</label>
+      <input type="text" id="test-export-path" required spellcheck="false" autocomplete="off">
+      <button type="button" id="test-export-browse">选择目录…</button>
+    </div>
+    <p>导出会创建一份可独立下令的测试局和地图，并补齐缺少的 Mod 文件。若选择游戏默认目录，请先检查下方预览中的写入位置。</p>
+    <div class="bar">
+      <button id="test-export-preview" type="submit">预览导出</button>
+      <button id="test-export-confirm" type="button" class="primary" disabled>确认创建副本</button>
+    </div>
+  </form>
+  <p id="test-export-status" role="status"></p>
+  <section id="test-export-check" aria-label="导出预览" hidden>
+    <dl id="test-export-fields"></dl>
+    <details><summary id="test-export-files"></summary><ul id="test-export-mods"></ul></details>
+    <ul id="test-export-conflicts"></ul>
+  </section>
 </dialog>
 <main id="workspace">
   <section class="map-area" aria-label="战役地图">
@@ -92,7 +284,7 @@
       <label for="source-view">取兵回合</label>
       <select id="source-view" disabled></select>
       <button type="button" id="append-turn" disabled>＋ 追加回合</button>
-      <button type="button" id="drop-turn" hidden>移除回合</button>
+      <button type="button" id="drop-turn" title="仅从当前配置移除此来源，保留原件和备份" hidden>移出本次配置</button>
     </div>
     <div id="viewport">
       <canvas id="map" aria-label="可点击的省份地图"></canvas>
@@ -174,10 +366,12 @@
         <label id="count-group" hidden>场数 <input id="count" type="number" min="1" max="500" value="30"></label>
         <label id="retention-group" hidden>批量存档
           <select id="retention">
+            <option value="typical">保留典型战例（最多四场）</option>
             <option value="representative">各胜方保留一场</option>
+            <option value="reports_only">仅保留战报</option>
             <option value="all">保留全部存档</option>
           </select>
-          <span class="hint">每场均保留战报和日志。只有保留的存档可在游戏中回放。</span>
+          <span class="hint" id="retention-hint"></span>
         </label>
       </div>
     </fieldset>
@@ -189,7 +383,9 @@
 </main>
 
 <section id="reports" class="results" aria-label="测试结果">
-  <div class="panel-heading"><h2>战报簿</h2><span id="run-settings" class="hint">本批结果</span></div>
+  <div class="panel-heading"><h2>战报簿</h2><span id="run-settings" class="hint">本批结果</span>
+    <button id="open-tests" type="button" aria-haspopup="dialog">历史测试</button>
+  </div>
   <div id="batch-summary" hidden>
     <table>
       <caption id="batch-summary-title">批量汇总</caption>
@@ -357,6 +553,12 @@
     <input id="output" spellcheck="false">
     <button type="button" data-pick="output" hidden>选择目录…</button>
   </div>
+  <div class="path-field">
+    <label for="library">回合档案目录（自动备份）</label>
+    <input id="library" spellcheck="false" required>
+    <button type="button" data-pick="library" hidden>选择目录…</button>
+  </div>
+  <small>请与原存档和测试输出分开放置。更改目录会切换档案库并重载来源，原有备份仍在原处。</small>
   <p id="path-status" class="hint" role="status" hidden></p>
   <div class="bar path-actions">
     <button id="default-root" type="button">使用默认存档目录</button>

@@ -49,7 +49,7 @@ function hasRosterLeader(leader, known, pick, god, primaryId) {
 
 // Changes belong to one observation. Never transfer gear or a deployment
 // override to a newer record of the same unit.
-function pruneAdjustments(picks, god, primaryId) {
+function pruneAdjustments(picks, god, primaryId, notify = true) {
   if (!picks.some(pick => pick.adjustments?.length || pick.deployTroops?.length)) return;
   const {known} = rosterSelection(picks);
   let removed = 0;
@@ -75,7 +75,8 @@ function pruneAdjustments(picks, god, primaryId) {
       else delete pick.deployTroops;
     }
   }
-  if (removed) status(`因来源或参战名单变更，已移除 ${removed} 个单位的装备或出战调整，请重新核对`);
+  if (removed && notify) status(`因来源或参战名单变更，已移除 ${removed} 个单位的装备或出战调整，请重新核对`);
+  return removed;
 }
 
 // A line always represents whole, source-local records, even if it spans

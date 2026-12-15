@@ -23,13 +23,13 @@ const turns = { player: null, enemy: null };
 const historyTurns = { player: [], enemy: [] };
 const viewing = { player: null, enemy: null };
 let appending = false;
-const archives = { player: "", enemy: "" };
+const archives = { player: null, enemy: null };
 const turnLoad = { player: 0, enemy: 0 };
 let planeLoad = 0, archiveSide;
 let view = { x: 0, y: 0, scale: 1 };
 let pointer = null;
 let activeBattle = null, eventOffset = 0, timelineLoad = 0;
-const pathKeys = ["root", "engine", "output"];
+const pathKeys = ["root", "engine", "output", "library"];
 const pathButtons = [...document.querySelectorAll("[data-pick]")];
 let paths, defaultRoot, pickedGame = "", pathBusy = false;
 const number = new Intl.NumberFormat("zh-CN");
@@ -126,7 +126,7 @@ function fillResearch(panel) {
 const nationalResearch = new WeakMap();
 
 function restoreTurnResearch() {
-  for (const source of loadedTurns()) {
+  for (const source of [...loadedTurns(), ...libraryResearch]) {
     if (nationalResearch.has(source)) {
       Object.assign(source, nationalResearch.get(source));
       nationalResearch.delete(source);
@@ -134,7 +134,7 @@ function restoreTurnResearch() {
   }
 }
 
-async function loadReplayResearch(sources = loadedTurns()) {
+async function loadReplayResearch(sources = [...loadedTurns(), ...libraryResearch]) {
   for (const source of sources) {
     if (!id("replay-research").checked || nationalResearch.has(source)) continue;
     const result = await api("research", null, {id: source.id});
@@ -173,6 +173,10 @@ function keepIds() {
   return loadedTurns().map(t => t.id).join(",");
 }
 
+function archiveStatus(source) {
+  return source.archived ? "已备份" : source.archived === null ? "测试局" : "";
+}
+
 function pickInfo(pick) {
   return loadedTurns().find(t => t.id === pick.sourceId);
 }
@@ -203,7 +207,7 @@ function setSource(key, loaded) {
   fillResearch(panel);
 }
 
-async function showSource() {
+async function showSource({prepared} = {}) {
   const key = side(), active = viewing[key];
   const choices = [turns[key], ...historyTurns[key]].filter(Boolean);
   options(id("source-view"), choices.map((t, i) => [t.id,
@@ -212,7 +216,8 @@ async function showSource() {
   id("source-view").disabled = choices.length < 2;
   id("append-turn").disabled = !turns[key];
   id("drop-turn").hidden = !active || active === turns[key];
-  id("view-turn").textContent = active ? armies[key].label + " · 第 " + active.turn + " 回合" : "";
+  id("view-turn").textContent = active ?
+    [armies[key].label, "第 " + active.turn + " 回合", archiveStatus(active)].filter(Boolean).join(" · ") : "";
   refreshResearch();
   if (info === active && plane) {
     refreshProvince();
@@ -230,7 +235,7 @@ async function showSource() {
   ownerColors = countryColors(info.provinces);
   options(id("planes"), info.planes.map((p, index) => [index, p.title]));
   id("planes").disabled = false;
-  await readPlane();
+  await readPlane({prepared});
 }
 
 async function readGames(preferred, nextPaths = paths) {
@@ -240,7 +245,7 @@ async function readGames(preferred, nextPaths = paths) {
   const names = Object.keys(games);
   for (const key of Object.keys(turns)) {
     ++turnLoad[key];
-    archives[key] = "";
+    archives[key] = null;
     setSource(key, null);
     const game = sourceControl(key, "game");
     options(game, names.map(name => [name, name]), names.length ? "选择存档" : "未找到存档");
@@ -265,7 +270,7 @@ async function readGames(preferred, nextPaths = paths) {
 }
 
 function chooseGame(key, filename) {
-  archives[key] = "";
+  archives[key] = null;
   const files = games[sourceControl(key, "game").value] ?? [];
   const select = sourceControl(key, "turn");
   options(select, files.map(name => [name, name]), files.length ? undefined : "选择回合");
@@ -274,7 +279,7 @@ function chooseGame(key, filename) {
   return readTurn(key);
 }
 
-async function readTurn(key) {
+async function readTurn(key, inspected = null) {
   const request = ++turnLoad[key];
   const game = sourceControl(key, "game").value, turn = sourceControl(key, "turn").value;
   const archive = archives[key];
@@ -285,12 +290,12 @@ async function readTurn(key) {
     refreshArmies();
     return showSource();
   }
-  await update(null);
+  if (!inspected) await update(null);
   if (!archive && (!game || !turn)) return;
   status("正在读取" + armies[key].label + "回合…");
   try {
-    const loaded = archive ? await api("archive", null, { path: archive, keep }) :
-      await api("inspect", { root: paths.root, game, turn, keep });
+    const loaded = inspected ?? (archive ? await api("archive", null, { ...archive, keep }) :
+      await api("inspect", { root: paths.root, game, turn, keep }));
     await loadReplayResearch([loaded]);
     if (request !== turnLoad[key]) return;
     if (archive) {
@@ -303,6 +308,7 @@ async function readTurn(key) {
     await update(loaded);
     if (request === turnLoad[key]) {
       status(`${armies[key].label} · ${game || loaded.filename} · 第 ${loaded.turn} 回合 · ${loaded.nations[loaded.nation] ?? loaded.nation}` +
+        (archiveStatus(loaded) ? " · " + archiveStatus(loaded) : "") +
         (loaded.map_error ? " · 仅可查看科研" : ""));
     }
   } catch (error) {
@@ -313,7 +319,18 @@ async function readTurn(key) {
   }
 }
 
-async function readPlane() {
+async function fetchPlane(turn, index) {
+  const bytes = await api("plane", {id: turn, index});
+  const length = new DataView(bytes).getUint32(0, true);
+  const metadata = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 4, length)));
+  const source = new DataView(bytes, 4 + length);
+  const pixels = new Uint16Array(metadata.width * metadata.height);
+  if (source.byteLength !== pixels.length * 2) throw new Error("地图像素数据不完整");
+  for (let i = 0; i < pixels.length; i++) pixels[i] = source.getUint16(i * 2, true);
+  return {...metadata, pixels};
+}
+
+async function readPlane({prepared} = {}) {
   if (!info) return;
   const request = ++planeLoad, turn = info.id;
   plane = null;
@@ -324,15 +341,9 @@ async function readPlane() {
   render();
   refreshProvince();
   showEmpty("正在绘制地图…");
-  const bytes = await api("plane", { id: turn, index: id("planes").value });
+  const map = prepared ?? await fetchPlane(turn, id("planes").value);
   if (request !== planeLoad || info?.id !== turn) return;
-  const length = new DataView(bytes).getUint32(0, true);
-  const metadata = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 4, length)));
-  const source = new DataView(bytes, 4 + length);
-  const pixels = new Uint16Array(metadata.width * metadata.height);
-  if (source.byteLength !== pixels.length * 2) throw new Error("地图像素数据不完整");
-  for (let i = 0; i < pixels.length; i++) pixels[i] = source.getUint16(i * 2, true);
-  plane = { ...metadata, pixels };
+  plane = map;
   plane.flags = flagAnchors(plane);
   id("empty").hidden = true;
   id("fit").disabled = false;
@@ -773,7 +784,7 @@ function request() {
   return body;
 }
 
-function drawResults(rows, nations, itemNames) {
+function drawResults(rows, nations, itemNames, batch = "") {
   const body = id("results");
   body.replaceChildren();
   for (const [index, result] of [...rows].sort((a, b) => a.attempt - b.attempt).entries()) {
@@ -784,11 +795,12 @@ function drawResults(rows, nations, itemNames) {
     };
     const gold = result.sides ? ["player", "enemy"].map(side => {
       const totals = result.sides[result[side]];
+      if (totals?.gold_loss == null) return "—";
       return number.format(totals.gold_loss) + (totals.unpriced_losses ? `（${totals.unpriced_losses} 未计价）` : "");
     }).join(" / ") : "—";
     const pd = result.pd;
     const pdLoss = pd?.starting_troops !== undefined ? `${pd.lost_troops} / ${pd.lost_commanders}` : "—";
-    for (const value of [index + 1, nations[result.winner] ?? "战前存档", loss("player"), loss("enemy"), pdLoss, gold,
+    for (const value of [index + 1, nations[result.winner] ?? result.winner ?? "战前存档", loss("player"), loss("enemy"), pdLoss, gold,
       result.seed ?? "—"]) {
       tr.append(element("td", value));
     }
@@ -796,17 +808,40 @@ function drawResults(rows, nations, itemNames) {
     const open = element("button", "在游戏中打开");
     on(open, "click", async () => {
       status("正在调用 Dominions 6…");
-      await api("open", null, { game: result.game });
+      await api("open", null, battleRef(result, batch));
       status("已在游戏中打开测试存档");
     });
     const actions = element("div");
     actions.className = "result-actions";
-    if (result.sides) {
+    if (result.sides && result.available_detail !== false) {
       const details = element("button", "战斗详情");
-      on(details, "click", () => showBattle(result, nations, index + 1, itemNames));
+      on(details, "click", () => showBattle(result, nations, index + 1, itemNames, batch));
       actions.append(details);
+    } else if (result.available_log) {
+      const link = element("a", "下载日志");
+      link.href = battleLogURL(result, batch);
+      actions.append(link);
     }
-    actions.append(result.retained === false ? element("span", "仅战报") : open);
+    if (result.retained === false) {
+      actions.append(element("span", result.mode === "prebattle" ? "存档不可用" : "仅战报"));
+    } else {
+      actions.append(open);
+      if (result.mode === "prebattle") {
+        const copy = element("button", "导出战前存档");
+        copy.className = "export-prebattle";
+        copy.setAttribute("aria-haspopup", "dialog");
+        copy.onclick = () => testLibrary.openExport(result, batch);
+        actions.append(copy);
+      }
+      if (result.retention_reasons?.length) {
+        open.disabled = running && result.retention_reasons.includes("候选战例");
+        const label = element("small", result.retention_reasons.join(" · "));
+        label.className = "retention-reason";
+        actions.append(label);
+      }
+    }
+    if (result.favorite) actions.append(element("span", "★ 已收藏"));
+    if (result.warning) actions.append(element("small", result.warning));
     cell.append(actions);
     tr.append(cell);
     body.append(tr);
@@ -886,20 +921,29 @@ const causeLabels = {
   acid: "酸蚀", explicit: "日志明确记录", unknown: "死因未确认"
 };
 
-async function showBattle(result, nations, index, itemNames) {
-  const battle = { result, nations, itemNames, data: null };
+function battleRef(result, batch) {
+  return batch ? {batch, game: result.game} : {game: result.game};
+}
+
+function battleLogURL(result, batch) {
+  const url = new URL("battle-log", location.href);
+  url.search = new URLSearchParams(battleRef(result, batch));
+  return url.href;
+}
+
+async function showBattle(result, nations, index, itemNames, batch = "") {
+  const battle = { result, nations, itemNames, batch, data: null };
   activeBattle = battle;
   id("battle-title").textContent = `第 ${index} 场 · ${nations[result.winner] ?? result.winner} 胜`;
-  const url = new URL("battle-log", location.href);
-  url.searchParams.set("game", result.game);
-  id("download-log").href = url.href;
+  id("download-log").hidden = result.available_log === false;
+  id("download-log").href = battleLogURL(result, batch);
   id("loss-tables").replaceChildren(element("p", "正在读取战斗详情…"));
   id("pd-details").replaceChildren();
   id("view-timeline").disabled = true;
   selectBattleView(false);
   if (!id("battle-dialog").open) id("battle-dialog").showModal();
   try {
-    battle.data = await api("battle-detail", { game: result.game });
+    battle.data = await api("battle-detail", battleRef(result, batch));
     if (activeBattle !== battle) return;
     showLossTables(battle);
     id("unit-search").value = "";
@@ -907,7 +951,8 @@ async function showBattle(result, nations, index, itemNames) {
     id("log-explanation").textContent = battle.data.log_matched ?
       "按单位 ID、指挥官编号或唯一名称关联日志。归属无法确认的事件可在原始日志中查看。" :
       "本场回放种子未能与主机日志对应，可查看原始日志。";
-    id("view-timeline").disabled = false;
+    if (result.available_log === false) id("log-explanation").textContent = "未找到关联的主机日志。";
+    id("view-timeline").disabled = result.available_log === false;
   } catch (error) {
     if (activeBattle === battle) id("loss-tables").replaceChildren(element("p", error.message));
   }
@@ -974,7 +1019,7 @@ async function showUnitEvents(offset) {
   }
   eventOffset = offset;
   id("event-count").textContent = "正在读取日志…";
-  const page = await api("battle-events", { game: battle.result.game, unit: unit.id, offset });
+  const page = await api("battle-events", { ...battleRef(battle.result, battle.batch), unit: unit.id, offset });
   if (request !== timelineLoad || activeBattle !== battle) return;
   for (const event of page.events) {
     cells(table.insertRow(), [event.line, event.round, eventLabels[event.kind] ?? event.kind, event.text]);
@@ -998,7 +1043,8 @@ async function run() {
     return [...sources].join(" + ") + (pretender ? " · 神明参战" : "") + (edited ? ` · 调整 ${edited} 人` : "");
   };
   const settings = [`我方 ${turnSummary("player")} · 敌方 ${turnSummary("enemy")}`,
-    body.terrain === "sea" ? "海洋" : `测试省防 ${body.pd}`, id("assumption-summary").textContent].join(" · ");
+    body.terrain === "sea" ? "海洋" : `测试省防 ${body.pd}`, id("assumption-summary").textContent,
+    mode === "batch" && body.count > 1 ? id("retention").selectedOptions[0].text : ""].filter(Boolean).join(" · ");
   running = true;
   id("start").disabled = true;
   const rows = [];
@@ -1023,6 +1069,13 @@ async function run() {
         if (event.error || event.line) error = event.error || event.line;
         if (event.result) {
           rows.push(event.result);
+          if (event.retention) {
+            // A later result can supersede a temporary candidate from any worker.
+            for (const row of rows) {
+              row.retention_reasons = event.retention[row.attempt] ?? [];
+              row.retained = row.retention_reasons.length > 0;
+            }
+          }
           const a = event.result.assumptions;
           const deployed = a?.deployed_mages === undefined ? "" : `（出战 ${a.deployed_mages}）`;
           const mages = a?.gem_values ? ` · 已调整 ${a.mage_count} 名法师${deployed}` : "";
@@ -1049,6 +1102,7 @@ async function run() {
     if (mode === "auto" && rows.length === 1) await showBattle(rows[0], nations, 1, itemNames);
   } finally {
     running = false;
+    if (done && rows.some(row => row.retention_reasons?.includes("候选战例"))) drawResults(rows, nations, itemNames);
     id("cancel").disabled = true;
     refreshArmies();
   }
@@ -1064,7 +1118,7 @@ for (const key of Object.keys(turns)) {
     id("archive-title").textContent = armies[key].label + "历史回合";
     id("archive-path").rows = 1;
     id("archive-path").placeholder = "粘贴一个 .trn 文件完整路径，替换主回合";
-    id("archive-path").value = archives[key];
+    id("archive-path").value = archives[key]?.path ?? "";
     id("archive-dialog").showModal();
   });
 }
@@ -1110,36 +1164,58 @@ on(id("load-archive"), "click", async () => {
     return;
   }
   id("archive-dialog").close();
-  if (appending) {
-    const key = archiveSide, main = turns[key];
-    const added = new Map();
-    for (const file of files) {
-      status("正在载入历史回合…");
-      const keep = [keepIds(), ...[...added.values()].map(t => t.id)].join(",");
-      const loaded = await api("archive", null, {path: file, keep});
-      await loadReplayResearch([loaded]);
-      if (main !== turns[key]) return;
-      if (main.signature.campaign !== loaded.signature.campaign ||
-          (!main.map_error && !loaded.map_error && JSON.stringify(main.signature) !== JSON.stringify(loaded.signature))) {
-        throw new Error(loaded.filename + " 的游戏、地图或模组与主回合不匹配，未追加文件");
-      }
-      const existing = [main, ...historyTurns[key]].find(t => t.turn_hash === loaded.turn_hash);
-      if (!existing) added.set(loaded.turn_hash, loaded);
-    }
-    if (!added.size) return status("所选回合均已载入。请从「取兵回合」切换。");
-    historyTurns[key].push(...added.values());
-    viewing[key] = added.values().next().value;
-    await showSource();
-    status(`${armies[key].label}追加了 ${added.size} 个回合，缺少地图或 Mod 的回合仅可查看科研`);
-    return;
-  }
-  archives[archiveSide] = path;
-  sourceControl(archiveSide, "game").value = "";
-  const select = sourceControl(archiveSide, "turn");
+  if (appending) return appendHistory(archiveSide, files.map(path => ({path})));
+  return replaceHistory(archiveSide, {path});
+});
+
+function replaceHistory(key, source, inspected = null) {
+  archives[key] = source;
+  sourceControl(key, "game").value = "";
+  const select = sourceControl(key, "turn");
   options(select, [], "历史文件");
   select.disabled = true;
-  return readTurn(archiveSide);
-});
+  return readTurn(key, inspected);
+}
+
+async function inspectHistory(files, progress = status) {
+  const loaded = new Map(), errors = [];
+  for (const [index, file] of files.entries()) {
+    progress(`正在载入历史回合 ${index + 1} / ${files.length}…`);
+    // Keep temporary inspection tokens alive until the entire selection is validated.
+    const keep = [keepIds(), ...[...loaded.values()].map(t => t.id)].join(",");
+    try {
+      const source = await api("archive", null, {...file, keep});
+      loaded.set(source.turn_hash, source);
+    } catch (error) {
+      // Still attempt backup for later files, even if this format is unsupported.
+      errors.push(error.message);
+    }
+  }
+  if (errors.length) throw new Error(`未载入本组回合，${errors.length} 个文件出错。` + errors.join(" · "));
+  const sources = [...loaded.values()];
+  await loadReplayResearch(sources);
+  return sources;
+}
+
+async function appendHistory(key, files, progress) {
+  const main = turns[key];
+  if (!main) throw new Error("请先选择" + armies[key].label + "主回合。");
+  const sources = await inspectHistory(files, progress);
+  if (main !== turns[key]) throw new Error("主回合已切换，未追加文件。");
+  const existing = new Set([main, ...historyTurns[key]].map(t => t.turn_hash));
+  for (const loaded of sources) {
+    if (main.signature.campaign !== loaded.signature.campaign ||
+        (!main.map_error && !loaded.map_error && JSON.stringify(main.signature) !== JSON.stringify(loaded.signature))) {
+      throw new Error(loaded.filename + " 的游戏、地图或模组与主回合不匹配，未追加文件");
+    }
+  }
+  const added = sources.filter(t => !existing.has(t.turn_hash));
+  if (!added.length) return status("所选回合均已载入。请从「取兵回合」切换。");
+  historyTurns[key].push(...added);
+  viewing[key] = added[0];
+  await showSource();
+  status(`${armies[key].label}追加了 ${added.length} 个回合，缺少地图或 Mod 的回合仅可查看科研`);
+}
 on(id("linked"), "change", async () => {
   const linked = id("linked").checked;
   id("enemy-row").hidden = linked;
@@ -1197,8 +1273,21 @@ id("province-id").addEventListener("input", event => event.target.setCustomValid
 on(id("pick"), "change", refreshPhase);
 for (const item of document.querySelectorAll('input[name="side"]')) on(item, "change", showSource);
 on(id("add"), "click", addPick);
+function retentionHint() {
+  const hints = {
+    typical: "从候选战例中找出接近全批胜场、负场各自中位战损的两场，并保留最佳和最差战果。相同场次合并。",
+    representative: "各胜方只保留首场通过验证的存档。",
+    reports_only: "不保留可回放存档，无法只凭种子恢复。",
+    all: "保留每场可回放存档，所需空间随场数增加。"
+  };
+  id("retention-hint").textContent = Number(id("count").value) === 1 ?
+    "单场始终保留完整存档、战报和日志。" : hints[id("retention").value] + "每场均保留战报和日志。";
+}
+on(id("count"), "input", retentionHint);
+on(id("retention"), "change", retentionHint);
 on(id("mode"), "change", () => {
   id("count-group").hidden = id("retention-group").hidden = id("mode").value !== "batch";
+  retentionHint();
 });
 on(id("start"), "click", run);
 on(id("close-battle"), "click", () => id("battle-dialog").close());
@@ -1265,13 +1354,15 @@ on(id("apply-paths"), "click", async () => {
   const next = Object.fromEntries(pathKeys.map(key => [key, id(key).value.trim()]));
   next.root ||= defaultRoot;
   next.output ||= paths.output;
+  if (!next.library) return pathStatus("请填写回合档案目录，原始回合需要自动备份。");
   setPathBusy(true);
   pathStatus("");
   try {
     const previousGame = id("game").value;
     const saved = await api("settings", null, { ...next, preferred: pickedGame || previousGame });
     const selected = Object.fromEntries(pathKeys.map(key => [key, saved[key]]));
-    if (selected.root !== paths.root || selected.engine !== paths.engine || saved.preferred !== previousGame) {
+    if (selected.root !== paths.root || selected.engine !== paths.engine || selected.library !== paths.library ||
+        saved.preferred !== previousGame) {
       await readGames(saved.preferred, selected);
     } else {
       paths = selected;
@@ -1296,6 +1387,8 @@ document.addEventListener("DOMContentLoaded", () => api("settings").then(setting
   paths = Object.fromEntries(pathKeys.map(key => [key, settings[key]]));
   defaultRoot = settings.default_root;
   id("browse-turn").hidden = !settings.native_picker;
+  id("library-browse").hidden = !settings.native_picker;
+  id("open-library").disabled = false;
   for (const button of pathButtons) button.hidden = !settings.native_picker;
   id("settings").disabled = false;
   if (settings.setup_required) {

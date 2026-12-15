@@ -22,8 +22,9 @@ def main(kind, folder):
             path = filedialog.askopenfilename(parent=root, initialdir=folder, title="选择 Dominions 6 游戏程序",
                                               filetypes=[("Windows 程序", "*.exe")])
         else:
-            title = "选择 Dominions 6 存档目录" if kind == "root" else "选择测试输出目录"
-            path = filedialog.askdirectory(parent=root, initialdir=folder, title=title, mustexist=kind == "root")
+            title = {"root": "选择 Dominions 6 存档目录", "library": "选择回合档案目录",
+                     "folder": "选择旧版档案目录", "destination": "选择独立游戏数据目录"}.get(kind, "选择测试输出目录")
+            path = filedialog.askdirectory(parent=root, initialdir=folder, title=title, mustexist=kind in ("root", "folder"))
         print(path)
     finally:
         root.destroy()

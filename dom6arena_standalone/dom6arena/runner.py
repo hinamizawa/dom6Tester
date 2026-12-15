@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import os
+import hashlib
 import re
 import shutil
 import subprocess
@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import battlelog, config
+from . import battlelog, config, generated
 from .scenario import ResolvedArena
 
 # --textonly is required: without it the host opens a window and blocks forever
@@ -66,6 +66,17 @@ def _ftherlnd(game: str) -> Path:
     return config.save_dir(game) / "ftherlnd"
 
 
+def read_turn(path: Path) -> bytes:
+    """Bind CLI parsing to the exact bytes accepted by the permanent archive."""
+    from . import turn_archive
+
+    if path.suffix.lower() != ".trn" or path.is_symlink():
+        raise ValueError(f"Expected a .trn source: {path}")
+    data = path.read_bytes()
+    turn_archive.capture(path, expected=hashlib.sha256(data).hexdigest())
+    return data
+
+
 def host_failure(text: str) -> str | None:
     """Keep the engine's world-load diagnostic even if the log also has a hostack."""
     error = re.search(r"^[ \t]*(getfather: bad \d+)[ \t]*\r?$", text, re.MULTILINE)
@@ -83,6 +94,8 @@ def host_turn(game: str, timeout: float = 180.0,
     ftherlnd = _ftherlnd(game)
     if not ftherlnd.exists():
         raise RunnerError(f"{game}: no ftherlnd in {config.save_dir(game)}")
+    save = generated.target(config.saved_games_dir(), game)
+    kind = generated.require_save(save)
     before = ftherlnd.stat().st_mtime
 
     log_file = config.log_path()
@@ -108,20 +121,36 @@ def host_turn(game: str, timeout: float = 180.0,
             process.kill()
         process.wait()
 
+    generated.mark(save, kind)
     text = _read_log()
     return text, (GAME_OVER in text and not advanced)
 
 
 def clone_game(template: str, target: str, overwrite: bool = True) -> Path:
-    source = config.save_dir(template)
-    destination = config.save_dir(target)
+    source = generated.target(config.saved_games_dir(), template)
+    destination = generated.target(config.saved_games_dir(), target)
     if not source.is_dir():
         raise RunnerError(f"template game {template!r} does not exist at {source}")
+    if source.resolve() == destination.resolve():
+        raise RunnerError("The template cannot be its own clone")
+    synthetic = generated.matches(source)
+    files = generated.files(source)
+    if not synthetic:
+        for path in files:
+            if path.suffix.lower() == ".trn":
+                read_turn(path)
     if destination.exists():
         if not overwrite:
             raise RunnerError(f"{destination} already exists")
-        shutil.rmtree(destination)
-    shutil.copytree(source, destination)
+        generated.discard(destination, "clone")
+    destination.mkdir()
+    for path in files:
+        # A host regenerates the turns from its world. Live orders and source
+        # turns must never become disposable members of a test clone.
+        if path.name == generated.MARKER or (not synthetic and path.suffix.lower() in (".trn", ".2h")):
+            continue
+        shutil.copy2(path, destination / path.name)
+    generated.mark(destination, "clone")
     return destination
 
 
@@ -145,9 +174,8 @@ def create_game(arena: ResolvedArena, extra_flags: list[str] | None = None,
     running, so this route usually only produces a game that ends immediately.
     It is kept for the cases where it does work and to inspect the failure.
     """
-    save = config.save_dir(arena.game)
-    if save.exists():
-        shutil.rmtree(save)
+    save = generated.target(config.saved_games_dir(), arena.game)
+    generated.discard(save)
     log_file = config.log_path()
     if log_file.exists():
         log_file.unlink()
@@ -171,6 +199,8 @@ def create_game(arena: ResolvedArena, extra_flags: list[str] | None = None,
 
     text = _read_log()
     ok = (save / "ftherlnd").exists()
+    if ok:
+        generated.mark(save)
     return ok, text
 
 
@@ -216,10 +246,11 @@ def _dump_logs(results: list[RunResult]) -> None:
 
 
 def clean(game_prefix: str) -> int:
-    """Delete cloned simulation games (keeps the template)."""
+    """Remove only unchanged simulation clones. Prefixes alone prove nothing."""
     removed = 0
     for path in config.saved_games_dir().iterdir():
-        if path.is_dir() and path.name.startswith(game_prefix + "_"):
-            shutil.rmtree(path, ignore_errors=True)
+        if (path.is_dir() and path.name.startswith(game_prefix + "_")
+                and generated.matches(path, ("clone",))):
+            generated.discard(path, "clone")
             removed += 1
     return removed

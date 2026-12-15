@@ -19,7 +19,7 @@ from threading import Event, Lock, Thread, Timer
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
-from . import config, roster
+from . import config, desktop_backup, roster, test_library, turn_archive
 from .desktop_backend import checked_output, compatible_sources, load
 from .desktop_process import command, start_backend
 
@@ -31,6 +31,11 @@ SETTINGS_PATH = PROJECT / "desktop_settings.json"
 ASSETS = {
     "": ("index.html", "text/html; charset=utf-8"),
     "app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "library.js": ("library.js", "text/javascript; charset=utf-8"),
+    "library.css": ("library.css", "text/css; charset=utf-8"),
+    "tests-library.js": ("tests-library.js", "text/javascript; charset=utf-8"),
+    "tests-library.css": ("tests-library.css", "text/css; charset=utf-8"),
+    "reuse.js": ("reuse.js", "text/javascript; charset=utf-8"),
     "research.js": ("research.js", "text/javascript; charset=utf-8"),
     "map-tools.js": ("map-tools.js", "text/javascript; charset=utf-8"),
     "research.css": ("research.css", "text/css; charset=utf-8"),
@@ -124,7 +129,7 @@ def native_picker_available():
 
 
 def pick_path(kind, initial):
-    if kind not in (*PATH_FIELDS, "turn", "turns") or not isinstance(initial, str):
+    if kind not in (*PATH_FIELDS, "turn", "turns", "folder", "library", "destination") or not isinstance(initial, str):
         raise ValueError("无效的路径设置")
     initial = entered_path(initial) if initial else Path.home()
     folder = next((path for path in (initial, *initial.parents) if path.is_dir()), Path.home())
@@ -153,13 +158,13 @@ def pick_path(kind, initial):
 
 
 @lru_cache(maxsize=4)
-def read_battle_detail(path):
+def read_battle_detail(path, stamp):
     with gzip.open(path, "rt", encoding="utf-8") as file:
         return json.load(file)
 
 
 @lru_cache(maxsize=3)
-def read_battle_log(path):
+def read_battle_log(path, stamp):
     with gzip.open(path, "rt", encoding="utf-8") as file:
         return file.read().split("\n")
 
@@ -231,6 +236,8 @@ class DesktopServer(ThreadingHTTPServer):
         self.game = default_game
         self.visited = Event()
         self.turns = {}
+        self.export_preview = None
+        self.default_data = config.appdata_dir().absolute()
         self.job = None
         self.state_lock = Lock()
         self.picker_lock = Lock()
@@ -240,6 +247,7 @@ class DesktopServer(ThreadingHTTPServer):
         output_root = (WORKSPACE / "build" / "Dom6Tester"
                        if "maxParallelBattleInstances" in local else PROJECT)
         defaults = {"root": self.default_root, "engine": default_engine(local),
+                    "library": str(turn_archive.default_root()),
                     "output": os.getenv("DOM6_DESKTOP_OUTPUT", str(output_root / "arena_runs")), "preferred": ""}
         try:
             stored = json.loads(load(settings_path))
@@ -265,7 +273,12 @@ class DesktopServer(ThreadingHTTPServer):
             raise ValueError(f"请选择输出目录：{output}")
         if not preferred and isinstance(values.get("preferred"), str):
             preferred = values["preferred"]
-        result = {"root": str(root), "engine": engine, "output": str(output), "preferred": preferred}
+        archive = values.get("library", self.paths["library"])
+        if not isinstance(archive, str) or not archive.strip():
+            raise ValueError("请选择回合档案目录，原始回合必须归档")
+        library = turn_archive.validate_root(entered_path(archive), saves=root, output=output, engine=engine)
+        result = {"root": str(root), "engine": engine, "output": str(output), "preferred": preferred,
+                  "library": str(library)}
         with self.state_lock:
             pending = None
             try:
@@ -279,10 +292,16 @@ class DesktopServer(ThreadingHTTPServer):
                 if pending is not None:
                     pending.unlink(missing_ok=True)
             self.paths = result
+            self.export_preview = None
         return result
 
+    def library(self):
+        return turn_archive.validate_root(entered_path(self.paths["library"]), saves=self.paths["root"],
+                                          output=self.paths["output"], engine=self.paths["engine"])
+
     def engine_args(self):
-        return ("--engine", self.paths["engine"]) if self.paths["engine"] else ()
+        args = ("--engine", self.paths["engine"]) if self.paths["engine"] else ()
+        return (*args, "--library", self.library())
 
 
 def checked_picks(info, picks):
@@ -316,14 +335,14 @@ def checked_picks(info, picks):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def inspect_turn(self, path, archive=False, keep=None):
+    def load_turn(self, path, archive=False, keep=None):
         if path.suffix.lower() != ".trn" or not path.is_file():
             raise ValueError("请选择已有的 .trn 回合文件")
         child = subprocess.run(command("inspect", path, *self.server.engine_args()), cwd=PROJECT,
                                encoding="utf-8", errors="replace", capture_output=True, timeout=60)
         if child.returncode:
             raise ValueError(child.stderr.splitlines()[-1] if child.stderr else "读取存档失败")
-        info = dict(json.loads(child.stdout), archive=archive, filename=path.name)
+        info = dict(json.loads(child.stdout), archive=archive or turn_archive.is_archived(path), filename=path.name)
         token = secrets.token_urlsafe(12)
         with self.server.state_lock:
             self.server.turns[token] = (path, info)
@@ -333,7 +352,72 @@ class Handler(BaseHTTPRequestHandler):
                 if old is None:
                     break  # keep every selected turn until the user removes it
                 self.server.turns.pop(old)
-        self.reply({**info, "id": token})
+        return {**info, "id": token}
+
+    def inspect_turn(self, path, archive=False, keep=None):
+        self.reply(self.load_turn(path, archive, keep))
+
+    def batch(self, batch, *, allow_active=False):
+        current = self.server.job
+        active = current and current.directory
+        output = entered_path(self.server.paths["output"])
+        if active and (batch is None or (batch == active.name and active.parent == output)):
+            if not current.done and not allow_active:
+                raise ValueError("请等待本批测试结束")
+            return test_library.directory(active.parent, active.name)
+        return test_library.directory(output, batch)
+
+    def reuse(self, data):
+        job = self.batch(data["batch"])
+        settings = test_library.describe(job)["settings"]
+        engine = self.server.paths["engine"]
+        paths, warnings = test_library.source_files(job, settings, self.server.library(),
+                                                    Path(engine) if engine else None,
+                                                    entered_path(self.server.paths["root"]))
+        loaded = {}
+        keep = data.get("keep", "")
+        expected = settings.get("signature")
+        for path in dict.fromkeys(paths):
+            source = self.load_turn(path, archive=True, keep=keep)
+            if source.get("map_error"):
+                raise ValueError(f"{path.name} 缺少地图或 Mod，请补齐依赖后重新导入原回合")
+            if expected:
+                compatible_sources(expected, source["signature"])
+            expected = source["signature"]
+            keep += "," + source["id"]
+            loaded[path] = source
+        # The editor can reuse scenario values, never saved commands, paths or an engine.
+        for key in ("engine", "source_turn", "enemy_source_turn", "archives", "library", "additional_sources"):
+            settings.pop(key, None)
+        self.reply(dict(settings=settings, sources=[loaded[p] for p in paths], warnings=warnings))
+
+    def export_trial(self, action, data):
+        if action == "test-plan":
+            with self.server.state_lock:
+                self.server.export_preview = None
+        job = self.batch(data.get("batch"))
+        _, row = test_library.find(job, data["game"], playable=True)
+        if data.get("main") is True:
+            destination = self.server.default_data
+        else:
+            destination = Path(data["destination"]).expanduser()
+            if destination.resolve() == self.server.default_data.resolve():
+                raise ValueError("请明确选择导出到游戏数据目录，再预览将要写入的文件")
+        library = self.server.library()
+        args = (job, row, destination, data["name"])
+        # Bind the confirmation to this server session and the exact preview.
+        if action == "test-plan":
+            result = desktop_backup.plan(*args, library=library)
+            with self.server.state_lock:
+                self.server.export_preview = None if result["conflicts"] else result["fingerprint"]
+        else:
+            with self.server.state_lock:
+                fingerprint = self.server.export_preview
+                if not fingerprint or fingerprint != data.get("fingerprint"):
+                    raise ValueError("请先预览目标目录和文件，再确认导出")
+                self.server.export_preview = None
+            result = desktop_backup.export(*args, library=library, fingerprint=fingerprint)
+        self.reply(result)
 
     def sources(self, data):
         with self.server.state_lock:
@@ -471,19 +555,14 @@ class Handler(BaseHTTPRequestHandler):
         return parsed.path[len(prefix):], parse_qs(parsed.query)
 
     def read_battle(self, action, args):
-        job = self.server.job
         game = args["game"][0]
-        if not job or not job.directory:
-            raise ValueError("找不到测试结果")
-        directory = job.directory
-        trial = game.removeprefix(directory.name + "_")
-        if trial == game or not trial.isascii() or not trial.isdecimal():
-            raise ValueError("测试场次无效")
-        logs = directory / "host_logs" / f"{game}.log.gz"
+        directory = self.batch(args.get("batch", [None])[0], allow_active=True)
+        test_library.find(directory, game)
+        details, logs = test_library.files(directory, game)
         if action == "battle-log":
             self.reply(logs.read_bytes(), "application/gzip", attachment=logs.name)
             return
-        detail = read_battle_detail(directory / "battle_details" / f"{game}.json.gz")
+        detail = read_battle_detail(details, details.stat().st_mtime_ns)
         if action == "battle-detail":
             participants = []
             for row in detail["participants"]:
@@ -497,7 +576,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("日志页码或单位无效")
         timeline = detail["participants"][index]["events"]
         page = timeline[offset:offset + 100]
-        raw = read_battle_log(logs) if page else []
+        raw = read_battle_log(logs, logs.stat().st_mtime_ns) if page else []
         self.reply({"total": len(timeline), "events": [
             {"line": line, "round": round_number, "kind": kind, "text": raw[line - 1].strip()}
             for line, round_number, kind in page
@@ -516,6 +595,7 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "settings":
                 paths = self.server.paths
                 self.reply({**paths, "preferred": self.server.game or paths["preferred"],
+                            "default_data": str(self.server.default_data),
                             "default_root": self.server.default_root, "native_picker": native_picker_available(),
                             "forest": (STATIC / "forest.jpg").is_file(),
                             "setup_required": not Path(paths["root"]).is_dir() or not Path(paths["engine"]).is_file(),
@@ -530,6 +610,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not path.is_file():
                     return self.failure("找不到国家旗帜", 404)
                 self.reply(path.read_bytes(), "image/png")
+            elif action in ("tests", "test-batch"):
+                job = self.server.job
+                active = job.directory if job and not job.done else None
+                if action == "tests":
+                    result = test_library.catalog(entered_path(self.server.paths["output"]), active)
+                    self.reply(dict(result, default_data=str(self.server.default_data)))
+                else:
+                    directory = self.batch(args["batch"][0], allow_active=True)
+                    self.reply(test_library.describe(directory, active=directory == active))
+            elif action == "library":
+                self.reply(turn_archive.catalog(self.server.library()))
             elif action == "games":
                 root, _ = save_root(entered_path(args["root"][0]))
                 games = {}
@@ -573,7 +664,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.read_battle(action, args)
             else:
                 self.failure("未知操作", 404)
-        except (IndexError, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
+        except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError, EOFError, subprocess.SubprocessError) as error:
             self.failure(error)
 
     def do_POST(self):
@@ -591,14 +682,34 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if action == "settings":
                 self.reply(self.server.apply_paths(data))
+            elif action == "test-note":
+                directory = self.batch(data["batch"])
+                self.server.library()  # Reject overlapping output/archive paths, including manually edited settings.
+                test_library.annotate(directory, data)
+                self.reply({"ok": True})
+            elif action == "test-reuse":
+                self.reuse(data)
+            elif action in ("test-plan", "test-export"):
+                self.export_trial(action, data)
+            elif action == "library-rebuild":
+                self.reply(turn_archive.catalog(self.server.library(), rebuild=True))
+            elif action == "library-import":
+                engine = self.server.paths["engine"]
+                self.reply(turn_archive.import_turns(self.server.library(), folder=data.get("folder"),
+                                                     paths=data.get("paths"), engine=Path(engine) if engine else None))
+            elif action == "library-note":
+                turn_archive.annotate(self.server.library(), data["id"], data["favorite"], data["note"])
+                self.reply({"ok": True})
             elif action == "archive":
-                self.inspect_turn(entered_path(data["path"]), archive=True, keep=data.get("keep"))
+                path = (turn_archive.resolve(self.server.library(), data["libraryId"])
+                        if "libraryId" in data else entered_path(data["path"]))
+                self.inspect_turn(path, archive=True, keep=data.get("keep"))
             elif action == "research":
                 # Resolve only a previously inspected turn. The checkbox is
                 # opt-in, so ordinary inspect requests never parse replay levels.
                 with self.server.state_lock:
                     path, info = self.server.turns[data["id"]]
-                child = subprocess.run(command("research", path, info["turn_hash"]), cwd=PROJECT,
+                child = subprocess.run(command("research", path, info["turn_hash"], *self.server.engine_args()), cwd=PROJECT,
                                        encoding="utf-8", errors="replace", capture_output=True, timeout=60)
                 if child.returncode:
                     raise ValueError(child.stderr.splitlines()[-1] if child.stderr else "读取回放科研失败")
@@ -635,6 +746,7 @@ class Handler(BaseHTTPRequestHandler):
                 (path, info), (enemy, other) = sources[:2]
                 engine = engine_file(entered_path(request["engine"]))
                 output = entered_path(data["output"])
+                request["library"] = str(turn_archive.validate_root(self.server.library(), output=output, engine=engine))
                 for source, meta in sources:
                     output = checked_output(output, source.parent if meta["archive"] else source.parent.parent, engine)
                 request["additional_sources"] = [
@@ -653,11 +765,15 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.job.stop()
                 self.reply({"ok": True})
             elif action == "open":
-                job = self.server.job
                 game = data["game"]
-                if not job or not job.directory or Path(game).name != game or game in (".", ".."):
-                    raise ValueError("没有选中的测试存档")
-                child = subprocess.run(command("open", job.directory, game), cwd=PROJECT,
+                directory = self.batch(data.get("batch"), allow_active=True)
+                _, row = test_library.find(directory, game, playable=True)
+                current = self.server.job
+                if (current and not current.done and current.directory == directory
+                        and row.get("retention_reasons") == ["候选战例"]):
+                    raise ValueError("典型战例尚未选定，请等待本批结束")
+                engine = engine_file(entered_path(self.server.paths["engine"]))
+                child = subprocess.run(command("open", directory, game, "--engine", engine), cwd=PROJECT,
                                        encoding="utf-8", errors="replace", capture_output=True, timeout=35)
                 if child.returncode:
                     raise ValueError(child.stderr.splitlines()[-1] if child.stderr else "打开游戏失败")
@@ -669,7 +785,7 @@ class Handler(BaseHTTPRequestHandler):
                 Thread(target=self.server.shutdown, daemon=True).start()
             else:
                 self.failure("未知操作", 404)
-        except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
+        except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
             self.failure(error)
 
 

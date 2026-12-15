@@ -14,14 +14,13 @@ import itertools
 import json
 import random
 import re
-import shutil
 import struct
 import subprocess
 import time
 from collections import deque
 from pathlib import Path
 
-from . import config, gamedata, savecrc, saveedit, scenario
+from . import config, gamedata, generated, savecrc, saveedit, scenario
 
 ERA_PREFIX = {1: "early", 2: "mid", 3: "late"}
 NEWGAME_FLAGS = ["--nosteam", "--nopopups", "--textonly", "--nocrashbox"]
@@ -101,9 +100,8 @@ def generate_map(game: str, provinces: int = 40, seapart: int = 0,
     percentage of sea provinces; a water nation can only play on a map that
     has some.
     """
-    folder = config.maps_dir() / game
-    if folder.exists():
-        shutil.rmtree(folder)
+    folder = generated.target(config.maps_dir(), game)
+    generated.discard(folder, "map")
     args = [
         _exe(), "--makemap", f"{game}.map",
         "--mapprov", str(provinces),
@@ -116,6 +114,7 @@ def generate_map(game: str, provinces: int = 40, seapart: int = 0,
         raise NewGameError(
             f"--makemap did not produce {map_path}\n{_excerpt(log)}"
         )
+    generated.mark(folder, "map")
     return map_path
 
 
@@ -474,6 +473,9 @@ def create(game: str, era: int, sides: list[tuple[gamedata.Nation, Path]],
     ``indepstr`` sets the independent strength: a higher value means larger
     garrisons and thus a larger unit table in ftherlnd.
     """
+    save = generated.target(config.saved_games_dir(), game)
+    if save.exists():
+        generated.checked_files(save, ("save",))
     choices = []
     newlords = config.saved_games_dir() / "newlords"
     for nation, preferred in sides:
@@ -518,9 +520,7 @@ def create(game: str, era: int, sides: list[tuple[gamedata.Nation, Path]],
         # file it finds), so a 2-nation game needs up to 2 repair cycles.
         max_attempts = max(len(sources) + 1, 3)
         for attempt in range(max_attempts):
-            save = config.save_dir(game)
-            if save.exists():
-                shutil.rmtree(save)
+            generated.discard(save)
             save.mkdir(parents=True)
             for name, source in sources.items():
                 (save / name).write_bytes(source.read_bytes())
@@ -532,6 +532,7 @@ def create(game: str, era: int, sides: list[tuple[gamedata.Nation, Path]],
                 *config.mod_flags(mods), *flags, "-d",
             ]
             log = _run(args, timeout)
+            generated.mark(save)
             last_log = log
             if (save / "ftherlnd").exists():
                 return log

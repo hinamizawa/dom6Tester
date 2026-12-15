@@ -7,7 +7,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
-from . import config, gamedata, mapgen, newgame, report, runner, saveedit, scenario
+from . import config, gamedata, generated, mapgen, newgame, report, runner, saveedit, scenario
 
 
 def load_scenario(path: str) -> scenario.Arena:
@@ -180,6 +180,7 @@ def cmd_inject(args: argparse.Namespace) -> int:
         print(f"no game save at {save_path}")
         return 1
 
+    generated.require_save(generated.target(config.saved_games_dir(), game))
     print(f"injecting armies into {game} ...")
     results = saveedit.inject_scenario(game, arena)
     for r in results:
@@ -313,7 +314,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--turns", type=int, default=None)
     run.set_defaults(func=cmd_run)
 
-    inject = sub.add_parser("inject", help="patch a save's ftherlnd with scenario armies")
+    inject = sub.add_parser("inject", help="patch a verified generated arena with scenario armies")
     inject.add_argument("scenario")
     inject.add_argument("--game", default=None, help="save name to patch (default: scenario game)")
     inject.add_argument("--host", action="store_true", help="host one turn after injecting")

@@ -102,7 +102,7 @@ def _normalize(rows):
     return records
 
 
-def prepare(side, primary, orders=None, model=None):
+def prepare(side, primary, orders=None, model=None, *, read_turn=None):
     """Resolve each pick in its staged source using the roster editor's rules."""
     from . import roster
 
@@ -112,7 +112,7 @@ def prepare(side, primary, orders=None, model=None):
         if not path.is_absolute() or path.suffix.lower() != '.trn':
             raise ValueError('部队来源需要有效的回合文件')
         picks.append(dict(entry, _primary=path == primary))
-    rows, stats = roster.prepare(picks, side['nation'], orders)
+    rows, stats = roster.prepare(picks, side['nation'], orders, read_turn=read_turn)
     changes = dict(model['counts']) if model else {}
     seen = set()
     for i, pick in enumerate(picks):
@@ -122,7 +122,7 @@ def prepare(side, primary, orders=None, model=None):
         if province in seen:
             raise ValueError(f'同一方的省份 {province} 只能使用一份侦察报告')
         seen.add(province)
-        raw = Path(pick['_source']).read_bytes()
+        raw = (read_turn or Path.read_bytes)(Path(pick['_source']))
         if roster.is_visible_scout(raw, pick):
             continue
         scout_rows, excluded = _scouts(raw, pick, changes.pop(str(province), {}))
@@ -132,7 +132,7 @@ def prepare(side, primary, orders=None, model=None):
         raise ValueError('不能修改直接可见的驻军或未选择的侦察报告')
     if '_pretender' in side or any(p.get('adjustments') for p in picks):
         from . import participants
-        participants.apply_selection(rows, picks, side, primary, orders)
+        participants.apply_selection(rows, picks, side, primary, orders, read_turn=read_turn)
     if not rows:
         raise ValueError('排除单位后部队为空, 请调整选择')
     gods = [r for r in rows if r.get('real_god') or r['id'] in gamedata.pretender_chassis()]

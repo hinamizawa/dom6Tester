@@ -55,13 +55,14 @@ def check_god(god, choice):
     return _intent(god, choice, god=True)
 
 
-def apply_selection(rows, picks, side, primary, orders):
+def apply_selection(rows, picks, side, primary, orders, *, read_turn=None):
     """Apply edits only to surviving rows. Never transfer a stale edit by name."""
     chosen = side.get("_pretender")
     if chosen is not None:
         if not isinstance(chosen, dict) or chosen.get("nation") != side["nation"]:
             raise ValueError("神明所属国家不匹配")
-        god = current_god(primary.read_bytes(), side["nation"], orders)
+        raw = read_turn(primary) if read_turn else primary.read_bytes()
+        god = current_god(raw, side["nation"], orders)
         god["intent"] = check_god(god, chosen)
         # Reuse this pick's squad namespace only for a matching current army.
         same = next((r for r in rows if r["uid"] == god["uid"]), None)

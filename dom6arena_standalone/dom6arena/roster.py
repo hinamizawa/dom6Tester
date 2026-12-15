@@ -262,7 +262,7 @@ def exclusions(picks, rosters, turns):
     return blocked
 
 
-def prepare(picks, nation, player_orders=None):
+def prepare(picks, nation, player_orders=None, *, read_turn=None):
     """Merge exact rosters from staged turn files. Estimated scouts stay separate."""
     files, source_indices, turns, rosters = {}, [], [], []
     for i, pick in enumerate(picks):
@@ -270,7 +270,7 @@ def prepare(picks, nation, player_orders=None):
             raise ValueError("同一方的部队须来自同一国家")
         path = Path(pick["_source"])
         if path not in files:
-            files[path] = path.read_bytes()
+            files[path] = (read_turn or Path.read_bytes)(path)
         raw = files[path]
         if pick["kind"] == "scout" and not is_visible_scout(raw, pick):
             troop_choices(pick, [])

@@ -162,7 +162,7 @@ def _replay_snapshots(raw: bytes, owner: int):
             yield table, {"number": number, "province": province if 0 < province <= 65535 else None}
 
 
-def turn_profiles(turn: Path, raw: bytes, *, replays=False) -> tuple[dict[int, dict], set[int]]:
+def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None) -> tuple[dict[int, dict], set[int]]:
     """Read verified profiles and distinguish conflicting replays from missing data."""
     name_end = raw.find(b"\x4f", 38, 166)
     if name_end <= 38:
@@ -176,6 +176,11 @@ def turn_profiles(turn: Path, raw: bytes, *, replays=False) -> tuple[dict[int, d
             data = raw if source == turn else source.read_bytes()
             if data[14:26] != turn_key or data[38:name_end + 1] != game_name:
                 continue
+        except OSError:
+            continue
+        if backup and source != turn:
+            backup(source, hashlib.sha256(data).hexdigest())
+        try:
             nation = file_nation(data)
             levels = find_turn_research(data).levels
         except (OSError, ValueError):
@@ -214,10 +219,10 @@ def available_turn_levels(turn: Path, raw: bytes, *, replays=False) -> dict[int,
     return turn_profiles(turn, raw, replays=replays)[0]
 
 
-def read_levels(save: Path) -> dict[int, dict[str, int]]:
+def read_levels(save: Path, *, read_turn=None) -> dict[int, dict[str, int]]:
     levels = {}
     for turn in sorted(save.glob("*.trn")):
-        raw = turn.read_bytes()
+        raw = (read_turn or Path.read_bytes)(turn)
         nation = file_nation(raw)
         record = find_turn_research(raw)
         if nation in levels:
@@ -305,10 +310,13 @@ def set_levels(save: Path, nations: dict[int, dict[str, int]]) -> dict[int, dict
 
 
 def main() -> None:
+    from functools import cache
+    from . import generated, runner
+
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("save", type=Path, help="generated arena folder containing ftherlnd")
+    parser.add_argument("save", type=Path, help="turn folder (campaign turns are always archived)")
     parser.add_argument("--nation", nargs=2, action="append", default=[],
-                        metavar=("ID", "SCHOOLS"), help="e.g. --nation 88 conj=5,alt=3")
+                        metavar=("ID", "SCHOOLS"), help="verified generated arenas only, e.g. --nation 88 conj=5,alt=3")
     opts = parser.parse_args()
     try:
         profiles = {}
@@ -317,9 +325,15 @@ def main() -> None:
             if nation in profiles:
                 raise ValueError(f"duplicate nation {nation}")
             profiles[nation] = parse_levels(settings)
+        read_turn = cache(runner.read_turn)
+        for turn in sorted(opts.save.glob("*.trn")):
+            read_turn(turn)
         if profiles:
+            kind = generated.require_save(opts.save)
             set_levels(opts.save, profiles)
-        for nation, schools in read_levels(opts.save).items():
+            generated.mark(opts.save, kind)
+            read_turn.cache_clear()
+        for nation, schools in read_levels(opts.save, read_turn=read_turn).items():
             print(f"{nation} " + ", ".join(f"{school}={level}" for school, level in schools.items()))
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

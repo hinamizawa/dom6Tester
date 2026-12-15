@@ -27,6 +27,7 @@ import re
 import struct
 import sys
 from collections import deque
+from functools import cache
 from pathlib import Path
 
 if __package__ in (None, ''):
@@ -37,8 +38,8 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     __package__ = 'dom6arena'
 
-from . import (assumptions, blesses, combined, config, defense, gamedata, moddata, newgame,
-               research, runner, savecrc, saveedit, trn_parse)
+from . import (assumptions, blesses, combined, config, defense, gamedata, generated, moddata, newgame,
+               research, runner, savecrc, saveedit, trn_parse, turn_archive)
 
 XOR = 0x4F
 STRIDE = saveedit.UNIT_TABLE_STRIDE
@@ -1423,7 +1424,7 @@ def _trn_ref(trn_path: Path, save_dir: Path) -> str:
         return str(trn_path.resolve())
 
 
-def _apply_battle_selection(cfg: dict) -> None:
+def _apply_battle_selection(cfg: dict, read_turn=None) -> None:
     """Turn ``battle`` into the player/enemy fields the build already knows.
 
     One observer .trn holds both sides of a battle report, so a nation that
@@ -1457,7 +1458,7 @@ def _apply_battle_selection(cfg: dict) -> None:
             and not (arena.get('save') or '').strip():
         player['save'] = save_dir.name
     trn_path = _battle_observer_trn(save_dir, battle)
-    raw = trn_path.read_bytes()
+    raw = (read_turn or Path.read_bytes)(trn_path)
     reports = trn_parse.battle_reports(raw, province)
     if not reports:
         raise ValueError(
@@ -1532,7 +1533,7 @@ def _side_battle_config(section: dict) -> dict:
 
 
 def _resolve_side_battle(save_dir: Path, section: dict,
-                         label: str) -> dict | None:
+                         label: str, read_turn=None) -> dict | None:
     """Resolve one column's battle selection without touching the config."""
     battle = _side_battle_config(section)
     try:
@@ -1544,7 +1545,7 @@ def _resolve_side_battle(save_dir: Path, section: dict,
     if province <= 0:
         return None
     trn_path = _battle_observer_trn(save_dir, battle)
-    raw = trn_path.read_bytes()
+    raw = (read_turn or Path.read_bytes)(trn_path)
     reports = trn_parse.battle_reports(raw, province)
     if not reports:
         raise ValueError(
@@ -1598,7 +1599,7 @@ def _resolve_side_battle(save_dir: Path, section: dict,
     }
 
 
-def _apply_side_battles(cfg: dict) -> bool:
+def _apply_side_battles(cfg: dict, read_turn=None) -> bool:
     """Resolve the independent left/right battle selections.
 
     Each column names its own save/province/report/side.  The two chosen
@@ -1609,10 +1610,12 @@ def _apply_side_battles(cfg: dict) -> bool:
     arena = cfg.setdefault('arena', {})
     player = cfg.setdefault('player', {})
     enemy = cfg.setdefault('enemy', {})
+    if not player.get('battle_province') and not enemy.get('battle_province'):
+        return False  # Legacy shared battle.save can be the only source selector.
     left_dir = _source_dir(arena, player)
     right_dir = _enemy_source_dir(enemy) or left_dir
-    left = _resolve_side_battle(left_dir, player, '左栏')
-    right = _resolve_side_battle(right_dir, enemy, '右栏')
+    left = _resolve_side_battle(left_dir, player, '左栏', read_turn)
+    right = _resolve_side_battle(right_dir, enemy, '右栏', read_turn)
     if left is None and right is None:
         return False
     if left is None or right is None:
@@ -1656,7 +1659,7 @@ def _apply_side_battles(cfg: dict) -> bool:
     return True
 
 
-def _apply_side_picks(cfg: dict) -> bool:
+def _apply_side_picks(cfg: dict, read_turn=None) -> bool:
     """Resolve Web and saved picks for each side.
 
     The mixed list may include a report side, an observed garrison or a
@@ -1712,7 +1715,7 @@ def _apply_side_picks(cfg: dict) -> bool:
                 'battle_side': copy,
                 'battle_timing': str(timing).strip().lower(),
             }
-            resolved = _resolve_side_battle(save_dir, battle, label)
+            resolved = _resolve_side_battle(save_dir, battle, label, read_turn)
             if resolved is None:
                 raise ValueError(f'{label}: 省份 {province} 没有战报')
             pick.update(resolved['pick'])
@@ -2171,7 +2174,7 @@ def _copy_fixed_map(game: str, map_name: str) -> Path:
     dst = config.maps_dir() / game
     dst.mkdir(parents=True, exist_ok=True)
     for path in sorted(src.iterdir()):
-        if not path.is_file():
+        if not path.is_file() or path.suffix.lower() in ('.trn', '.2h') or path.name == generated.MARKER:
             continue
         name = path.name
         if name.startswith(map_name):
@@ -2478,7 +2481,7 @@ def _player_side_trn(side_cfg: dict, save_dir: Path) -> Path | None:
     return trns[0] if trns else None
 
 
-def _source_mods(save_dir: Path, player_cfg: dict | None = None) -> list[str]:
+def _source_mods(save_dir: Path, player_cfg: dict | None = None, read_turn=None) -> list[str]:
     """``-M`` entries the player side of the source save was hosted with.
 
     Read from the player's own .trn only (see :func:`_player_side_trn`), so a
@@ -2494,7 +2497,7 @@ def _source_mods(save_dir: Path, player_cfg: dict | None = None) -> list[str]:
     unknown: list[str] = []
     trn = _player_side_trn(player_cfg or {}, save_dir)
     if trn is not None:
-        names, unknown = _save_mod_names(trn.read_bytes(), index)
+        names, unknown = _save_mod_names((read_turn or Path.read_bytes)(trn), index)
         for name in names:
             entry = _mod_entry(name, index[name])
             if entry not in entries:
@@ -2532,7 +2535,7 @@ def _mod_list(value) -> list[str]:
 
 
 def _resolve_mods(cfg: dict, save_dir: Path,
-                  player_cfg: dict | None = None) -> list[str]:
+                  player_cfg: dict | None = None, read_turn=None) -> list[str]:
     """The ``-M`` list for arena creation.
 
     The shipped one-age mod is always loaded (the arena map pins nation ids
@@ -2542,7 +2545,7 @@ def _resolve_mods(cfg: dict, save_dir: Path,
     """
     mods = _mod_list(cfg.get('mods', []))
     if not mods:
-        mods = _source_mods(save_dir, player_cfg)
+        mods = _source_mods(save_dir, player_cfg, read_turn)
         print(f'mods from the player side of the source save: {mods}')
     chosen = Path(str(cfg.get('debug_mod') or DEBUG_MODS[0])).name
     if chosen not in DEBUG_MODS:
@@ -2623,9 +2626,8 @@ def _ensure_arena(game: str, era: int, player_nation: gamedata.Nation,
     ``maps/`` and is copied under the game name as-is, except that the capitals
     from ``player_start`` / ``enemy_start`` are pinned and every other surface
     province is made nonstartable (minus the few spare ones the engine's player
-    count check needs when a capital is underground).  An existing save and
-    its staged map copy are discarded first, so every run starts from a clean
-    arena (and a changed source map is picked up).
+    count check needs when a capital is underground). Only verified synthetic
+    outputs may be rebuilt in place. Unmarked saves require a fresh name.
     """
     if not map_name:
         raise ValueError(
@@ -2639,17 +2641,16 @@ def _ensure_arena(game: str, era: int, player_nation: gamedata.Nation,
             f'or {config.RESOURCES_DIR / "maps"}; put the map folder there '
             f'or fix arena.map'
         )
-    save = config.save_dir(game)
-    staged = config.maps_dir() / game
+    save = generated.target(config.saved_games_dir(), game)
+    staged = generated.target(config.maps_dir(), game)
     if save.exists():
-        shutil.rmtree(save)
-        print(f'arena {game} discarded for recreation')
-    if staged.exists():
-        shutil.rmtree(staged)
-        print(f'map {staged.name} discarded for recreation')
+        generated.checked_files(save, ("save",))
+    generated.discard(staged, "map")
+    generated.discard(save)
     staged_map = staged / f'{game}.map'
     if not staged_map.exists():
         _copy_fixed_map(game, map_name)
+        generated.mark(staged, "map")
         print(f'map {game}: copied from fixed map {map_name} '
               f'(starts {player_start} / {enemy_start})')
     plane2 = staged / f'{game}_plane2.map'
@@ -2689,9 +2690,6 @@ def _ensure_arena(game: str, era: int, player_nation: gamedata.Nation,
     _check_start_terrain(staged / f'{game}.map',
                          [(player_nation, player_start, 'player'),
                           (enemy_nation, enemy_start, 'enemy')])
-    if (save / 'ftherlnd').exists():
-        print(f'arena {game} already exists, reusing ftherlnd')
-        return
     print(f'creating arena {game} ({player_nation.name} vs {enemy_nation.name})')
     # newgame.create always passes --conqall (win by eliminating all opponents
     # only).  Without it the map (which has no thrones) makes the game end in
@@ -2713,7 +2711,7 @@ def _ensure_arena(game: str, era: int, player_nation: gamedata.Nation,
         print(f'  mods loaded as configured: {[Path(m).name for m in mods]}')
 
 
-def _player_trn(save_dir: Path, nation: int) -> tuple[Path, bytes]:
+def _player_trn(save_dir: Path, nation: int, read_turn=None) -> tuple[Path, bytes]:
     """The player's own .trn, with graceful fallback.
 
     Primary rule: look up the nation's ``file_name_base`` in gamedata
@@ -2733,12 +2731,13 @@ def _player_trn(save_dir: Path, nation: int) -> tuple[Path, bytes]:
     the caller, so it is covered as well.
     """
     # -- 1. Try the canonical file_name_base from gamedata ----------------
+    read_turn = read_turn or Path.read_bytes
     nations = gamedata.nations()
     if nation in nations:
         base = nations[nation].file_name_base
         exact = save_dir / f'{base}.trn'
         if exact.is_file():
-            return exact, exact.read_bytes()
+            return exact, read_turn(exact)
 
     # -- 2. Fallback: scan the .trn files that carry this nation -----------
     # Every turn file is named after its nation, and a save folder can hold
@@ -2768,9 +2767,10 @@ def _player_trn(save_dir: Path, nation: int) -> tuple[Path, bytes]:
         # the most of our units.
         scored = []
         for trn_path in own_files:
+            raw = read_turn(trn_path)
             try:
                 scored.append((sum(1 for r in trn_parse.unit_records(
-                    trn_path.read_bytes()) if r['nation'] == nation), trn_path))
+                    raw) if r['nation'] == nation), trn_path))
             except Exception:
                 scored.append((0, trn_path))
         scored.sort(key=lambda x: -x[0])
@@ -2789,7 +2789,7 @@ def _player_trn(save_dir: Path, nation: int) -> tuple[Path, bytes]:
             print(f'  WARNING: canonical {canonical.name!r} missing; '
                   f'falling back to {best_path.name!r}',
                   file=_sys.stderr)
-    return best_path, best_path.read_bytes()
+    return best_path, read_turn(best_path)
 
 
 def _vcr_unit_type(raw: bytes, uid: int, lo: int, hi: int,
@@ -4657,36 +4657,28 @@ def _repair_mount_pairs(raw: bytearray, base: int, stride: int, count: int,
     return fixed
 
 
-def _archive_source_trns(player_cfg: dict, enemy_cfg: dict, save_dir: Path,
-                         enemy_dir: Path | None, turn: int) -> Path:
-    """Copy every .trn the config names into ``<save>_campaign/<save>_<turn>``.
-
-    The source .trn files are the only record of the turn an arena was built
-    from, and hosting keeps rewriting them in place, so each launch archives
-    the inputs next to the save folder.  ``trn`` / ``battle_trn`` of both
-    sides are copied; an existing turn folder is reused and a same-name file
-    is overwritten.
-    """
-    name = str(player_cfg.get('save') or '').strip() or save_dir.name
-    folder = save_dir.parent / f'{name}_campaign' / f'{name}_{turn}'
-    folder.mkdir(parents=True, exist_ok=True)
-    copied: list[Path] = []
-    sources = [(player_cfg, save_dir)]
-    if isinstance(enemy_cfg, dict):
-        sources.append((enemy_cfg, enemy_dir or save_dir))
-    for section, side_dir in sources:
+def _archive_source_trns(cfg: dict, read_turn) -> list[Path]:
+    """Freeze named sources before report selection can replace the config fields."""
+    player = cfg.get('player') or cfg.get('source') or {}
+    enemy = cfg.get('enemy') or {}
+    battle = cfg.get('battle') or {}
+    arena = cfg.get('arena') or {}
+    left = _source_dir(arena, player) if any(
+        side.get(key) for side in (player, arena) for key in ('path', 'save')
+    ) else config.saved_games_dir() / (battle.get('save') or '')
+    paths = set()
+    for side, folder in ((player, left), (enemy, _enemy_source_dir(enemy) or left), (battle, left)):
         for key in ('trn', 'battle_trn'):
-            value = str(section.get(key) or '').strip()
-            if not value:
-                continue
-            path = _explicit_trn({'trn': value}, side_dir)
-            if path is None or not path.is_file() or path in copied:
-                continue
-            copied.append(path)
-            shutil.copyfile(path, folder / path.name)
-    if copied:
-        print(f'  archived {len(copied)} source .trn file(s) to {folder}')
-    return folder
+            path = _explicit_trn({'trn': side.get(key)}, folder)
+            if path is not None and path.is_file():
+                paths.add(path)
+        for pick in side.get('_battle_report_picks') or []:
+            if pick.get('_source'):
+                paths.add(Path(pick['_source']))
+    paths = sorted(paths)
+    for path in paths:
+        read_turn(path)
+    return paths
 
 
 def _player_placeholder(uid, source_record, roster_god):
@@ -4694,10 +4686,16 @@ def _player_placeholder(uid, source_record, roster_god):
     return uid if source_record is None and roster_god is None else None
 
 
-def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -> dict:
-    if not _apply_side_picks(cfg):
-        if not _apply_side_battles(cfg):
-            _apply_battle_selection(cfg)
+def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
+          staged: bool = False) -> dict:
+    # Only the Web worker has already archived and frozen its inputs. A legacy
+    # source_staged JSON flag must not suppress mandatory backups on the CLI.
+    config.set_game_dir(cfg.get('game_dir'))
+    read_turn = cache(Path.read_bytes if staged else runner.read_turn)
+    sources = [] if staged else _archive_source_trns(cfg, read_turn)
+    if not _apply_side_picks(cfg, read_turn):
+        if not _apply_side_battles(cfg, read_turn):
+            _apply_battle_selection(cfg, read_turn)
     arena = cfg['arena']
     player_cfg = cfg.get('player') or cfg.get('source') or {}
     save_dir = _source_dir(arena, player_cfg)
@@ -4707,10 +4705,6 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
     # only the output name differs, so neither build overwrites the other.
     custom_name = (arena.get('name') or '').strip()
     game = custom_name or f"{player_cfg.get('save') or arena.get('save') or save_dir.name}Arena"
-    # Arena creation and hosting run the real engine, so the config can name
-    # the install (``game_dir``, a Dominions 6 folder or the exe) instead of
-    # requiring the DOM6_DIR environment variable.
-    config.set_game_dir(cfg.get('game_dir'))
     provinces = [int(p) for p in player_cfg['provinces']]
     enemy_cfg = cfg.get('enemy') or {}
     field = arena.get('battlefield') or {}
@@ -4719,7 +4713,6 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
     # player's from ``save_dir``.  No value keeps the single-save behaviour.
     enemy_dir = _enemy_source_dir(enemy_cfg)
     map_name = str(arena.get('map') or '').strip()
-    sources = []
     for side, folder in ((player_cfg, save_dir), (enemy_cfg, enemy_dir)):
         if folder is not None:
             sources.append(folder)
@@ -4727,7 +4720,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
             if turn is not None:
                 sources.append(turn)
     _check_arena_outputs(game, map_name, sources)
-    mods = _resolve_mods(cfg, save_dir, player_cfg)
+    mods = _resolve_mods(cfg, save_dir, player_cfg, read_turn)
     global ITEM_MAX_ID
     ITEM_MAX_ID = _item_max_from_mods(mods)
     # The save's own mods define monster ids the CSV export does not know and
@@ -4781,17 +4774,19 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
             raise FileNotFoundError(
                 f'player.trn not found: {player_saved_trn}')
         trn_path = player_saved_trn
-        trn_raw = player_saved_trn.read_bytes()
+        trn_raw = read_turn(player_saved_trn)
         own_base = (gamedata.nations()[source_nation].file_name_base
                     if source_nation in gamedata.nations() else None)
         print(f'player source {save_dir.name}: {trn_path.name} '
               f'(player.trn)')
     else:
-        trn_path, trn_raw = _player_trn(save_dir, source_nation)
+        trn_path, trn_raw = _player_trn(save_dir, source_nation, read_turn)
         own_base = None
     if own_base and trn_path.stem != own_base:
         print(f'  NOTE: {trn_path.name} is not {own_base}.trn; the .2h '
               f'orders are not read')
+        h2_raw = None
+    elif turn_archive.is_archived(trn_path):
         h2_raw = None
     elif player_orders is not None:
         # The Web UI supplies orders read from the original file in memory.
@@ -4800,14 +4795,6 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
         h2_path = trn_path.with_suffix('.2h')
         h2_raw = h2_path.read_bytes() if h2_path.exists() else None
     src_raw = trn_raw
-
-    # Archive the exact .trn inputs before the build rewrites the arena save:
-    # the player's .trn header (u32 at +14) carries the source turn number.
-    turn = struct.unpack_from('<I', trn_raw, 14)[0]
-    # A desktop job already owns one snapshot per source. Flattening two
-    # different turns into the CLI archive would overwrite identical filenames.
-    if not arena.get('source_staged'):
-        _archive_source_trns(player_cfg, enemy_cfg, save_dir, enemy_dir, turn)
 
     # Battle reports are picked interactively ONCE per province, over the
     # union of both province lists: a province listed by both sides must not
@@ -4833,7 +4820,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
     merged = {key: dict(duplicates=0, excluded=0) for key in ('player', 'enemy')}
     selected_player = None
     if player_cfg.get('_combine'):
-        selected_player, merged['player'] = combined.prepare(player_cfg, trn_path, h2_raw)
+        selected_player, merged['player'] = combined.prepare(player_cfg, trn_path, h2_raw, read_turn=read_turn)
         picks = []
     (player_report_entries, enemy_report_entries,
      player_report_provs) = _split_report_entries(picks, source_nation)
@@ -5000,7 +4987,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
                 raise FileNotFoundError(
                     f'enemy.trn not found: {explicit_trn}')
             enemy_trn_path = explicit_trn
-            enemy_trn_raw = explicit_trn.read_bytes()
+            enemy_trn_raw = read_turn(explicit_trn)
             own_base = (gamedata.nations()[enemy_nation.id].file_name_base
                         if enemy_nation.id in gamedata.nations() else None)
             print(f'enemy source {enemy_dir.name}: {enemy_trn_path.name} '
@@ -5015,7 +5002,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
             else:
                 enemy_h2_path = enemy_trn_path.with_suffix('.2h')
                 enemy_h2_raw = (enemy_h2_path.read_bytes()
-                                if enemy_h2_path.exists() else None)
+                                if not turn_archive.is_archived(enemy_trn_path) and enemy_h2_path.exists() else None)
             if not any(r['nation'] == enemy_nation.id
                        for r in trn_parse.current_unit_records(enemy_trn_raw)):
                 print(f'  NOTE: {enemy_trn_path.name} lists no unit of '
@@ -5023,10 +5010,10 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
                       f'can supply the army')
         else:
             enemy_trn_path, enemy_trn_raw = _player_trn(
-                enemy_dir, enemy_nation.id)
+                enemy_dir, enemy_nation.id, read_turn)
             enemy_h2_path = enemy_trn_path.with_suffix('.2h')
             enemy_h2_raw = (enemy_h2_path.read_bytes()
-                            if enemy_h2_path.exists() else None)
+                            if not turn_archive.is_archived(enemy_trn_path) and enemy_h2_path.exists() else None)
             print(f'enemy source {enemy_dir.name}: {enemy_trn_path.name}')
         if '_battle_report_picks' not in enemy_cfg:
             # Only this save's reports are offered, and only the picks that
@@ -5052,7 +5039,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
     model = assumptions.parse(enemy_cfg)
     if enemy_cfg.get('_combine'):
         selected, merged['enemy'] = combined.prepare(
-            enemy_cfg, enemy_trn_path if enemy_dir is not None else trn_path, model=model)
+            enemy_cfg, enemy_trn_path if enemy_dir is not None else trn_path,
+            model=model, read_turn=read_turn)
         enemy_report_records = [dict(row, comp_index=i) for i, row in enumerate(selected)]
         enemy_comp = [r['type'] if r.get('real_god') or r['type'] in gamedata.pretender_chassis()
                       else r['spec'] for r in selected]
@@ -6864,6 +6852,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
 
     def _patch_turn_files() -> None:
         """Re-apply designs and personal spell scripts after every host."""
+        generated.require_save(save)
         world = save / 'ftherlnd'
         data = world.read_bytes()
         buf = _transplant(bytearray(data), arena_uid_nation)
@@ -6913,6 +6902,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
                       f'{trn.name}')
 
     _patch_turn_files()
+    generated.mark(save)
 
     return {
         'game': game,
@@ -6939,7 +6929,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
     }
 
 
-def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | None = None) -> dict:
+def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | None = None,
+         staged: bool = False) -> dict:
     """Build and host the arena, recreating it on a retryable failure.
 
     Two failure modes are fixed by recreation: the engine's game creation
@@ -6987,7 +6978,7 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
     last_count = -1
     for attempt in range(1, tries + 1):
         try:
-            result = build(cfg, indepstr=indepstr, player_orders=player_orders)
+            result = build(cfg, indepstr=indepstr, player_orders=player_orders, staged=staged)
         except ArenaCapacityError as exc:
             if attempt >= tries:
                 raise
@@ -7015,6 +7006,7 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
             # post-host patch below restores the original spell orders.
             expected_research = research.set_levels(
                 save, {result[f'{side}_nation']: levels for side, levels in profiles.items()})
+            generated.mark(save)
         raw = save.joinpath('ftherlnd').read_bytes()
         pp = result['player_province']
         ep = result['enemy_province']
@@ -7093,6 +7085,7 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
             print(f'  nation {nat_id} province {prov}: {len(seen)} units')
         if preparation_retries:
             result['preparation_retries'] = preparation_retries
+        generated.mark(save)
         return result
     raise ValueError('attempts must be positive')
 

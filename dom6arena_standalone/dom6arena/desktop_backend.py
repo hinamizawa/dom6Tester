@@ -20,7 +20,7 @@ import tempfile
 import time
 
 from . import arena_build, battlelog, config, gamedata, moddata, newgame, research, runner, savecrc, scenario, trn_parse
-from . import assumptions, battle_details, defense, recruitment_cost
+from . import assumptions, battle_details, defense, generated, recruitment_cost, retention, turn_archive
 from .desktop_process import start_backend
 
 TERRAINS = ("plains", "forest", "mountains", "swamp", "waste", "farm", "sea")
@@ -90,11 +90,17 @@ def source_mods(raw, roots):
     return [index[name][0] for name in names if not arena_build._arena_managed_mod(name)]
 
 
-def stage_mods(raw, root, destination, engine):
+def turn_mods(turn, raw, engine):
+    if turn_archive.is_archived(turn):
+        return turn_archive.archived_assets(turn)[1]
+    return source_mods(raw, source_mod_roots(turn.parent.parent.parent, engine))
+
+
+def stage_mods(raw, root, destination, engine, *, turn=None):
     shutil.copytree(config.RESOURCES_DIR / "mods", destination)
     roots = source_mod_roots(root, engine)
     entries = []
-    for path in source_mods(raw, roots):
+    for path in turn_mods(turn, raw, engine) if turn else source_mods(raw, roots):
         folder = destination / path.stem
         folder.mkdir()
         for asset in path.parent.iterdir() if path.parent not in roots else [path]:
@@ -112,6 +118,9 @@ def stage_mods(raw, root, destination, engine):
 
 def map_assets(save, raw):
     """Locate .map/.d6m pairs by the current turn's plane entries."""
+    if turn_archive.archive_folder(save):
+        path = turn_archive.resolve(save.parents[1], save.name)
+        return turn_archive.archived_assets(path)[0]
     save_maps = save.parent.parent / "maps"
     local_maps = config.maps_dir()
     for folder in dict.fromkeys((save, save_maps / save.name, save_maps, local_maps / save.name, local_maps)):
@@ -195,8 +204,8 @@ def compatible_sources(left, right):
             raise ValueError(f"双方的{label}不一致，请选择同一局游戏的兼容回合")
 
 
-def research_overview(turn, raw, own, *, replays=False):
-    profiles, conflicts = research.turn_profiles(turn, raw, replays=replays)
+def research_overview(turn, raw, own, *, replays=False, backup=None):
+    profiles, conflicts = research.turn_profiles(turn, raw, replays=replays, backup=backup)
     participants = set(profiles) | conflicts | {own}
     # Named designs also identify participants on turns with no battle reports.
     try:
@@ -208,22 +217,24 @@ def research_overview(turn, raw, own, *, replays=False):
             "research_conflicts": sorted(conflicts)}
 
 
-def replay_research(turn, expected_hash):
+def replay_research(turn, expected_hash, *, backup=None):
     raw = turn.read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected_hash:
         raise ValueError("回合文件已变更，请重新载入后再查看科研")
-    return research_overview(turn, raw, research.file_nation(raw), replays=True)
+    return research_overview(turn, raw, research.file_nation(raw), replays=True, backup=backup)
 
 
-def inspect(turn, engine=None):
+def inspect(turn, engine=None, *, backup=None, expected=None):
     from . import equipment
     raw = turn.read_bytes()
+    if expected and hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("归档后源回合发生变化，请重新读取")
     own = research.file_nation(raw)
     snapshot = {"turn": struct.unpack_from("<I", raw, 14)[0], "turn_hash": hashlib.sha256(raw).hexdigest(),
-                "nation": own, **research_overview(turn, raw, own)}
+                "nation": own, **research_overview(turn, raw, own, backup=backup)}
     try:
         planes = map_assets(turn.parent, raw)
-        installed = source_mods(raw, source_mod_roots(turn.parent.parent.parent, engine))
+        installed = turn_mods(turn, raw, engine)
     except (ValueError, OSError) as exc:
         # Research is self-contained. A partial signature is for history display
         # only and cannot authorize a battle or equipment lookup.
@@ -536,7 +547,7 @@ def worker(job, attempt):
     values = arena_parameters(request, name, data / "savedgames" / "Source", request["mods"], job)
     path = work / "arena.json"
     dump(path, values)
-    prepared = arena_build.main(path, player_orders=orders)
+    prepared = arena_build.main(path, player_orders=orders, staged=True)
     save = config.save_dir(name)
     levels = research.read_levels(save)
     for key in ("player", "enemy"):
@@ -591,13 +602,15 @@ def worker(job, attempt):
     result["assumptions"] = {k: v for k, v in prepared["assumptions"].items() if not k.endswith("_uids")}
     result["merged"] = prepared.get("merged", {})
     (save / "lastnation").write_bytes(struct.pack("<I", prepared["player_nation"]))
+    generated.mark(save)
     dump(work / "result.json", result)
 
 
 def retain_save(row, completed, policy):
-    """Keep each distinct winner's first confirmed replay, or every requested save."""
+    """Fixed decisions. Typical selection also updates previously finished rows."""
     return (policy == "all" or "winner" not in row
-            or not any(r.get("winner") == row["winner"] and r["retained"] for r in completed))
+            or (policy == "representative"
+                and not any(r.get("winner") == row["winner"] and r["retained"] for r in completed)))
 
 
 def trial_directory(job, number):
@@ -612,16 +625,31 @@ def publish(job, row):
     work = trial_directory(job, row["attempt"])
     if game != work.name:
         raise ValueError("试验编号与存档名不符")
+    log = work / "host.log.gz"
+    detail = work / "battle.json.gz"
+    if "seed" in row:
+        # Even a report-only row must have two complete, readable gzip files.
+        if not (log.is_file() and detail.is_file()):
+            raise ValueError("缺少战报或战斗日志，已保留试验目录")
+        with gzip.open(log, "rb") as stream:
+            if not stream.read(1):
+                raise ValueError("战斗日志为空，已保留试验目录")
+            while stream.read(1024 * 1024):
+                pass  # read to the trailer to verify the gzip checksum
+        with gzip.open(detail, "rt", encoding="utf-8") as stream:
+            json.load(stream)
     if row["retained"]:
         for kind in ("savedgames", "maps"):
             target = job / kind / game
             target.parent.mkdir(exist_ok=True)
-            shutil.move(work / "user-data" / kind / game, target)
-    log = work / "host.log.gz"
+            source = work / "user-data" / kind / game
+            if (target.exists() or target.is_symlink() or target.resolve() != job.resolve() / kind / game
+                    or source.resolve() != work.resolve() / "user-data" / kind / game):
+                raise ValueError(f"测试存档目录已存在或路径有误：{game}")
+            source.rename(target)
     if log.is_file():
         (job / "host_logs").mkdir(exist_ok=True)
         shutil.move(log, job / "host_logs" / f"{game}.log.gz")
-    detail = work / "battle.json.gz"
     if detail.is_file():
         (job / "battle_details").mkdir(exist_ok=True)
         shutil.move(detail, job / "battle_details" / f"{game}.json.gz")
@@ -633,7 +661,7 @@ def save_progress(job, results, number):
     dump(record, results)
     if json.loads(load(record)) != results:
         raise OSError("批次记录回读失败，已保留试验目录")
-    shutil.rmtree(trial_directory(job, number))
+    retention.release_worker(job, trial_directory(job, number))
 
 
 def stage_inputs(req, turn, enemy, job, engine):
@@ -650,11 +678,12 @@ def stage_inputs(req, turn, enemy, job, engine):
             continue
         target = job / directory
         digests.update(stage_source(path, target, use_orders=side == "player" and req.get("use_orders", True)))
+        expected = expected or req.get("archives", {}).get(str(path))
         if expected and expected != digests[str(path)]:
             raise ValueError("游戏回合在地图载入后有变化，请重新读取存档并确认部队选择。")
         raw = (target / path.name).read_bytes()
         planes = map_assets(path.parent, raw)
-        mods = source_mods(raw, source_mod_roots(path.parent.parent.parent, engine))
+        mods = turn_mods(path, raw, engine)
         signature = source_signature(raw, planes, mods)
         if "signature" in req:
             compatible_sources(req["signature"], signature)
@@ -687,22 +716,39 @@ def run(request_path, output):
     count = 1 if req["mode"] == "prebattle" else int(req["count"])
     if not 1 <= count <= 500 or req["mode"] not in ("prebattle", "auto"):
         raise ValueError("测试场数须为 1–500")
-    # Older clients expect a playable save for each result.
-    policy = req.setdefault("retention", "all")
-    if policy not in ("all", "representative"):
-        raise ValueError("无效的存档保留方式")
+    policy = req["retention"] = retention.policy(req, count)
+    typical = retention.Typical() if policy == "typical" else None
+    candidates = {}
     guard = slot_guard()
     for extra in req.get("additional_sources", []):
         output = checked_output(output, Path(extra["path"]).parent, engine)
     for path, archive in ((turn, not req.get("use_orders", True)), (enemy, req.get("enemy_archive", False))):
         output = checked_output(output, path.parent if archive else path.parent.parent, engine)
+    library = turn_archive.validate_root(req.get("library") or turn_archive.default_root(),
+                                         output=output, engine=engine)
+    sources = [(turn, req.get("turn_hash")), (enemy, req.get("enemy_turn_hash"))]
+    sources.extend((Path(extra["path"]), extra["hash"]) for extra in req.get("additional_sources", []))
+    req["archives"] = {}
+    req.pop("source_game", None)
+    for path, expected in dict.fromkeys(sources):
+        entry = turn_archive.capture(path, root=library, engine=engine, expected=expected)
+        if entry:
+            req["archives"][str(path)] = entry["sha256"]
+            if path == turn:
+                req["source_game"] = entry["game"]
+    if turn_archive.is_archived(turn):
+        req["use_orders"] = False
     output.mkdir(parents=True, exist_ok=True)
     job = Path(tempfile.mkdtemp(prefix="Arena" + time.strftime("%y%m%d") + "_", dir=output))
+    # Publish the shared parent before workers resolve their own paths. On
+    # Windows a concurrent mkdir can change the result of a non-strict resolve.
+    (job / "work").mkdir()
     emit(job=str(job), message="正在固定存档快照")
     digests = stage_inputs(req, turn, enemy, job, engine)
     req["source_turn"] = str(turn)
     req["orders_hash"] = digests.get(str(turn.with_suffix(".2h")))
-    req["mods"] = stage_mods((job / "source" / turn.name).read_bytes(), turn.parent.parent.parent, job / "mods", engine)
+    req["mods"] = stage_mods((job / "source" / turn.name).read_bytes(), turn.parent.parent.parent,
+                             job / "mods", engine, turn=turn)
     dump(job / "request.json", req)
     rows = []
     failures = []
@@ -764,8 +810,23 @@ def run(request_path, output):
                         raise RuntimeError(f"生成失败，详见 {job}：\n{error}") from error
                     continue
                 row["attempt"] = number
-                row["retained"] = retain_save(row, rows, policy)
-                publish(job, row)
+                update = {}
+                if typical is None:
+                    row["retained"] = retain_save(row, rows, policy)
+                    publish(job, row)
+                else:
+                    final = len(rows) + 1 == count
+                    chosen = typical.add(row, final=final)
+                    for entry in [*rows, row]:
+                        entry["retention_reasons"] = chosen.get(entry["attempt"], [])
+                        entry["retained"] = bool(entry["retention_reasons"])
+                    publish(job, row)
+                    if row["retained"]:
+                        candidates[number] = retention.Candidate(job, number)
+                    if final:
+                        for kept in chosen:
+                            candidates[kept].verify()
+                    update["retention"] = chosen
                 rows.append(row)
                 for index, entry in enumerate(sorted(rows, key=lambda entry: entry["attempt"]), 1):
                     entry["battle"] = index
@@ -784,21 +845,33 @@ def run(request_path, output):
                     }
                 save_progress(job, {"settings": req, "source_hashes": digests, "summary": summary,
                                     "failures": failures, "battles": {turn.parent.name: ordered}}, number)
-                emit(message=f"已通过 {len(rows)} / {count} 场", result=row, summary=summary)
+                # The new manifest and saved results are readable before any
+                # previous candidate goes away. Cancellation leaves usable saves.
+                if typical is not None:
+                    for stale in candidates.keys() - chosen.keys():
+                        candidates.pop(stale).release()
+                emit(message=f"已通过 {len(rows)} / {count} 场", result=row, summary=summary, **update)
     emit(message="已完成", done=True, job=str(job))
 
 
-def open_save(job, name):
-    request = json.loads(load(job / "request.json"))
-    engine = Path(request["engine"])
-    if not (job / "savedgames" / name / "ftherlnd").is_file():
-        raise ValueError("找不到试验存档")
+def open_save(job, name, engine=None):
+    from . import desktop_backup, test_library
+    # A downloaded or moved job's request.json may point to an arbitrary program.
+    engine = engine or config.game_executable()
+    settings, row = test_library.find(job, name, playable=True)
+    files, mods = desktop_backup.viewer_files(job, row, settings)
     viewer = Path(tempfile.mkdtemp(prefix="viewer-", dir=job))
     run = viewer / "run"
     run.mkdir()
-    for kind in ("savedgames", "maps"):
-        shutil.copytree(job / kind / name, viewer / kind / name)
-    shutil.copytree(job / "mods", viewer / "mods")
+    for filename, source in files.items():
+        kind = "maps" if source.parent.parent.name == "maps" else "savedgames"
+        target = viewer / kind / name / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    for relative, source in mods.items():
+        target = viewer / "mods" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
     with (run / "launch.log").open("wb") as log:
         process = subprocess.Popen(
             [str(engine), "--window", "--nosteam", "--nocredits",
@@ -829,29 +902,42 @@ def main():
     parser.add_argument("path", type=Path)
     parser.add_argument("other", nargs="?")
     parser.add_argument("--engine", type=Path)
+    parser.add_argument("--library", type=Path)
     parser.add_argument("--wait-for-parent", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.wait_for_parent and sys.stdin.buffer.read(1) != b"1":
         raise SystemExit(1)
+    if args.action in {"inspect", "research", "preview"}:
+        def backup(path, expected=None):
+            return turn_archive.capture(path, root=args.library, engine=args.engine, expected=expected)
+
+        with contextlib.redirect_stdout(sys.stderr):
+            archived = backup(args.path)
+        if archived and (archived["version"] != 641 or archived["status"] == "damaged"):
+            raise ValueError(f"回合已归档。{archived['warning']}")
     if args.action == "inspect":
         with contextlib.redirect_stdout(sys.stderr):
-            result = inspect(args.path, args.engine)
+            result = inspect(args.path, args.engine, backup=backup, expected=archived and archived["sha256"])
+            result["archived"] = archived and {k: archived[k] for k in ("id", "game", "turn", "status")}
         emit(**result)
     elif args.action == "research":
         with contextlib.redirect_stdout(sys.stderr):
-            result = replay_research(args.path, args.other)
+            result = replay_research(args.path, args.other, backup=backup)
         emit(**result)
     elif args.action == "preview":
         from .deployment import preview
         with contextlib.redirect_stdout(sys.stderr):
-            result = preview(args.path, json.load(sys.stdin), args.engine)
+            query = json.load(sys.stdin)
+            if turn_archive.is_archived(args.path):
+                query["use_orders"] = False
+            result = preview(args.path, query, args.engine)
         emit(**result)
     elif args.action == "run":
         run(args.path, Path(args.other).resolve())
     elif args.action == "worker":
         worker(args.path, int(args.other))
     else:
-        open_save(args.path, args.other)
+        open_save(args.path, args.other, args.engine)
 
 
 if __name__ == "__main__":

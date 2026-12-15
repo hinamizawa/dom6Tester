@@ -52,13 +52,13 @@ def placements(records, unknown, province, attacking):
 
 
 def preview(turn, query, engine=None):
-    from .desktop_backend import orders_match, source_mod_roots, source_mods
+    from .desktop_backend import orders_match, turn_mods
     from . import equipment, participants
     raw = turn.read_bytes()
     if hashlib.sha256(raw).hexdigest() != query["hash"]:
         raise ValueError("回合文件已更新，请重新读取存档")
     trn_parse.set_map_provinces(p for first, last in query["planes"] for p in range(first, last + 1))
-    mods = source_mods(raw, source_mod_roots(turn.parent.parent.parent, engine))
+    mods = turn_mods(turn, raw, engine)
     names = [path.name for path in mods]
     installed = {path.name: [path] for path in mods}
     moddata.apply(names, installed)
@@ -95,10 +95,14 @@ def preview(turn, query, engine=None):
             kept = [row for row in rows if row["key"] not in excluded
                     and ("_god_uid" not in pick or row["uid"] != pick["_god_uid"])]
             chosen = roster.troop_choices(pick, kept)
-            edits = {edit["uid"] for edit in pick.get("adjustments", []) if edit.get("deploy")}
-            for row in kept:
-                if row.get("com") and row["uid"] in edits:
-                    row["com"] = dict(row["com"], deploy=True)
+            if pick.get("adjustments"):
+                commanders = {row["key"]: row for row in kept if row.get("com")}
+                for edit in pick["adjustments"]:
+                    selected = commanders.pop(edit.get("key"), None)
+                    if not selected:
+                        raise ValueError("无法确认指挥官，请重新核对装备和出战选择")
+                    if participants._intent(selected, edit)["deploy"]:
+                        selected["com"] = dict(selected["com"], deploy=True)
             if pick["kind"] == "scout" and not any("spec" in row for row in rows):
                 sources.append(dict(province=province, scout=True, marks=[], unknown=len(kept)))
                 continue

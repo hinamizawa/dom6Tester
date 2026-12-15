@@ -68,6 +68,16 @@ function setupPretender(side, label, field) {
   });
   return {
     refresh,
+    restore(info, choice, record) {
+      ++version;
+      source = info;
+      nation = choice.nation;
+      god = record;
+      changes = choice.items ? {items: choice.items, original: choice.original} : null;
+      toggle.checked = true;
+      panel.hidden = toggle.disabled = false;
+      describe();
+    },
     get selected() { return toggle.checked ? god : null; },
     request() { return this.selected ? {uid: god.uid, nation, ...changes} : null; }
   };

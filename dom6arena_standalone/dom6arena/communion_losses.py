@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 import re
 
-from . import arena_build, battlelog, gamedata, trn_parse
+from . import arena_build, battlelog, gamedata, runner, trn_parse
 
 
 SLAVE_SPELLS = {"Communion Slave", "Sabbath Slave", "Chorus Slave"}
@@ -67,7 +67,7 @@ def battle_lines(path: Path, seed: int) -> tuple[int, int, int, int, list[str]]:
 def battle_commanders(save: Path, province: int, seed: int,
                       attacker: int, defender: int) -> dict[int, Commander]:
     for path in sorted(save.glob("*.trn")):
-        raw = path.read_bytes()
+        raw = runner.read_turn(path)
         reports = trn_parse.battle_reports(raw, province)
         for report in reports:
             if (report["seed"], report["attacker"], report["defender"]) != (seed, attacker, defender):
@@ -218,6 +218,10 @@ def main() -> None:
         parser.exit(1, f"{error}\n")
     text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     if args.output:
+        if (args.output.resolve().suffix.lower() in (".trn", ".2h")
+                or args.output.is_symlink()
+                or (args.output.exists() and args.output.stat().st_nlink != 1)):
+            parser.error("Use a regular report file as the output")
         args.output.write_text(text, encoding="utf-8")
     else:
         print(text, end="")

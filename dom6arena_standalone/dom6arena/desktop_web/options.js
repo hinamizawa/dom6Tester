@@ -99,6 +99,19 @@ function setupBattleOptions() {
     id("add-troop").disabled = !matches.length;
   }
 
+  function extraRow(uid, title, quantity) {
+    const row = element("div");
+    row.className = "assumption-row extra-row";
+    const count = amount(title + " 增援人数", quantity, 1, 5000);
+    count.dataset.unit = uid;
+    const remove = element("button", "移除");
+    remove.type = "button";
+    remove.setAttribute("aria-label", "移除 " + title);
+    remove.addEventListener("click", () => { row.remove(); updateSummary(); });
+    row.append(element("span", title), count, remove);
+    extras.append(row);
+  }
+
   function addTroop() {
     const quantity = id("troop-count");
     if (!troops.value || !quantity.reportValidity()) return;
@@ -107,17 +120,7 @@ function setupBattleOptions() {
       if (!existing.reportValidity()) return;
       existing.value = existing.valueAsNumber + quantity.valueAsNumber;
     } else {
-      const row = element("div");
-      row.className = "assumption-row extra-row";
-      const title = troops.selectedOptions[0].text;
-      const count = amount(title + " 增援人数", quantity.value, 1, 5000);
-      count.dataset.unit = troops.value;
-      const remove = element("button", "移除");
-      remove.type = "button";
-      remove.setAttribute("aria-label", "移除 " + title);
-      remove.addEventListener("click", () => { row.remove(); updateSummary(); });
-      row.append(element("span", title), count, remove);
-      extras.append(row);
+      extraRow(troops.value, troops.selectedOptions[0].text, quantity.value);
     }
     updateSummary();
   }
@@ -222,5 +225,25 @@ function setupBattleOptions() {
   id("add-troop").addEventListener("click", addTroop);
   id("reset-assumptions").addEventListener("click", reset);
   panel.addEventListener("input", updateSummary);
-  return {refresh, hasForce, pd: () => checked(pdInput), assumptions};
+
+  function restore({gems: mode, custom, counts, extra}) {
+    reset();
+    gems.value = mode;
+    if (mode === "custom") gemInputs.forEach((input, i) => { input.value = custom[i]; });
+    for (const group of scoutRows.children) {
+      const edits = counts[group.dataset.province];
+      if (!edits) continue;
+      for (const input of group.querySelectorAll("input:enabled")) {
+        input.value = edits[input.dataset.unit] ?? input.defaultValue;
+      }
+    }
+    for (const {id, count} of extra) {
+      const unit = source.troop_types.find(t => t.id === id);
+      extraRow(id, id + " · " + unit.name, count);
+    }
+    updateSummary();
+    panel.open = mode !== "recorded" || extra.length > 0 || editedCounts().length > 0;
+  }
+
+  return {refresh, hasForce, pd: () => checked(pdInput), assumptions, restore};
 }

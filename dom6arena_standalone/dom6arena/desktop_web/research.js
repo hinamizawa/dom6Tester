@@ -94,7 +94,14 @@ function syncResearch(panel, touched = "all") {
   panel.source.textContent = (row?.origin ?? "留空用默认值") + (changes.length ? ` · 已改 ${changes.length} 项` : "");
 }
 
+// An archive comparison is temporary and leaves both armies and their drafts intact.
+let libraryResearch = [];
+
 function researchSources() {
+  if (libraryResearch.length) {
+    return libraryResearch.map(source => ({source,
+      label: `回合档案 · T${source.turn} · ${source.filename} · ${source.turn_hash.slice(0, 6)}`}));
+  }
   return loadedTurns().map(source => {
     const side = source === turns.player || historyTurns.player.includes(source) ? "player" : "enemy";
     const owner = source === turns.player && source === turns.enemy ? "双方" : armies[side].label;
@@ -180,7 +187,7 @@ function openResearch(nation, source = info) {
   const known = researchRows.filter(r => r.profile).length;
   id("research-coverage").textContent = `${known} / ${researchRows.length} 国有记录`;
   id("research-shortcuts").replaceChildren();
-  for (const [key, panel] of Object.entries(armies)) {
+  if (!libraryResearch.length) for (const [key, panel] of Object.entries(armies)) {
     const n = Number(panel.nation.value), t = turns[key];
     if (!t?.participants.includes(n)) continue;
     const shortcut = element("button", panel.label + " · " + (t.nations[n] ?? n));
@@ -295,7 +302,8 @@ function selectResearch(nation, reset = false) {
   id("research-source").textContent = `T${researchSource.turn} · ${row.details}`;
   const rival = id("research-rival"), previous = rival.value;
   const opposite = nation === Number(armies.player.nation.value) ? armies.enemy : armies.player;
-  const defaultChoice = turns[opposite.side]?.id + ":" + opposite.nation.value;
+  const other = libraryResearch.find(source => source !== researchSource);
+  const defaultChoice = other ? other.id + ":" + other.nation : turns[opposite.side]?.id + ":" + opposite.nation.value;
   options(rival, [], "仅查看排名");
   for (const {source, label} of entries) {
     const group = element("optgroup");
@@ -412,7 +420,11 @@ refreshResearch();
 replayResearch.onchange = id("research-use-replays").onchange = toggleResearch;
 id("open-research").onclick = () => openResearch();
 id("close-research").onclick = () => researchDialog.close();
-id("research-turn").onchange = event => openResearch(researchFocus, loadedTurns().find(t => t.id === event.target.value));
+researchDialog.addEventListener("close", () => {
+  libraryResearch = [];
+  refreshResearch();
+});
+id("research-turn").onchange = event => openResearch(researchFocus, researchSources().find(t => t.source.id === event.target.value)?.source);
 id("research-rival").onchange = drawComparison;
 id("research-search").oninput = () => drawResearchRows(false);
 id("research-search").onkeydown = event => {
