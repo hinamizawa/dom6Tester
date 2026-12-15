@@ -1,0 +1,32 @@
+/* Additional layout for the grouped roster and its individual drill-down. */
+#roster-dialog { width: min(840px, calc(100% - 22px)); }
+#roster-dialog[open] { gap: 8px; }
+#roster-dialog button { white-space: nowrap; }
+#roster-source { font-size: 13px; }
+#roster-scope { line-height: 1.5; color: var(--accent); }
+#roster-list { min-height: 115px; scroll-padding: 5px; overscroll-behavior: contain; }
+#roster-list > div { padding-block: 3px; }
+#roster-list .roster-leader { background: #ecead9; border-left: 3px solid var(--gold); }
+#roster-list .roster-leader:hover { background: #e5e3d1; }
+#roster-list .roster-leader label { font-weight: 650; }
+#roster-list small { font-weight: 400; }
+#roster-list .roster-troops { padding-left: 24px; }
+#roster-list .roster-troops > span { min-width: 3.4em; color: var(--muted); font-variant-numeric: tabular-nums; }
+#roster-list button { min-height: 28px; padding: 2px 7px; font-size: 12px; }
+#roster-list .roster-team { color: var(--accent); font-weight: 600; }
+#roster-list .roster-quantity { width: 5.3em; min-height: 29px; padding: 2px 5px; text-align: right; }
+#roster-deploy-row { display: flex; align-items: center; gap: 7px; margin: 0; cursor: pointer;
+  font-size: 13px; font-weight: 600; color: var(--accent); }
+#roster-deploy { width: 17px; min-height: 17px; flex: none; margin: 0; accent-color: var(--accent); }
+#roster-note { flex: none; max-height: 4.5em; overflow: auto; }
+#roster-count { flex: 1 1 12em; font-variant-numeric: tabular-nums; }
+@media (max-width: 670px) {
+  #roster-list > div { flex-wrap: wrap; gap: 5px; padding: 5px 7px; }
+  #roster-list label { flex-basis: 100%; padding: 4px 0; }
+  #roster-list strong { max-width: none; margin-left: 0; }
+  #roster-list .roster-troops { padding-left: 14px; }
+  #roster-list .roster-quantity, #roster-list .edit-gear { margin-left: auto; }
+  #roster-list .roster-team { margin-left: 0; }
+  #roster-source, #roster-note, .roster-actions { font-size: 12px; }
+  #roster-dialog[open] { gap: 6px; }
+}

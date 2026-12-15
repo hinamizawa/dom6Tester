@@ -1,10 +1,26 @@
 """Source units shared by the Web roster, placement preview and arena builder."""
 
 from collections import Counter, defaultdict
+import hashlib
+import json
 from pathlib import Path
 import struct
 
 from . import arena_build as build, gamedata, research, trn_parse
+
+
+def fingerprint(pick, turn_hash, orders_hash=None):
+    """Bind the editor to the exact source used to reconstruct this roster.
+
+    Pending orders can change squads without changing a single soldier ID.
+    Only a current army can use them. Reports and scouts use the turn alone.
+    """
+    identity = [pick.get(k) for k in ("kind", "province", "nation", "copy", "seq", "seed", "phase")]
+    identity.extend([turn_hash, orders_hash if pick["kind"] == "own" else None])
+    digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    if pick.get("rosterHash", digest) != digest:
+        raise ValueError(f"省 {pick['province']} 的部队或命令已变更，请移除该来源后重新加入")
+    return digest
 
 
 def _row(kind, key, uid=None, com=None, squad=None, commander=False):
@@ -180,12 +196,41 @@ def describe(raw, pick, orders=None):
     """Public entries contain no raw records or command bytes."""
     from . import equipment
     result = []
+    owners = {}
     for row in records(raw, pick, orders):
         public = {k: v for k, v in row.items() if k not in ("spec", "com", "mounts")}
-        if row.get("uid") and row.get("com"):
-            public["equipment"] = equipment.describe(row["id"], row["com"]["tail"])
+        public["spells"] = None
+        com = row.get("com")
+        if row.get("uid") and com:
+            public["equipment"] = equipment.describe(row["id"], com["tail"])
+            spells = struct.unpack_from("<5H", com["tail"], build.T_SPELL_SCRIPTS)
+            public["spells"] = sum(0 < spell < build.T_SPELL_SLOT_MAX for spell in spells)
+            for slot, squad in enumerate(com["slots"], 1):
+                if squad != 0xffffffff:
+                    owners.setdefault(squad, (row["key"], slot))
         result.append(public)
+    leading = set()
+    for unit in result:
+        group = None if unit["commander"] else unit["squad"]
+        unit["leader"], unit["slot"] = owners.get(group, (None, None))
+        if unit["leader"] is not None:
+            leading.add(unit["leader"])
+    for unit in result:
+        unit["formed"] = unit["leader"] is not None or unit["key"] in leading
     return result
+
+
+def troop_choices(pick, kept):
+    """Only surviving identified soldiers can opt in to an unformed attack."""
+    keys = pick.get("deployTroops", [])
+    if not isinstance(keys, list) or any(not isinstance(k, str) for k in keys):
+        raise ValueError("指定参战士兵的名单无效")
+    chosen = set(keys)
+    if chosen:
+        available = {row["key"] for row in kept if row["uid"] and not row["commander"]}
+        if chosen - available or len(chosen) != len(keys):
+            raise ValueError("指定参战的士兵缺少身份、被排除、合并或重复选择，请重新筛选")
+    return chosen
 
 
 def exclusions(picks, rosters, turns):
@@ -228,6 +273,7 @@ def prepare(picks, nation, player_orders=None):
             files[path] = path.read_bytes()
         raw = files[path]
         if pick["kind"] == "scout" and not is_visible_scout(raw, pick):
+            troop_choices(pick, [])
             continue
         orders = player_orders if pick.get("_primary") else None
         rows = (_current(raw, pick, None) if pick["kind"] == "scout"
@@ -236,9 +282,11 @@ def prepare(picks, nation, player_orders=None):
         turns.append(struct.unpack_from("<I", raw, 14)[0])
         rosters.append(rows)
     skip = exclusions([picks[i] for i in source_indices], rosters, turns)
-    selected = [dict(row, source_index=i)
-                for i, rows, omitted in zip(source_indices, rosters, skip, strict=True)
-                for row in rows if row["key"] not in omitted]
+    selected = []
+    for i, rows, omitted in zip(source_indices, rosters, skip, strict=True):
+        kept = [row for row in rows if row["key"] not in omitted]
+        chosen = troop_choices(picks[i], kept)
+        selected.extend(dict(row, source_index=i, deploy_troop=row["key"] in chosen) for row in kept)
     ids = [row["uid"] for rows in rosters for row in rows if row["uid"] is not None]
     duplicates = len(ids) - len(set(ids))
     return selected, dict(excluded=sum(map(len, skip)) - duplicates, duplicates=duplicates)

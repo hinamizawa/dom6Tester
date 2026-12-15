@@ -1,0 +1,425 @@
+"use strict";
+
+// The register and its statistics use source levels only. Drafts belong to
+// one side, main turn and nation, even when both sides share the same file.
+const schoolKeys = Object.keys(schools);
+const replayResearch = id("replay-research");
+
+function researchRecord(source, nation) {
+  const name = source.nations[nation] ?? "国家 " + nation;
+  const profile = source.research[nation];
+  if (profile && (profile.source === "turn" || replayResearch.checked)) {
+    const replay = profile.replay;
+    const origin = replay ? "战斗回放" : "国家存档";
+    const details = [origin, profile.file];
+    if (replay) {
+      details.push("回放 " + replay.number);
+      if (replay.province) details.push("省 " + replay.province);
+    }
+    const sum = schoolKeys.reduce((n, k) => n + profile.levels[k], 0);
+    return {nation, name, profile, origin, details: details.join(" · "), sum, ...profile.levels};
+  }
+  const conflict = source.research_conflicts.includes(nation);
+  const origin = conflict ? "记录冲突" : replayResearch.checked ? "暂无记录" : "无国家存档";
+  return {nation, name, origin, details: origin, conflict, sum: null};
+}
+
+function researchEvidence(panel) {
+  const source = turns[panel.side], nation = Number(panel.nation.value);
+  if (!source || !nation) return null;
+  const {profile, conflict} = researchRecord(source, nation);
+  const changed = schoolKeys.filter(k => panel.inputs[k].validity.badInput ||
+    panel.inputs[k].value !== String(profile?.levels[k] ?? ""));
+  return {turn: source.turn, nation, source: profile?.source ?? null, file: profile?.file,
+    sha256: profile?.sha256, replay: profile?.replay, original: profile?.levels, changed,
+    status: profile ? "known" : conflict ? "conflict" : replayResearch.checked ? "unknown" : "disabled"};
+}
+
+function setupResearch(panel) {
+  panel.drafts = new Map();
+  const title = panel.source.parentElement;
+  panel.restore = element("button", "还原");
+  panel.restore.className = "restore-research";
+  panel.compare = element("button", "科研对比");
+  panel.compare.className = "research-compare";
+  panel.compare.setAttribute("aria-haspopup", "dialog");
+  title.append(panel.restore, panel.compare);
+  panel.restore.onclick = () => {
+    panel.drafts.delete(panel.nation.value);
+    updateResearch(panel);
+  };
+  panel.compare.onclick = () => openResearch(Number(panel.nation.value), turns[panel.side]);
+  title.closest("fieldset").querySelector(".research").addEventListener("input", event => syncResearch(panel, event.target));
+  updateResearch(panel);
+}
+
+function updateResearch(panel) {
+  const source = turns[panel.side], nation = panel.nation.value;
+  if (panel.draftSource !== source?.id) {
+    panel.drafts.clear();
+    panel.draftSource = source?.id;
+  }
+  const levels = source && nation ? researchRecord(source, Number(nation)).profile?.levels : null;
+  const draft = panel.drafts.get(nation);
+  for (const [key, input] of Object.entries(panel.inputs)) {
+    input.value = draft?.[key] ?? levels?.[key] ?? "";
+  }
+  panel.compare.disabled = !source?.participants.includes(Number(nation));
+  syncResearch(panel, null);
+}
+
+function syncResearch(panel, touched = "all") {
+  const source = turns[panel.side], nation = panel.nation.value;
+  const row = source && nation ? researchRecord(source, Number(nation)) : null;
+  const changes = researchEvidence(panel)?.changed ?? [];
+  const draft = panel.drafts.get(nation) ?? {};
+  for (const [key, input] of Object.entries(panel.inputs)) {
+    const changed = changes.includes(key);
+    input.classList.toggle("edited", changed);
+    // A refreshed baseline may coincide with a previous manual value. Only
+    // user input changes the draft, so disabling replay lookup is reversible.
+    if (touched === input || touched === "all") {
+      if (changed) draft[key] = input.value;
+      else delete draft[key];
+    }
+    const base = row?.profile ? `${row.origin} · ${schools[key]} ${row[key]} 级。` : "";
+    input.title = base + "可输入 0–9，留空使用测试局默认值";
+  }
+  if (Object.keys(draft).length) panel.drafts.set(nation, draft);
+  else panel.drafts.delete(nation);
+  panel.restore.disabled = !panel.drafts.has(nation);
+  panel.restore.textContent = row?.profile ? "还原" : "清空";
+  panel.restore.title = row?.profile ? "恢复原始科研等级" : "清空手动设置";
+  panel.source.title = row ? `T${source.turn} · ${row.details}` : "";
+  panel.source.textContent = (row?.origin ?? "留空用默认值") + (changes.length ? ` · 已改 ${changes.length} 项` : "");
+}
+
+function researchSources() {
+  return loadedTurns().map(source => {
+    const side = source === turns.player || historyTurns.player.includes(source) ? "player" : "enemy";
+    const owner = source === turns.player && source === turns.enemy ? "双方" : armies[side].label;
+    const role = owner + (source === turns[side] ? "主回合" : "历史");
+    return {source, label: `${role} · T${source.turn} · ${source.filename} · ${source.turn_hash.slice(0, 6)}`};
+  });
+}
+
+function researchStats(rows, key) {
+  const levels = rows.map(row => row[key]).filter(Number.isInteger);
+  return {
+    mean: levels.length ? levels.reduce((a, b) => a + b, 0) / levels.length : null,
+    best: levels.length ? Math.max(...levels) : null,
+    rank: value => 1 + levels.filter(n => n > value).length,
+    tied: value => levels.filter(n => n === value).length > 1
+  };
+}
+
+const researchDialog = element("dialog");
+researchDialog.id = "research-dialog";
+researchDialog.setAttribute("aria-labelledby", "research-heading");
+// Static markup only. Save names and all other source data are text nodes.
+researchDialog.innerHTML = `
+  <header class="bar battle-header">
+    <h2 id="research-heading">诸国科研</h2>
+    <span id="research-coverage"></span>
+    <button id="close-research" type="button">关闭</button>
+  </header>
+  <div class="bar research-tools">
+    <label>查看来源 <select id="research-turn"></select></label>
+    <input type="search" id="research-search" aria-label="搜索国家或编号" placeholder="搜索国家或编号" autocomplete="off">
+    <div class="bar" id="research-shortcuts"></div>
+  </div>
+  <div class="research-body">
+    <section aria-label="各国七系科研">
+      <div id="research-scroll" tabindex="0" aria-label="国家列表">
+        <table id="research-table">
+          <caption class="sr-only">各国已完成的学派等级，点击列名排序，选择一行查看详情</caption>
+          <thead><tr id="research-columns"></tr></thead>
+          <tbody id="research-rows"></tbody>
+        </table>
+        <p id="research-empty" hidden>没有匹配的国家 <button id="clear-research-search">显示全部</button></p>
+      </div>
+      <p class="research-note">金色为该系最高非零等级，— 表示未知。等级和仅合计已完成的等级，不能换算为科研点数。</p>
+    </section>
+    <section class="research-detail" aria-label="选中国家的科研">
+      <h3 id="research-country"></h3>
+      <div id="research-source"></div>
+      <label>对照 <select id="research-rival"></select></label>
+      <div id="research-comparison"></div>
+      <table class="school-table">
+        <thead><tr><th>学派</th><th>等级</th><th>均值</th><th>排名</th><th>对照</th><th>差值</th></tr></thead>
+        <tbody id="research-bars"></tbody>
+      </table>
+      <p class="research-note" id="research-basis"></p>
+    </section>
+  </div>
+  <section id="research-history" hidden>
+    <h3>历次科研 <span id="research-history-name"></span></h3>
+    <div class="history-scroll"><table><thead><tr></tr></thead><tbody></tbody></table></div>
+    <p class="research-note">括号内为与上一个已知回合相比的变化。同回合的不同文件分别列出，记录冲突时不推算增量。</p>
+  </section>
+  <div class="bar research-foot">
+    <label><input id="research-use-replays" type="checkbox" autocomplete="off"> 读取回放科研</label>
+    <small>回放是战斗时的快照，可能含未参战国家的情报，请遵守多人局约定。这里不计入测试局的手动改动。</small>
+    <span id="research-error" role="alert"></span>
+  </div>`;
+document.body.append(researchDialog);
+
+const researchOrder = {key: "nation", descending: false};
+let researchSource, researchFocus, researchRows, schoolStats;
+
+function openResearch(nation, source = info) {
+  const sources = researchSources();
+  if (!sources.length) return;
+  researchSource = sources.find(t => t.source.id === source?.id)?.source ?? sources[0].source;
+  options(id("research-turn"), sources.map(t => [t.source.id, t.label]));
+  id("research-turn").value = researchSource.id;
+  id("research-search").value = "";
+  id("research-error").textContent = "";
+  researchRows = researchSource.participants.map(n => researchRecord(researchSource, n));
+  schoolStats = Object.fromEntries(schoolKeys.map(key => [key, researchStats(researchRows, key)]));
+  const known = researchRows.filter(r => r.profile).length;
+  id("research-coverage").textContent = `${known} / ${researchRows.length} 国有记录`;
+  id("research-shortcuts").replaceChildren();
+  for (const [key, panel] of Object.entries(armies)) {
+    const n = Number(panel.nation.value), t = turns[key];
+    if (!t?.participants.includes(n)) continue;
+    const shortcut = element("button", panel.label + " · " + (t.nations[n] ?? n));
+    shortcut.title = `转到${panel.label}主回合 T${t.turn}`;
+    shortcut.onclick = () => openResearch(n, t);
+    id("research-shortcuts").append(shortcut);
+  }
+  if (!researchDialog.open) researchDialog.showModal();
+  researchDialog.scrollTop = 0;
+  selectResearch(researchSource.participants.includes(nation) ? nation : researchSource.nation, true);
+  drawResearchRows(true);
+}
+
+function refreshResearch() {
+  const sources = researchSources();
+  id("open-research").disabled = !sources.length;
+  if (!researchDialog.open) return;
+  if (!sources.length) researchDialog.close();
+  else openResearch(researchFocus, researchSource);
+}
+
+function makeResearchColumns() {
+  for (const [key, text] of Object.entries({nation: "国家", ...schools, sum: "等级和"})) {
+    const th = element("th"), button = element("button", text);
+    th.scope = "col";
+    th.dataset.key = key;
+    button.title = "按" + (key === "nation" ? "国家编号" : text) + "排序";
+    button.onclick = () => {
+      researchOrder.descending = researchOrder.key === key ? !researchOrder.descending : key !== "nation";
+      researchOrder.key = key;
+      drawResearchRows(false);
+    };
+    th.append(button);
+    id("research-columns").append(th);
+  }
+  const historyHead = id("research-history").querySelector("thead tr");
+  for (const heading of ["来源", ...Object.values(schools), "等级和"]) historyHead.append(element("th", heading));
+}
+
+function drawResearchRows(locate) {
+  const {key, descending} = researchOrder;
+  for (const th of id("research-columns").children) {
+    if (th.dataset.key === key) th.setAttribute("aria-sort", descending ? "descending" : "ascending");
+    else th.removeAttribute("aria-sort");
+  }
+  const filter = id("research-search").value.trim().toLowerCase();
+  const visible = researchRows.filter(row => (row.name + " #" + row.nation).toLowerCase().includes(filter));
+  visible.sort((a, b) => {
+    const missing = Number(a[key] == null) - Number(b[key] == null);
+    return missing || (descending ? b[key] - a[key] : a[key] - b[key]) || a.nation - b.nation;
+  });
+  const rows = id("research-rows");
+  rows.replaceChildren();
+  id("research-empty").hidden = visible.length > 0;
+  for (const row of visible) {
+    const tr = element("tr"), th = element("th"), button = element("button");
+    th.scope = "row";
+    tr.dataset.nation = row.nation;
+    tr.onclick = () => selectResearch(row.nation);
+    const flag = nationFlag(row.nation);
+    if (flag) button.append(flag.cloneNode());
+    button.append(element("span", row.name), element("small", "#" + row.nation));
+    if (row.conflict) button.append(element("small", "冲突"));
+    button.title = row.name + " · " + row.details;
+    th.append(button);
+    tr.append(th);
+    for (const k of schoolKeys) {
+      const level = row[k], td = element("td"), cell = element("span", level ?? "—");
+      if (level != null) {
+        cell.style.setProperty("--level", level);
+        if (level > 0 && level === schoolStats[k].best) cell.className = "highest";
+      }
+      td.title = [row.name, schools[k], level == null ? row.origin : level + " 级 · " + row.origin].join(" · ");
+      td.append(cell);
+      tr.append(td);
+    }
+    tr.append(element("td", row.sum ?? "—"));
+    rows.append(tr);
+  }
+  highlightResearch();
+  const frame = id("research-scroll"), active = rows.querySelector(".focused");
+  frame.scrollTop = 0;
+  if (locate && active && active.getBoundingClientRect().bottom > frame.getBoundingClientRect().bottom) {
+    frame.scrollTop = active.getBoundingClientRect().top - frame.getBoundingClientRect().top - frame.clientHeight / 2;
+  }
+}
+
+function highlightResearch() {
+  for (const tr of id("research-rows").rows) {
+    const active = Number(tr.dataset.nation) === researchFocus;
+    tr.classList.toggle("focused", active);
+    tr.querySelector("button").setAttribute("aria-pressed", String(active));
+  }
+}
+
+function deltaCell(value, base) {
+  const cell = element("td", "—");
+  if (value == null || base == null) return cell;
+  const delta = value - base;
+  cell.textContent = delta > 0 ? "+" + delta : String(delta);
+  if (delta) cell.className = delta > 0 ? "higher" : "lower";
+  return cell;
+}
+
+function selectResearch(nation, reset = false) {
+  researchFocus = nation;
+  highlightResearch();
+  const row = researchRecord(researchSource, nation);
+  const entries = researchSources().filter(({source}) => source === researchSource ||
+    source.signature?.campaign && source.signature.campaign === researchSource.signature?.campaign);
+  id("research-country").textContent = row.name + " · #" + nation;
+  id("research-source").textContent = `T${researchSource.turn} · ${row.details}`;
+  const rival = id("research-rival"), previous = rival.value;
+  const opposite = nation === Number(armies.player.nation.value) ? armies.enemy : armies.player;
+  const defaultChoice = turns[opposite.side]?.id + ":" + opposite.nation.value;
+  options(rival, [], "仅查看排名");
+  for (const {source, label} of entries) {
+    const group = element("optgroup");
+    group.label = label;
+    for (const n of source.participants) {
+      if (n === nation && source === researchSource) continue;
+      group.append(new Option(`${source.nations[n] ?? n} #${n} · T${source.turn}`, source.id + ":" + n));
+    }
+    if (group.children.length) rival.append(group);
+  }
+  rival.value = reset ? defaultChoice : previous;
+  if (rival.selectedIndex < 0) rival.value = defaultChoice;
+  if (rival.selectedIndex < 0) rival.selectedIndex = 0;
+  drawComparison();
+  drawResearchHistory(entries, row);
+}
+
+function drawComparison() {
+  const row = researchRecord(researchSource, researchFocus);
+  const [token, nation] = id("research-rival").value.split(":");
+  const source = researchSources().find(t => t.source.id === token)?.source;
+  const other = source && researchRecord(source, Number(nation));
+  id("research-comparison").textContent = other ? `T${source.turn} · ${other.details}` : "";
+  const bars = id("research-bars");
+  bars.replaceChildren();
+  for (const key of schoolKeys) {
+    const stat = schoolStats[key], value = row[key], line = element("tr");
+    const label = element("th", schools[key]), track = element("div"), fill = element("i");
+    track.className = "school-track";
+    track.setAttribute("aria-hidden", "true");
+    fill.style.width = (value ?? 0) / 9 * 100 + "%";
+    track.append(fill);
+    if (stat.mean != null) {
+      const marker = element("b");
+      marker.style.left = stat.mean / 9 * 100 + "%";
+      track.append(marker);
+    }
+    label.append(track);
+    const rank = value == null ? "—" : (stat.tied(value) ? "并列 " : "") + stat.rank(value);
+    line.append(label, element("td", value ?? "—"), element("td", stat.mean?.toFixed(1) ?? "—"),
+      element("td", rank), element("td", other?.[key] ?? "—"), deltaCell(value, other?.[key]));
+    bars.append(line);
+  }
+  id("research-basis").textContent = "均值和排名按所选来源全部有记录的国家计算，搜索不影响排名。差值为所选国家减去对照。";
+}
+
+function drawResearchHistory(entries, row) {
+  const history = id("research-history");
+  const body = history.querySelector("tbody");
+  body.replaceChildren();
+  history.hidden = entries.length < 2;
+  if (history.hidden) return;
+  id("research-history-name").textContent = row.name;
+  const byTurn = new Map();
+  for (const {source, label} of entries) {
+    if (!byTurn.has(source.turn)) byTurn.set(source.turn, []);
+    byTurn.get(source.turn).push({source, label, record: researchRecord(source, row.nation)});
+  }
+  let previous = null;
+  for (const turn of [...byTurn.keys()].sort((a, b) => a - b)) {
+    const views = byTurn.get(turn);
+    const known = views.map(v => v.record).filter(r => r.profile);
+    // Different rehosts can share the same turn. Suppress both incoming and
+    // outgoing changes when the records disagree, without hiding either.
+    const conflict = views.some(v => v.record.conflict) ||
+      known.some(r => schoolKeys.some(k => r[k] !== known[0][k]));
+    if (conflict) previous = null;
+    for (const {source, label, record} of views) {
+      const tr = element("tr"), th = element("th"), button = element("button", label);
+      button.onclick = () => openResearch(row.nation, source);
+      button.disabled = !source.participants.includes(row.nation);
+      th.append(button, element("small", record.details + (conflict && record.profile ? " · 同回合记录冲突" : "")));
+      tr.append(th);
+      if (source === researchSource) tr.className = "focused";
+      for (const key of [...schoolKeys, "sum"]) {
+        const cell = element("td", record[key] ?? "—");
+        if (previous && record.profile && previous[key] !== record[key]) {
+          const change = deltaCell(record[key], previous[key]);
+          const note = element("small", " (" + change.textContent + ")");
+          note.className = change.className;
+          cell.append(note);
+        }
+        tr.append(cell);
+      }
+      body.append(tr);
+    }
+    if (!conflict && known.length) previous = known[0];
+  }
+}
+
+async function toggleResearch(event) {
+  const inside = id("research-use-replays");
+  inside.checked = replayResearch.checked = event.target.checked;
+  inside.disabled = replayResearch.disabled = true;
+  let error = "";
+  try {
+    if (replayResearch.checked) await loadReplayResearch();
+  } catch (failure) {
+    inside.checked = replayResearch.checked = false;
+    error = failure.message;
+    status(error);
+  } finally {
+    if (!replayResearch.checked) restoreTurnResearch();
+    inside.disabled = replayResearch.disabled = false;
+    for (const panel of Object.values(armies)) updateResearch(panel);
+    refreshResearch();
+    id("research-error").textContent = error;
+  }
+}
+
+for (const panel of Object.values(armies)) setupResearch(panel);
+makeResearchColumns();
+refreshResearch();
+replayResearch.onchange = id("research-use-replays").onchange = toggleResearch;
+id("open-research").onclick = () => openResearch();
+id("close-research").onclick = () => researchDialog.close();
+id("research-turn").onchange = event => openResearch(researchFocus, loadedTurns().find(t => t.id === event.target.value));
+id("research-rival").onchange = drawComparison;
+id("research-search").oninput = () => drawResearchRows(false);
+id("research-search").onkeydown = event => {
+  if (event.key === "Enter") id("research-rows").querySelector("button")?.click();
+};
+id("clear-research-search").onclick = () => {
+  id("research-search").value = "";
+  drawResearchRows(true);
+  id("research-search").focus();
+};

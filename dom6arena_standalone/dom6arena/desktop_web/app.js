@@ -81,7 +81,9 @@ for (const [side, label] of [["player", "我方"], ["enemy", "敌方"]]) {
   flag.hidden = true;
   const stamp = element("span");
   stamp.className = "turn-label";
-  field.querySelector("legend").append(flag, label, stamp);
+  const role = element("span");
+  role.className = "army-role";
+  field.querySelector("legend").append(flag, label, role, stamp);
   const nation = field.querySelector(".nation");
   const list = field.querySelector(".picks");
   const inputs = {};
@@ -96,7 +98,7 @@ for (const [side, label] of [["player", "我方"], ["enemy", "敌方"]]) {
     field.querySelector(".research").append(labelNode);
     inputs[name] = input;
   }
-  armies[side] = { side, nation, list, inputs, label, stamp, source: field.querySelector(".research-source"),
+  armies[side] = { side, nation, list, inputs, label, stamp, role, source: field.querySelector(".research-source"),
     pretender: setupPretender(side, label, field) };
   on(nation, "change", () => {
     fillResearch(armies[side]);
@@ -104,6 +106,7 @@ for (const [side, label] of [["player", "我方"], ["enemy", "敌方"]]) {
   });
   on(field.querySelector(".all-six"), "click", () => {
     for (const input of Object.values(inputs)) input.value = 6;
+    syncResearch(armies[side]);
   });
   id("armies").append(field);
 }
@@ -115,12 +118,31 @@ function fillResearch(panel) {
   const flag = panel.nation.closest("fieldset").querySelector(".army-flag");
   flag.hidden = !info || !flagNations.has(Number(panel.nation.value));
   if (!flag.hidden) flag.src = "flags/" + Number(panel.nation.value) + ".png";
-  const profile = info?.research?.[panel.nation.value];
-  for (const [school, input] of Object.entries(panel.inputs)) {
-    input.value = profile?.levels[school] ?? "";
+  updateResearch(panel);
+}
+
+// Preserve the national-file view, including its coverage and conflicts.
+// Enabling or disabling replays never reloads an army or discards a pick.
+const nationalResearch = new WeakMap();
+
+function restoreTurnResearch() {
+  for (const source of loadedTurns()) {
+    if (nationalResearch.has(source)) {
+      Object.assign(source, nationalResearch.get(source));
+      nationalResearch.delete(source);
+    }
   }
-  panel.source.textContent = profile ? `已从 ${profile.file} 预填` :
-    panel.nation.value && info ? "本回合暂无该国科研，留空用测试局默认值" : "留空用测试局默认值";
+}
+
+async function loadReplayResearch(sources = loadedTurns()) {
+  for (const source of sources) {
+    if (!id("replay-research").checked || nationalResearch.has(source)) continue;
+    const result = await api("research", null, {id: source.id});
+    if (!id("replay-research").checked || nationalResearch.has(source)) continue;
+    const {research, participants, research_conflicts} = source;
+    nationalResearch.set(source, {research, participants, research_conflicts});
+    Object.assign(source, result);
+  }
 }
 
 function clearMap(message) {
@@ -143,13 +165,16 @@ function sourceIds() {
   return { id: turns.player.id, enemy_id: turns.enemy.id };
 }
 
+function loadedTurns() {
+  return [...new Set([...Object.values(turns), ...historyTurns.player, ...historyTurns.enemy].filter(Boolean))];
+}
+
 function keepIds() {
-  return [...Object.values(turns), ...historyTurns.player, ...historyTurns.enemy]
-    .filter(Boolean).map(t => t.id).join(",");
+  return loadedTurns().map(t => t.id).join(",");
 }
 
 function pickInfo(pick) {
-  return [...Object.values(turns), ...historyTurns.player, ...historyTurns.enemy].find(t => t?.id === pick.sourceId);
+  return loadedTurns().find(t => t.id === pick.sourceId);
 }
 
 // The backend reconstructs rosters from verified sources, so submit only the selection.
@@ -188,6 +213,7 @@ async function showSource() {
   id("append-turn").disabled = !turns[key];
   id("drop-turn").hidden = !active || active === turns[key];
   id("view-turn").textContent = active ? armies[key].label + " · 第 " + active.turn + " 回合" : "";
+  refreshResearch();
   if (info === active && plane) {
     refreshProvince();
     return;
@@ -197,6 +223,10 @@ async function showSource() {
   clearMap(info ? "正在绘制地图…" : "请先选择" + armies[side()].label + "来源");
   refreshProvince();
   if (!info) return;
+  if (info.map_error) {
+    showEmpty(info.map_error + " 仍可查看「诸国科研」。");
+    return;
+  }
   ownerColors = countryColors(info.provinces);
   options(id("planes"), info.planes.map((p, index) => [index, p.title]));
   id("planes").disabled = false;
@@ -216,6 +246,7 @@ async function readGames(preferred, nextPaths = paths) {
     options(game, names.map(name => [name, name]), names.length ? "选择存档" : "未找到存档");
     options(sourceControl(key, "turn"), [], "选择回合");
     game.disabled = !names.length;
+    sourceControl(key, "find-game").disabled = !names.length;
     sourceControl(key, "turn").disabled = true;
   }
   id("linked").checked = true;
@@ -233,11 +264,12 @@ async function readGames(preferred, nextPaths = paths) {
   }
 }
 
-function chooseGame(key) {
+function chooseGame(key, filename) {
   archives[key] = "";
   const files = games[sourceControl(key, "game").value] ?? [];
   const select = sourceControl(key, "turn");
   options(select, files.map(name => [name, name]), files.length ? undefined : "选择回合");
+  if (filename) select.value = filename;
   select.disabled = !files.length;
   return readTurn(key);
 }
@@ -259,6 +291,7 @@ async function readTurn(key) {
   try {
     const loaded = archive ? await api("archive", null, { path: archive, keep }) :
       await api("inspect", { root: paths.root, game, turn, keep });
+    await loadReplayResearch([loaded]);
     if (request !== turnLoad[key]) return;
     if (archive) {
       const select = sourceControl(key, "turn");
@@ -269,7 +302,8 @@ async function readTurn(key) {
     }
     await update(loaded);
     if (request === turnLoad[key]) {
-      status(`${armies[key].label} · ${game || loaded.filename} · 第 ${loaded.turn} 回合 · ${loaded.nations[loaded.nation]}`);
+      status(`${armies[key].label} · ${game || loaded.filename} · 第 ${loaded.turn} 回合 · ${loaded.nations[loaded.nation] ?? loaded.nation}` +
+        (loaded.map_error ? " · 仅可查看科研" : ""));
     }
   } catch (error) {
     if (request === turnLoad[key]) {
@@ -397,9 +431,16 @@ function refreshLegend() {
     swatch.className = "map-swatch";
     swatch.style.backgroundColor = color;
     item.append(swatch);
-    const flag = nationFlag(owner);
+    const flag = layers.flags && nationFlag(owner);
     if (flag) item.append(flag);
-    item.append(label);
+    if (owner && info.participants.includes(owner)) {
+      const button = element("button", label);
+      button.type = "button";
+      button.className = "legend-research";
+      button.title = "查看" + label + "的科研";
+      on(button, "click", () => openResearch(owner, info));
+      item.append(button);
+    } else item.append(label);
     legend.append(item);
   }
   id("map-key").hidden = false;
@@ -407,6 +448,7 @@ function refreshLegend() {
 
 function selectedProvinces() {
   const selected = new Map();
+  if (!layers.selected) return selected;
   for (const [side, picks] of Object.entries(selections)) {
     const god = armies[side].pretender.selected;
     for (const {province} of god ? [...picks, god] : picks) {
@@ -464,6 +506,7 @@ function fit() {
 }
 
 function render() {
+  mapTip.hidden = true;
   const w = canvas.clientWidth, h = canvas.clientHeight, ratio = window.devicePixelRatio || 1;
   canvas.width = Math.round(w * ratio);
   canvas.height = Math.round(h * ratio);
@@ -472,7 +515,7 @@ function render() {
   context.imageSmoothingEnabled = view.scale * ratio < 1;
   context.imageSmoothingQuality = "high";
   context.drawImage(image, view.x, view.y, plane.width * view.scale, plane.height * view.scale);
-  if (paintByOwner()) {
+  if (paintByOwner() && layers.flags) {
     const drawn = [];
     for (const [nation, [ax, ay]] of plane.flags) {
       const icon = nationFlag(nation);
@@ -496,9 +539,12 @@ function render() {
     const global = plane.first + i;
     const anchor = plane.anchors[i];
     const sides = markers.get(global);
-    if ((view.scale < .47 || anchor[2][0] === "wall") && global !== province && !sides) continue;
+    const wall = anchor[2][0] === "wall";
+    const numbered = global === province || sides || (layers.ids && view.scale >= .47 && !wall);
     const x = (anchor[0] + .5) * view.scale + view.x, y = (anchor[1] + .5) * view.scale + view.y;
     if (x < 0 || y < 0 || x > w || y > h) continue;
+    if (!wall) drawForces(x, y + (numbered ? 18 : 0), global);
+    if (!numbered) continue;
     const label = String(global);
     const width = context.measureText(label).width + 8;
     context.fillStyle = "#172429";
@@ -529,10 +575,7 @@ function refreshProvince() {
     options(id("pick"), [], "请先点选省份");
   } else {
     const p = info.provinces[province] ?? {};
-    const types = plane.anchors[province - plane.first][2];
-    const terrain = types.map(kind => plane.terrain[kind][0]).join("、");
-    const owner = p.owner ? nationLabel(p.owner) : unknownOwner[0];
-    id("province").textContent = `${province} ${p.name ?? ""} · ${terrain}${types[0] === "wall" ? "" : ` · ${owner}`}`;
+    id("province").textContent = describeProvince(province);
     if (p.own_units) {
       choices.push({ kind: "own", province, nation: info.nation, copy: "own", title: `现有军队 · ${p.own_units} 单位` });
     }
@@ -548,7 +591,7 @@ function refreshProvince() {
     options(id("pick"), choices.map((pick, i) => [i, pick.title]), choices.length ? undefined : "没有可用部队记录");
   }
   id("pick").disabled = !choices.length;
-  id("add").disabled = !choices.length;
+  id("add").disabled = !choices.length || Boolean(turns[side()]?.map_error);
   id("add").textContent = "加入" + armies[side()].label;
   refreshPhase();
 }
@@ -559,6 +602,7 @@ function refreshPhase() {
 
 function refreshArmies() {
   for (const [side, panel] of Object.entries(armies)) {
+    panel.role.textContent = id("attacker").value === side ? "进攻" : "防守";
     const info = turns[side];
     panel.stamp.textContent = info ? `第 ${info.turn} 回合${info.archive ? " · 历史" : ""} · ${info.filename}` : "";
     panel.stamp.title = info?.filename ?? "";
@@ -569,8 +613,8 @@ function refreshArmies() {
     }
     panel.list.replaceChildren();
     const picks = selections[side];
-    panel.pretender.refresh(info, panel.nation.value);
-    pruneAdjustments(picks, panel.pretender.selected);
+    panel.pretender.refresh(info?.map_error ? null : info, panel.nation.value);
+    pruneAdjustments(picks, panel.pretender.selected, info?.id);
     const note = panel.list.nextElementSibling;
     const all = picks.flatMap(p => p.units);
     const ids = all.map(u => u.uid).filter(uid => uid != null);
@@ -587,7 +631,8 @@ function refreshArmies() {
       const removed = pick.excluded.length ? ` · 已移除 ${pick.excluded.length}` : "";
       const title = pick.kind === "own" ? `现有军队 · ${pick.units.length} 个可选` : pick.title;
       const edited = pick.adjustments?.length ? ` · 已调整 ${pick.adjustments.length} 人` : "";
-      item.append(element("span", `T${pick.turn} · 省 ${pick.province} · ${title}${phase}${removed}${edited}`));
+      const deployed = pick.deployTroops?.length ? ` · 未编队出战 ${pick.deployTroops.length} 人` : "";
+      item.append(element("span", `T${pick.turn} · 省 ${pick.province} · ${title}${phase}${removed}${edited}${deployed}`));
       const edit = element("button", "筛选");
       on(edit, "click", () => editRoster(side, pick));
       item.append(edit);
@@ -601,7 +646,7 @@ function refreshArmies() {
     }
   }
   battleOptions.refresh(turns.enemy);
-  const ready = turns.player && turns.enemy;
+  const ready = turns.player && turns.enemy && !turns.player.map_error && !turns.enemy.map_error;
   id("preview").disabled = !ready || !Object.values(armies).some(a => selections[a.side].length || a.pretender.selected);
   id("start").disabled = running || !ready || !battleOptions.hasForce("player") || !battleOptions.hasForce("enemy");
   if (plane) paintPlane();
@@ -629,13 +674,14 @@ async function addPick() {
   id("add").disabled = true;
   status("正在核对部队名单…");
   try {
-    const {units} = await api("roster", null, { id: source.id, side: key, pick });
+    const {units, rosterHash} = await api("roster", null, { id: source.id, side: key, pick });
     if (picks !== selections[key] || !pickInfo(pick)) return;
     if (picks.some(p => p.sourceId === pick.sourceId && p.province === pick.province && p.kind === pick.kind && p.seq === pick.seq)) return;
     if (!units.length) throw new Error("选定来源没有可复制的单位");
     if (picks.some(p => p.nation !== pick.nation)) throw new Error("同一方的部队须来自同一国家");
     const excluded = new Set(picks.flatMap(p => p.units.filter(u => u.uid != null && p.excluded.includes(u.key)).map(u => u.uid)));
     pick.units = units;
+    pick.rosterHash = rosterHash;
     pick.excluded = units.filter(u => u.uid != null && excluded.has(u.uid)).map(u => u.key);
     picks.push(pick);
     status(`${armies[key].label}已加入第 ${pick.turn} 回合省 ${pick.province} 的部队，点击「筛选」可移除单位或调整指挥官装备`);
@@ -652,11 +698,15 @@ async function addPick() {
 
 canvas.addEventListener("pointerdown", event => {
   if (!plane || event.button !== 0) return;
+  mapTip.hidden = true;
   canvas.setPointerCapture(event.pointerId);
   pointer = { x: event.offsetX, y: event.offsetY, viewX: view.x, viewY: view.y, moved: false };
 });
 canvas.addEventListener("pointermove", event => {
-  if (!pointer) return;
+  if (!pointer) {
+    if (event.pointerType !== "touch") showIntel(event.offsetX, event.offsetY);
+    return;
+  }
   const dx = event.offsetX - pointer.x, dy = event.offsetY - pointer.y;
   if (Math.abs(dx) + Math.abs(dy) > 4) pointer.moved = true;
   if (pointer.moved) {
@@ -667,15 +717,11 @@ canvas.addEventListener("pointermove", event => {
 });
 canvas.addEventListener("pointerup", event => {
   if (pointer && !pointer.moved && plane) {
-    const x = Math.floor((event.offsetX - view.x) / view.scale);
-    const y = Math.floor((event.offsetY - view.y) / view.scale);
-    if (x >= 0 && y >= 0 && x < plane.width && y < plane.height) {
-      const local = plane.pixels[y * plane.width + x];
-      if (local > 0 && local <= plane.anchors.length) {
-        province = plane.first + local - 1;
-        refreshProvince();
-        render();
-      }
+    const target = provinceAt(event.offsetX, event.offsetY);
+    if (target) {
+      province = target;
+      refreshProvince();
+      render();
     }
   }
   pointer = null;
@@ -691,9 +737,9 @@ canvas.addEventListener("wheel", event => {
   view.scale = target;
   render();
 }, { passive: false });
-new ResizeObserver(() => plane ? fit() : render()).observe(id("viewport"));
 
 function request() {
+  if (id("replay-research").disabled) throw new Error("正在核对科研记录，请稍候");
   const mode = id("mode").value;
   const body = { engine: paths.engine, terrain: id("terrain").value,
     attacker: id("attacker").value, mode: mode === "prebattle" ? mode : "auto",
@@ -708,6 +754,7 @@ function request() {
     }
     const research = {};
     for (const [school, input] of Object.entries(panel.inputs)) {
+      if (input.validity.badInput) throw new Error("科研等级须为 0–9");
       if (!input.value) continue;
       const level = Number(input.value);
       if (!Number.isInteger(level) || level < 0 || level > 9) throw new Error("科研等级须为 0–9");
@@ -717,7 +764,7 @@ function request() {
     if (!pretender && selections[side].length && !selections[side].some(pick => pick.excluded.length < pick.units.length)) {
       throw new Error(panel.label + "已移除全部单位，请重新筛选或移除部队来源");
     }
-    body[side] = { nation, picks: selectedPicks(side), research };
+    body[side] = { nation, picks: selectedPicks(side), research, researchEvidence: researchEvidence(panel) };
     if (pretender) body[side].pretender = pretender;
   }
   if (body.player.nation === body.enemy.nation) throw new Error("双方须选择不同的国家");
@@ -1070,8 +1117,10 @@ on(id("load-archive"), "click", async () => {
       status("正在载入历史回合…");
       const keep = [keepIds(), ...[...added.values()].map(t => t.id)].join(",");
       const loaded = await api("archive", null, {path: file, keep});
+      await loadReplayResearch([loaded]);
       if (main !== turns[key]) return;
-      if (JSON.stringify(main.signature) !== JSON.stringify(loaded.signature)) {
+      if (main.signature.campaign !== loaded.signature.campaign ||
+          (!main.map_error && !loaded.map_error && JSON.stringify(main.signature) !== JSON.stringify(loaded.signature))) {
         throw new Error(loaded.filename + " 的游戏、地图或模组与主回合不匹配，未追加文件");
       }
       const existing = [main, ...historyTurns[key]].find(t => t.turn_hash === loaded.turn_hash);
@@ -1081,7 +1130,7 @@ on(id("load-archive"), "click", async () => {
     historyTurns[key].push(...added.values());
     viewing[key] = added.values().next().value;
     await showSource();
-    status(`${armies[key].label}追加了 ${added.size} 个回合，请在「取兵回合」切换并选取部队`);
+    status(`${armies[key].label}追加了 ${added.size} 个回合，缺少地图或 Mod 的回合仅可查看科研`);
     return;
   }
   archives[archiveSide] = path;
@@ -1240,7 +1289,8 @@ on(id("quit"), "click", async () => {
   status("Dom6Tester 已退出，可以关闭此窗口。");
 });
 
-api("settings").then(settings => {
+document.addEventListener("DOMContentLoaded", () => api("settings").then(settings => {
+  new ResizeObserver(() => plane ? fit() : render()).observe(id("viewport"));
   document.documentElement.classList.toggle("local-forest", Boolean(settings.forest));
   flagNations = new Set(settings.flags);
   paths = Object.fromEntries(pathKeys.map(key => [key, settings[key]]));
@@ -1257,4 +1307,4 @@ api("settings").then(settings => {
   options(id("game"), [], "未载入存档");
   showEmpty(error.message);
   status(error.message);
-});
+}));

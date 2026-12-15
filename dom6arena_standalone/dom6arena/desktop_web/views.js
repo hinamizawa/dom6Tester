@@ -51,7 +51,19 @@ function paintChart() {
   }
   ctx.strokeStyle="#8b836c"; ctx.beginPath(); ctx.moveTo(x(index),top); ctx.lineTo(x(index),bottom); ctx.stroke();
   values.forEach((series,side) => {
-    ctx.strokeStyle = ctx.fillStyle = side ? "#9b4a36" : "#295f58";
+    const color = side ? "#9b4a36" : "#295f58";
+    const wash = ctx.createLinearGradient(0,top,0,bottom);
+    wash.addColorStop(0,color+"29");
+    wash.addColorStop(1,color+"00");
+    ctx.fillStyle = wash;
+    ctx.beginPath();
+    ctx.moveTo(x(0),bottom);
+    series.forEach((v,i)=>ctx.lineTo(x(i),y(v)));
+    ctx.lineTo(x(series.length-1),bottom);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.lineJoin = "round";
     ctx.lineWidth=2.4; ctx.setLineDash(side ? [6,4] : []);
     ctx.beginPath(); series.forEach((v,i)=>i ? ctx.lineTo(x(i),y(v)) : ctx.moveTo(x(i),y(v))); ctx.stroke();
     ctx.setLineDash([]);
@@ -62,11 +74,18 @@ function paintChart() {
 }
 on(id("chart-metric"),"change",paintChart);
 on(id("chart-trial"),"input",paintChart);
-on(id("chart-plot"),"pointerdown",event => {
+function probeChart(event) {
   const rect = id("chart-plot").getBoundingClientRect();
   const {left,right} = chartGeometry(rect.width,rect.height);
   const fraction = Math.min(1,Math.max(0,(event.clientX-rect.left-left)/(right-left)));
-  id("chart-trial").value = 1 + Math.round(fraction*(chart.rows.length-1)); paintChart();
+  const trial = 1 + Math.round(fraction*(chart.rows.length-1));
+  if (Number(id("chart-trial").value) === trial) return;
+  id("chart-trial").value = trial;
+  paintChart();
+}
+on(id("chart-plot"),"pointerdown",probeChart);
+on(id("chart-plot"),"pointermove",event => {
+  if (event.pointerType === "mouse") probeChart(event);
 });
 new ResizeObserver(paintChart).observe(id("chart-plot"));
 

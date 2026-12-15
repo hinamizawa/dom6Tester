@@ -66,6 +66,8 @@ def _normalize(rows):
         uid = start + i
         source = row['source_index']
         spec = dict(row['spec'], src_uid=uid)
+        if row.get('deploy_troop'):
+            spec['deploy_uid'] = row['uid']
         unit = gamedata.units()[row['id']]
         com = row.get('com')
         if com:
@@ -85,7 +87,7 @@ def _normalize(rows):
             com = dict(name=unit.name, uid=uid, slots=[EMPTY] * 5, squads=[], tail=bytes(tail))
         if row['mounts']:
             spec.update(master=-2, rider=1)
-        record = dict(uid=uid, type=unit.id, hp=spec.get('hp'), pos=row.get('pos'),
+        record = dict(uid=uid, source_uid=row.get('uid'), type=unit.id, hp=spec.get('hp'), pos=row.get('pos'),
                       report_squad=squad(source, row.get('squad')), com=com, spec=spec)
         if row.get('real_god'):
             record['real_god'] = True
@@ -165,8 +167,14 @@ def check_staged(raw, base, stride, slots, specs, selected, splices, god=None):
     from . import arena_build as build
 
     by_source = {r['uid']: r for r in selected if r is not god}
-    commands = {struct.unpack_from('<I', rec, -build.COM_BODY)[0]: rec[-build.COM_TAIL:]
-                for _, _, rec in splices}
+    roster = {}
+    commands, owners = {}, {}
+    for _, _, rec in splices:
+        commander, *groups = struct.unpack_from('<6I', rec, -build.COM_BODY)
+        commands[commander] = rec[-build.COM_TAIL:]
+        for squad in groups:
+            if squad != EMPTY:
+                owners[squad] = commander if squad not in owners else None
     for off, spec in zip(slots, specs, strict=True):
         if 'src_uid' not in spec:  # explicit reinforcements have no source
             continue
@@ -174,6 +182,14 @@ def check_staged(raw, base, stride, slots, specs, selected, splices, god=None):
         if not row or struct.unpack_from('<H', raw, off + 32)[0] != row['type']:
             raise ValueError('合并后的部队与选择的兵种不一致')
         uid = (off - base) // stride + 1
+        master, = struct.unpack_from('<i', raw, off + 81)
+        # The host may renumber a squad. Keep its identified commander,
+        # ignoring ambiguous squad numbers and reconstructed scout estimates.
+        leader = None
+        if row.get('source_uid') and not row['com'] and row.get('report_squad', EMPTY) != EMPTY:
+            squad, = struct.unpack_from('<I', raw, off + 28)
+            leader = owners.get(squad)
+        roster[uid] = (row['type'], master, leader, spec.get('deploy_uid'))
         actual = commands.get(uid)
         if bool(row['com']) != bool(actual):
             raise ValueError(f'合并后的单位 {uid} 的指挥官身份不一致')
@@ -185,3 +201,47 @@ def check_staged(raw, base, stride, slots, specs, selected, splices, god=None):
                 raise ValueError(f'合并后指挥官 {uid} 的装备, 魔法或脚本不一致')
     if by_source:
         raise ValueError('缺少选中的单位, 请重新读取来源')
+    return roster
+
+
+def check_prepared(save, result):
+    """Confirm merged bodies, command links and mounts survived the preparation turn.
+
+    Roster rows use arena IDs now. Retain only explicit deployment choices
+    for the worker and its compact result, not the entire unit table.
+    """
+    from . import arena_build as build
+
+    rosters = result.pop('staged_rosters', {})
+    deployed = {'player': [], 'enemy': []}
+    if not any(rosters.values()):
+        return deployed
+    raw = (save / 'ftherlnd').read_bytes()
+    table = build._ftherlnd_unit_table(raw)
+    if table is None:
+        raise ValueError('无法核实准备回合的部队名单')
+    base, stride, count = table
+    led = {}
+    for side, roster in rosters.items():
+        nation = result[f'{side}_nation']
+        province = result[f'{side}_province']
+        for uid, (kind, master, leader, source_uid) in roster.items():
+            off = base + (uid - 1) * stride
+            if (not 1 <= uid <= count
+                    or struct.unpack_from('<I', raw, off)[0] != uid
+                    or struct.unpack_from('<H', raw, off + 32)[0] != kind
+                    or struct.unpack_from('<H', raw, off + 36)[0] != province
+                    or struct.unpack_from('<H', raw, off + 64)[0] != nation):
+                raise ValueError(f'准备回合后未找到国家 {nation} 的所选单位 {uid} (兵种 {kind})')
+            if master > 0 and struct.unpack_from('<i', raw, off + 81)[0] != master:
+                raise ValueError(f'准备回合后坐骑 {uid} 与骑手不匹配')
+            if leader is not None:
+                if leader not in led:
+                    command = build._find_com(raw, *table, leader)
+                    led[leader] = set(command[4]) - {EMPTY} if command else set()
+                squad, = struct.unpack_from('<I', raw, off + 28)
+                if squad not in led[leader]:
+                    raise ValueError(f'准备回合后士兵 {uid} 已脱离指挥官 {leader} 的小队，请检查编队')
+            if source_uid is not None:
+                deployed[side].append(dict(source_uid=source_uid, uid=uid, type=kind))
+    return deployed

@@ -31,6 +31,10 @@ SETTINGS_PATH = PROJECT / "desktop_settings.json"
 ASSETS = {
     "": ("index.html", "text/html; charset=utf-8"),
     "app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "research.js": ("research.js", "text/javascript; charset=utf-8"),
+    "map-tools.js": ("map-tools.js", "text/javascript; charset=utf-8"),
+    "research.css": ("research.css", "text/css; charset=utf-8"),
+    "roster.css": ("roster.css", "text/css; charset=utf-8"),
     "options.js": ("options.js", "text/javascript; charset=utf-8"),
     "roster.js": ("roster.js", "text/javascript; charset=utf-8"),
     "equipment.js": ("equipment.js", "text/javascript; charset=utf-8"),
@@ -291,6 +295,10 @@ def checked_picks(info, picks):
         seen.add(identity)
         if not isinstance(pick.get("excluded", []), list) or not all(isinstance(k, str) for k in pick.get("excluded", [])):
             raise ValueError("移除名单无效")
+        troops = pick.get("deployTroops", [])
+        if (not isinstance(troops, list) or any(not isinstance(k, str) for k in troops)
+                or len(troops) != len(set(troops)) or not isinstance(pick.get("rosterHash", ""), str)):
+            raise ValueError("参战名单无效")
         if pick.get("phase") not in ("before", "after"):
             raise ValueError("战报时间无效")
         land = info["provinces"].get(str(province), {})
@@ -334,6 +342,8 @@ class Handler(BaseHTTPRequestHandler):
                 right = self.server.turns[data.get("enemy_id", data["id"])]
             except KeyError:
                 raise ValueError("回合选择已过期，请重新读取") from None
+        if left[1].get("map_error") or right[1].get("map_error"):
+            raise ValueError("仅可查看科研，请补齐地图和 Mod 后重新载入")
         compatible_sources(left[1]["signature"], right[1]["signature"])
         if left[0] == right[0] and left[1]["turn_hash"] != right[1]["turn_hash"]:
             raise ValueError("同一路径的回合已被改写，请重新读取或选择独立的历史文件")
@@ -358,6 +368,8 @@ class Handler(BaseHTTPRequestHandler):
                         path, meta = self.server.turns[token]
                 else:
                     path, meta = main, info
+                if meta.get("map_error"):
+                    raise ValueError("缺少地图或 Mod 的历史回合仅可查看科研")
                 compatible_sources(info["signature"], meta["signature"])
                 index = next((i for i, (p, _) in enumerate(sources) if p == path), len(sources))
                 if index == len(sources):
@@ -581,6 +593,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(self.server.apply_paths(data))
             elif action == "archive":
                 self.inspect_turn(entered_path(data["path"]), archive=True, keep=data.get("keep"))
+            elif action == "research":
+                # Resolve only a previously inspected turn. The checkbox is
+                # opt-in, so ordinary inspect requests never parse replay levels.
+                with self.server.state_lock:
+                    path, info = self.server.turns[data["id"]]
+                child = subprocess.run(command("research", path, info["turn_hash"]), cwd=PROJECT,
+                                       encoding="utf-8", errors="replace", capture_output=True, timeout=60)
+                if child.returncode:
+                    raise ValueError(child.stderr.splitlines()[-1] if child.stderr else "读取回放科研失败")
+                self.reply(json.loads(child.stdout))
             elif action == "pick-path":
                 lock = self.server.picker_lock
                 if not lock.acquire(blocking=False):

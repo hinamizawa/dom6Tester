@@ -79,17 +79,22 @@ def preview(turn, query, engine=None):
         group = placements([(god["id"], dict(god["com"], name=god["commander"], deploy=True), None)],
                            0, god["province"], side == query["attacker"])
         return {side: [dict(group, pretender=True)], "stale_orders": stale_orders}
+    orders_hash = hashlib.sha256(orders).hexdigest() if orders else None
     if "describe" in query:
-        return {"units": roster.describe(raw, query["describe"], orders), "stale_orders": stale_orders}
+        pick = query["describe"]
+        fingerprint = roster.fingerprint(pick, query["hash"], orders_hash)
+        return {"units": roster.describe(raw, pick, orders), "rosterHash": fingerprint, "stale_orders": stale_orders}
     result = {"stale_orders": stale_orders}
     for side in ("player", "enemy"):
         sources = []
         for pick in query[side]:
             province = pick["province"]
+            roster.fingerprint(pick, query["hash"], orders_hash if side == "player" else None)
             rows = roster.records(raw, pick, orders if side == "player" else None)
             excluded, = roster.exclusions([pick], [rows], [0])
             kept = [row for row in rows if row["key"] not in excluded
                     and ("_god_uid" not in pick or row["uid"] != pick["_god_uid"])]
+            chosen = roster.troop_choices(pick, kept)
             edits = {edit["uid"] for edit in pick.get("adjustments", []) if edit.get("deploy")}
             for row in kept:
                 if row.get("com") and row["uid"] in edits:
@@ -97,7 +102,7 @@ def preview(turn, query, engine=None):
             if pick["kind"] == "scout" and not any("spec" in row for row in rows):
                 sources.append(dict(province=province, scout=True, marks=[], unknown=len(kept)))
                 continue
-            records = [(row["id"], row["com"], row["squad"]) for row in kept]
+            records = []
             # The independent marker already represents the god. Still group
             # troops from its own current province under its original orders.
             if pick.get("_god_current") and any(row["uid"] == pick["_god_uid"]
@@ -105,6 +110,21 @@ def preview(turn, query, engine=None):
                 god = participants.current_god(raw, pick["nation"], orders if side == "player" else None)
                 records.append((god["id"], dict(god["com"], name=god["commander"],
                                                 deploy=True, separate_mark=True), None))
-            sources.append(dict(province=province, **placements(records, 0, province, side == query["attacker"])))
+            attacking = side == query["attacker"]
+            owned = {slot for _, com, _ in records for slot in com["squads"]}
+            owned.update(slot for row in kept if row.get("com") for slot in row["com"]["squads"])
+            forced = 0
+            for row in kept:
+                squad = row["squad"]
+                if attacking and row["key"] in chosen and squad not in owned:
+                    # A loose soldier has no source position to draw.
+                    forced += 1
+                    continue
+                if squad is None and row["uid"] and not row["commander"]:
+                    squad = 0xffffffff
+                records.append((row["id"], row["com"], squad))
+            placement = placements(records, 0, province, attacking)
+            placement["unplaced"] += forced
+            sources.append(dict(province=province, **placement))
         result[side] = sources
     return result

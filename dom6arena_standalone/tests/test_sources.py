@@ -42,6 +42,13 @@ class SourceTests(unittest.TestCase):
             self.turns[name] = path, info
         self.ids = dict(id='current', enemy_id='previous')
 
+    def test_research_only_turn_cannot_be_used_as_a_battle_source(self):
+        for key in ('current', 'previous', 'oldest'):
+            info = self.turns[key][1]
+            with self.subTest(key=key), patch.dict(info, map_error='missing', signature={'campaign': 'test'}):
+                with self.assertRaisesRegex(ValueError, '科研'):
+                    self.handler.selection(self.ids, dict(player=[pick('oldest')], enemy=[]))
+
     def test_multiple_native_paths_include_spaces_and_non_ascii(self):
         paths = [str(self.root / 'old turns' / '我方.trn'), str(self.root / 'new.trn')]
         process = SimpleNamespace(returncode=0, stdout=json.dumps(paths) + '\n')

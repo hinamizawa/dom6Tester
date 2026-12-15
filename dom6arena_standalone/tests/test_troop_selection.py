@@ -1,0 +1,223 @@
+"""Explicit deployment, roster identity and linked riders without any game assets."""
+
+from hashlib import sha256
+from pathlib import Path
+import struct
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from dom6arena import arena_build as build, combined, deployment, desktop_backend as backend
+from dom6arena import equipment, research, roster, savecrc
+
+
+def record(uid, *, squad=None, leader=False, spell=0):
+    com = None
+    if leader:
+        tail = bytearray(build.COM_TAIL)
+        struct.pack_into("<H", tail, build.T_SPELL_SCRIPTS, spell)
+        slots = [backend.EMPTY] * 5
+        if squad is not None:
+            slots[2] = squad
+        com = dict(name="Iris", tail=bytes(tail), slots=slots,
+                   squads=[squad] if squad is not None else [])
+    row = roster._row(251 if leader else 33, f"u{uid}", uid, com, None if leader else squad)
+    return dict(row, com=com, mounts=[], spec={"type": row["id"]})
+
+
+class TroopSelectionTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.turn = self.root / "test.trn"
+        self.raw = research.TURN_MAGIC + bytes(4) + struct.pack("<5I8x", 641, 8, 1, 42, 14) + b"GameO"
+        self.turn.write_bytes(self.raw)
+        self.pick = dict(kind="own", copy="own", phase="before", nation=14, province=4)
+        self.digest = sha256(self.raw).hexdigest()
+
+    def test_two_reports_in_one_national_file_are_not_two_views(self):
+        self.turn.write_bytes(savecrc.fix(self.raw + bytes(2)))
+        outcome = SimpleNamespace(attacker_id=14, defender_id=12, province=4, winner_id=14)
+        report = dict(attacker=14, defender=12, vcr=0, bcd=10, start_commanders={14: {251: 1}})
+        with patch.object(backend.battlelog, "scan", return_value=SimpleNamespace(battles=[outcome])), \
+                patch.object(backend.trn_parse, "battle_reports", return_value=[report, report]), \
+                patch.object(build, "_scan_vcr_snapshots", return_value={1: dict(province=4)}):
+            with self.assertRaisesRegex(ValueError, "攻守双方"):
+                backend.read_result(self.root, "", 14, 12, 4, {1}, 1)
+
+    def test_fingerprint_checks_main_orders_but_ignores_them_for_reports_and_archives(self):
+        orders = self.turn.with_suffix(".2h")
+        orders.write_bytes(self.raw[:18] + bytes(4) + self.raw[22:])
+        own = dict(self.pick, file_index=0)
+        report = dict(self.pick, kind="battle", seq=1, seed=34, copy="attacker")
+        own["rosterHash"] = roster.fingerprint(own, self.digest, sha256(orders.read_bytes()).hexdigest())
+        report["rosterHash"] = roster.fingerprint(report, self.digest)
+        enemy = dict(self.pick, file_index=1, rosterHash=roster.fingerprint(self.pick, self.digest))
+        req = dict(player={"picks": [own, report]}, enemy={"picks": [enemy]})
+
+        def stage(name):
+            folder = self.root / name
+            folder.mkdir()
+            backend.stage_inputs(req, self.turn, self.turn, folder, None)
+            self.assertFalse(list(folder.rglob("*.2h")))
+
+        with patch.object(backend, "map_assets", return_value=[]), patch.object(backend, "source_mods", return_value=[]):
+            stage("current")
+            orders.write_bytes(orders.read_bytes() + b"updated")
+            with self.assertRaisesRegex(ValueError, "命令已变更"):
+                stage("updated")
+            req["use_orders"] = False
+            own["rosterHash"] = enemy["rosterHash"]
+            stage("archive")
+        with self.assertRaises(ValueError):
+            roster.fingerprint(dict(report, phase="after"), self.digest)
+
+    def test_fingerprint_tracks_the_correct_turn_when_filenames_match(self):
+        old = self.root / "old" / self.turn.name
+        old.parent.mkdir()
+        old.write_bytes(self.raw[:14] + struct.pack("<I", 7) + self.raw[18:])
+        digest = sha256(old.read_bytes()).hexdigest()
+        pick = dict(self.pick, file_index=2, rosterHash=roster.fingerprint(self.pick, digest))
+        req = dict(player={"picks": [pick]}, enemy={}, additional_sources=[dict(path=str(old), hash=digest)])
+        with patch.object(backend, "map_assets", return_value=[]), patch.object(backend, "source_mods", return_value=[]):
+            backend.stage_inputs(req, self.turn, self.turn, self.root, None)
+            pick["file_index"] = 0
+            second = self.root / "second"
+            second.mkdir()
+            with self.assertRaisesRegex(ValueError, "命令已变更"):
+                backend.stage_inputs(req, self.turn, self.turn, second, None)
+
+    def test_formation_membership_uses_squads_even_without_scripted_spells(self):
+        rows = [record(1, leader=True, squad=21), record(2, squad=21),
+                record(3, leader=True, spell=40), record(4, squad=44)]
+        with patch.object(roster, "records", return_value=rows), patch.object(equipment, "describe", return_value={}):
+            units = roster.describe(self.raw, self.pick)
+        self.assertEqual([u["formed"] for u in units], [True, True, False, False])
+        self.assertEqual((units[1]["leader"], units[1]["slot"]), ("u1", 3))
+        self.assertEqual([u["spells"] for u in units], [0, None, 1, None])
+
+    def test_preview_distinguishes_held_and_explicitly_deployed_soldiers(self):
+        rows = [record(1, leader=True, squad=21), record(2, squad=21), record(3)]
+        pick = dict(self.pick, excluded=["u1"])
+        query = dict(attacker="enemy", hash=self.digest, planes=[(1, 7)], player=[], enemy=[pick], use_orders=False)
+        with patch.object(backend, "source_mods", return_value=[]), patch.object(deployment.moddata, "apply"), \
+                patch.object(deployment.trn_parse, "set_map_provinces"), patch.object(roster, "records", return_value=rows):
+            pick["rosterHash"] = deployment.preview(self.turn, dict(query, describe=pick))["rosterHash"]
+            self.assertEqual(deployment.preview(self.turn, query)["enemy"][0]["held"], 2)
+            pick["deployTroops"] = ["u2"]
+            group, = deployment.preview(self.turn, query)["enemy"]
+            self.assertEqual((group["held"], group["unplaced"]), (1, 1))
+            pick["rosterHash"] = "stale"
+            with self.assertRaisesRegex(ValueError, "命令已变更"):
+                deployment.preview(self.turn, query)
+
+    def test_excluded_duplicated_anonymous_or_superseded_choices_never_transfer(self):
+        unit = record(1)
+        for keys in (["u99"], ["u1", "u1"], ["u2"], ["a3"], "u1", [1]):
+            with self.subTest(keys=keys), self.assertRaises(ValueError):
+                roster.troop_choices({"deployTroops": keys}, [unit, record(2, leader=True), dict(unit, uid=None, key="a3")])
+        pick = dict(self.pick, _source=str(self.turn), deployTroops=["u1"])
+        with patch.object(roster, "records", return_value=[unit]):
+            for picks in ([dict(pick, excluded=["u1"])], [dict(pick, deployTroops=[]), pick]):
+                with self.assertRaises(ValueError):
+                    roster.prepare(picks, 14)
+            rows, _ = roster.prepare([pick], 14)
+            self.assertEqual(combined._normalize(rows)[0]["spec"]["deploy_uid"], 1)
+
+    def test_deploy_only_selected_riders_with_mounts_and_a_real_commander(self):
+        # One leader, an unassigned rider, its mount, an unassigned troop, a placeholder.
+        raw = bytearray(build.STRIDE * 5)
+        for uid in range(1, 6):
+            off = (uid - 1) * build.STRIDE
+            struct.pack_into("<IHHH", raw, off + 28, backend.EMPTY, 33, 11, 4)
+            struct.pack_into("<H", raw, off + 64, 14)
+            struct.pack_into("<i", raw, off + 81, 2 if uid == 3 else -1)
+        for uid in (1, 5):
+            raw += build._com_record(uid + 30, "Iris", uid, [], bytes(build.COM_TAIL))
+        raw += bytes(8)
+        world = self.root / "ftherlnd"
+        world.write_bytes(raw)
+        with patch.object(build, "_ftherlnd_unit_table", return_value=(0, build.STRIDE, 5)):
+            for leaders, troops in (([], [2]), ([5], [2]), ([1], [1]), ([1], [3]), ([1], [9])):
+                with self.subTest(leaders=leaders, troops=troops), self.assertRaises(ValueError):
+                    backend.deploy(self.root, 14, 4, 3, 5, leaders, troops)
+                self.assertEqual(world.read_bytes(), raw)
+            self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, [1], [2]), ({1, 2, 3}, 1, 2))
+            self.assertEqual([struct.unpack_from("<H", world.read_bytes(), i * build.STRIDE + 36)[0]
+                              for i in range(5)], [3, 3, 3, 4, 4])
+
+    def test_filtered_ordinary_pretender_leads_its_squad_after_renumbering(self):
+        # Choosing a god's province and removing a soldier selects the god
+        # through the ordinary roster, without an independent or gear edit.
+        god = dict(record(9, leader=True, squad=4), id=156, spec={"type": 156})
+        pick = dict(self.pick, _source=str(self.turn), excluded=["u11"])
+        side = dict(nation=14, _battle_report_picks=[pick])
+        with patch.object(roster, "records", return_value=[god, record(10, squad=4), record(11)]):
+            rows, _ = combined.prepare(side, self.turn)
+        leader, soldier = rows
+        self.assertIsNone(leader["pos"])
+        self.assertNotIn("intent", leader)
+        placeholder = build._player_placeholder(1, None, leader)
+        self.assertIsNone(placeholder)
+        self.assertEqual(build._player_placeholder(1, None, None), 1)
+        self.assertIsNone(build._player_placeholder(1, god, None))
+
+        raw = bytearray(2 * build.STRIDE)
+        for uid, row in enumerate(rows, 1):
+            off = (uid - 1) * build.STRIDE
+            struct.pack_into("<I", raw, off, uid)
+            struct.pack_into("<IHHH", raw, off + 28, backend.EMPTY, row["type"], 11, 4)
+            struct.pack_into("<H", raw, off + 64, 14)
+        groups = combined.assign_god_squads(raw, 0, build.STRIDE, 2, leader["com"],
+                                            [dict(soldier, report_index=0)], [build.STRIDE])
+        com = build._com_record(30, "Iris", 1, groups, leader["com"]["tail"])
+        staged = combined.check_staged(raw, 0, build.STRIDE, [build.STRIDE], [soldier["spec"]],
+                                       rows, [(0, 0, com)], leader)
+        result = dict(staged_rosters={"player": staged}, player_nation=14, player_province=4)
+        world = self.root / "ftherlnd"
+        with patch.object(build, "_ftherlnd_unit_table", return_value=(0, build.STRIDE, 2)):
+            # Both the unit and command now refer to squad 42.
+            struct.pack_into("<I", raw, build.STRIDE + 28, 42)
+            renumbered = build._com_record(30, "Iris", 1, [42], leader["com"]["tail"])
+            world.write_bytes(raw + renumbered + bytes(8))
+            combined.check_prepared(self.root, result.copy())
+            self.assertEqual(backend.deploy(self.root, 14, 4, 3, placeholder), ({1, 2}, 1, 0))
+
+            # An unedited god whose last soldier became detached must not
+            # silently leave the attack, or attack alone without consent.
+            struct.pack_into("<I", raw, build.STRIDE + 28, backend.EMPTY)
+            world.write_bytes(raw + renumbered + bytes(8))
+            with self.assertRaisesRegex(ValueError, "脱离"):
+                combined.check_prepared(self.root, result.copy())
+            with self.assertRaisesRegex(ValueError, "没有编队"):
+                backend.deploy(self.root, 14, 4, 3, placeholder)
+            self.assertEqual(backend.deploy(self.root, 14, 4, 3, placeholder, [1]), ({1}, 1, 1))
+
+    def test_after_host_check_preserves_arena_and_source_ids_and_rejects_lost_mount(self):
+        rider = dict(record(41), mounts=[dict(type=3516)], source_index=0, deploy_troop=True)
+        rows = combined._normalize([rider])
+        specs = [row["spec"] for row in rows]
+        slots = [0, build.STRIDE]
+        raw = bytearray(2 * build.STRIDE)
+        for uid, off in enumerate(slots, 1):
+            struct.pack_into("<I", raw, off, uid)
+            struct.pack_into("<HHH", raw, off + 32, specs[uid - 1]["type"], 11, 4)
+            struct.pack_into("<H", raw, off + 64, 14)
+        build._apply_master_chain(raw, slots, specs)
+        roster_map = combined.check_staged(raw, 0, build.STRIDE, slots, specs, rows, [])
+        result = dict(staged_rosters={"enemy": roster_map}, enemy_nation=14, enemy_province=4)
+        world = self.root / "ftherlnd"
+        with patch.object(build, "_ftherlnd_unit_table", return_value=(0, build.STRIDE, 2)):
+            world.write_bytes(raw)
+            deployed = combined.check_prepared(self.root, result.copy())
+            self.assertEqual(deployed, {"player": [], "enemy": [dict(uid=1, source_uid=41, type=33)]})
+            struct.pack_into("<i", raw, build.STRIDE + 81, -1)
+            world.write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, "坐骑"):
+                combined.check_prepared(self.root, result.copy())
+            struct.pack_into("<H", raw, 36, 9)
+            world.write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, "所选单位"):
+                combined.check_prepared(self.root, result.copy())

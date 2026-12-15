@@ -4689,6 +4689,11 @@ def _archive_source_trns(player_cfg: dict, enemy_cfg: dict, save_dir: Path,
     return folder
 
 
+def _player_placeholder(uid, source_record, roster_god):
+    """A filtered roster can include an unedited god without a primary turn offset."""
+    return uid if source_record is None and roster_god is None else None
+
+
 def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -> dict:
     if not _apply_side_picks(cfg):
         if not _apply_side_battles(cfg):
@@ -5744,10 +5749,10 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
 
     # A forged pretender would join the defense simply by standing in the
     # battlefield. Leave unselected defending gods at their own capital.
+    player_placeholder = _player_placeholder((p_god - base) // stride + 1, src_god_rec, player_report_god)
     player_god_prov = player_prov
     if 'defender' in field:
-        if (field['defender'] == own_nation and src_god_rec is None
-                and player_report_god is None and not player_pretender):
+        if field['defender'] == own_nation and player_placeholder is not None and not player_pretender:
             player_god_prov = player_start
             struct.pack_into('<HH', raw, p_god + 36, player_start, player_start)
         if (field['defender'] == enemy_nation.id and enemy_god_index is None
@@ -6774,14 +6779,15 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
 
     from . import participants
     selections = {'player': [], 'enemy': []}
+    staged_rosters = {}
     if selected_player is not None:
-        combined.check_staged(raw, base, stride, p_slots, src_specs, selected_player,
-                              com_splices, player_report_god)
+        staged_rosters['player'] = combined.check_staged(
+            raw, base, stride, p_slots, src_specs, selected_player, com_splices, player_report_god)
         selections['player'] = participants.bind(selected_player, player_report_god, p_god,
                                                  p_slots, src_specs, base, stride)
     if enemy_cfg.get('_combine'):
-        combined.check_staged(raw, base, stride, e_slots, enemy_specs, enemy_report_records,
-                              com_splices, enemy_report_god)
+        staged_rosters['enemy'] = combined.check_staged(
+            raw, base, stride, e_slots, enemy_specs, enemy_report_records, com_splices, enemy_report_god)
         selections['enemy'] = participants.bind(enemy_report_records, enemy_report_god, e_god,
                                                 e_slots, enemy_specs, base, stride)
 
@@ -6915,12 +6921,11 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None) -
         'enemy_nation': enemy_nation.id,
         'source_nation': source_nation,
         'participants': selections,
+        'staged_rosters': staged_rosters,
         'player_province': player_prov,
         'enemy_province': enemy_prov,
         'placeholder_gods': {
-            own_nation: ((p_god - base) // stride + 1
-                         if src_god_rec is None and not (player_report_god and player_report_god.get('intent'))
-                         else None),
+            own_nation: player_placeholder,
             enemy_nation.id: (e_god - base) // stride + 1 if enemy_god_index is None else None,
         },
         # Use the final specs supplied to _write_nation_army on both sides.
@@ -7069,6 +7074,7 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
             only = any(cfg.get(side, {}).get('pd_only')
                        for side in ('player', 'enemy'))
             defense.prepare(save, field, only)
+        result['deployed_troops'] = combined.check_prepared(save, result)
         assumptions.finalize(save, result)
         if any(result.get('participants', {}).values()):
             from . import participants

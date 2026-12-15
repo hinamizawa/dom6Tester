@@ -5,20 +5,28 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dom6Tester</title>
   <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="research.css">
+  <link rel="stylesheet" href="roster.css">
   <script defer src="options.js"></script>
   <script defer src="equipment.js"></script>
   <script defer src="roster.js"></script>
   <script defer src="app.js"></script>
+  <script defer src="research.js"></script>
+  <script defer src="map-tools.js"></script>
   <script defer src="views.js"></script>
 </head>
 <body>
 <header class="masthead"><div class="heading-lockup">
   <span class="standard" aria-hidden="true">✦</span><div><div class="brand">DOM6TESTER</div><h1>战争推演室</h1></div></div>
-  <nav aria-label="工作区"><a href="#workspace">战场配置</a><a href="#reports">战报簿</a></nav>
+  <nav aria-label="工作区"><a href="#workspace">战场配置</a><a href="#reports">战报簿</a>
+    <button id="open-research" type="button" aria-haspopup="dialog" disabled>诸国科研</button>
+    <label class="replay-option" title="可能含未参战国家的科研，请遵守多人局约定"><input type="checkbox" id="replay-research" autocomplete="off">读取回放科研</label>
+  </nav>
 </header>
 <div class="top">
   <div class="turn-row">
     <label>我方来源 <select id="game" aria-label="我方存档" disabled><option>正在扫描存档…</option></select></label>
+    <button type="button" id="find-game" aria-haspopup="dialog" disabled>查找存档</button>
     <select id="turn" aria-label="我方回合文件" disabled><option>选择回合</option></select>
     <button id="archive" type="button">历史文件</button>
     <button id="reload" type="button">重新读取</button>
@@ -27,11 +35,18 @@
   <button id="settings" type="button" disabled>路径设置</button>
   <div class="turn-row" id="enemy-row" hidden>
     <label>敌方来源 <select id="enemy-game" aria-label="敌方存档" disabled></select></label>
+    <button type="button" id="enemy-find-game" aria-haspopup="dialog" disabled>查找存档</button>
     <select id="enemy-turn" aria-label="敌方回合文件" disabled></select>
     <button id="enemy-archive" type="button">历史文件</button>
     <button id="enemy-reload" type="button">重新读取</button>
   </div>
 </div>
+<dialog id="game-library" aria-labelledby="library-title">
+  <header class="bar"><h2 id="library-title">查找存档</h2><button type="button" id="close-library">关闭</button></header>
+  <input type="search" id="filter-games" aria-label="查找存档或回合文件" placeholder="输入存档名或回合文件名" autocomplete="off">
+  <small id="library-count" role="status"></small>
+  <div id="campaigns"></div>
+</dialog>
 <dialog id="archive-dialog" aria-labelledby="archive-title">
   <h2 id="archive-title">选择历史回合</h2>
   <p>只读取 .trn 和必要的地图、模组。历史回合不读取 .2h 命令。</p>
@@ -44,7 +59,21 @@
 </dialog>
 <main id="workspace">
   <section class="map-area" aria-label="战役地图">
-    <div class="panel-heading"><h2>战役地图</h2><span id="view-turn" class="hint"></span><button id="preview" type="button" disabled>预览布阵</button></div>
+    <div class="panel-heading"><h2>战役地图</h2><span id="view-turn" class="hint"></span>
+      <details id="map-layers">
+        <summary>图层</summary>
+        <div>
+          <label><input type="checkbox" id="layer-own" checked>当前视角的军队</label>
+          <label><input type="checkbox" id="layer-scout" checked>侦察估计</label>
+          <label><input type="checkbox" id="layer-report" checked>战报</label>
+          <label><input type="checkbox" id="layer-selected" checked>已选部队来源</label>
+          <label><input type="checkbox" id="layer-flags" checked>国家旗帜</label>
+          <label><input type="checkbox" id="layer-ids" checked>省份编号</label>
+          <small>圆点大小表示兵力范围，悬停查看详情。</small>
+        </div>
+      </details>
+      <button id="preview" type="button" disabled>预览布阵</button>
+    </div>
     <div class="bar map-toolbar">
       <select id="planes" aria-label="地图位面" disabled></select>
       <label class="map-view">着色
@@ -67,17 +96,21 @@
     </div>
     <div id="viewport">
       <canvas id="map" aria-label="可点击的省份地图"></canvas>
+      <div id="map-tip" hidden></div>
       <p id="empty">正在扫描 Dominions 6 存档…</p>
     </div>
     <div class="map-info">
       <span id="province">点选地图上的省份</span>
-      <span class="hint">滚轮缩放 · 拖动平移</span>
+      <span class="hint">悬停查看 · 滚轮缩放 · 拖动平移</span>
     </div>
     <div id="map-key" class="map-key" hidden>
       <ul id="map-legend" aria-label="地图着色图例"></ul>
       <ul class="map-selection-key" aria-label="部队标记">
-        <li><span class="map-swatch player-mark"></span>我方已选</li>
-        <li><span class="map-swatch enemy-mark"></span>敌方已选</li>
+        <li data-layer="own"><span class="map-force"></span>当前军队</li>
+        <li data-layer="scout"><span class="map-force scout"></span>侦察估计</li>
+        <li data-layer="report"><span class="map-report"></span>战报</li>
+        <li data-layer="selected"><span class="map-swatch player-mark"></span>我方已选</li>
+        <li data-layer="selected"><span class="map-swatch enemy-mark"></span>敌方已选</li>
       </ul>
     </div>
     <fieldset class="source-picker">
@@ -193,6 +226,9 @@
     <input id="roster-query" type="search" aria-label="查找参战单位" placeholder="名称、兵种编号或单位 ID" autocomplete="off">
     <select id="roster-role" aria-label="单位类别">
       <option value="">全部单位</option>
+      <option value="formed">原有编队</option>
+      <option value="standalone">未带兵指挥官</option>
+      <option value="loose">未编队士兵</option>
       <option value="commander">指挥官</option>
       <option value="edited">已调整装备或出战</option>
       <option value="troop">士兵</option>
@@ -203,16 +239,23 @@
     <select id="roster-squad" aria-label="小队"></select>
   </div>
   <div class="bar roster-actions">
+    <button type="button" id="roster-view">逐个选择</button>
     <button type="button" id="roster-include">勾选匹配项</button>
     <button type="button" id="roster-exclude">排除匹配项</button>
+    <button type="button" id="roster-formed" title="仅保留本来源里原有编队的指挥官及其部队，作用于所有页">只选编队</button>
     <button type="button" id="roster-restore">全部恢复</button>
   </div>
+  <small id="roster-scope"></small>
   <div id="roster-list" role="group" aria-label="勾选保留的单位"></div>
   <div class="bar" id="roster-pages" hidden>
     <button type="button" id="roster-prev">上一页</button>
     <span id="roster-page"></span>
     <button type="button" id="roster-next">下一页</button>
   </div>
+  <label id="roster-deploy-row" hidden>
+    <input type="checkbox" id="roster-deploy">
+    <span id="roster-deploy-label"></span>
+  </label>
   <div id="roster-note" class="hint"></div>
   <div class="bar roster-actions">
     <span id="roster-count" role="status"></span>

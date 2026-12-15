@@ -1,4 +1,4 @@
-"""Read or set per-nation research in generated Dominions 6 arena saves.
+"""Read research from national turns and replays, or set it in generated arenas.
 
 Use Debug6_normal_research.dm. Set levels before the arena's preparation
 turn, then allow that turn to regenerate the spell list before the battle.
@@ -9,6 +9,7 @@ regenerates the list.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import struct
@@ -27,6 +28,7 @@ ALIASES = dict(zip(("conj", "alt", "evo", "cons", "enc", "thau", "blood"), SCHOO
 TURN_MAGIC = b"\x01\x02\x04DOM"
 SPELL_LIST_END = b"\xff\xff"
 VECTOR_END = b"\xff\xff\xff\xff"
+REPLAY_TABLE_START = VECTOR_END + struct.pack("<I", 0)
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,39 @@ def file_nation(raw: bytes) -> int:
     return struct.unpack_from("<i", raw, 26)[0]
 
 
+def _read_record(raw: bytes, start: int, limit: int) -> ResearchRecord | None:
+    """Decode one nation, stopping before the next ID or the table terminator."""
+    cursor = start + 4
+    spells = []
+    for _ in range(2000):
+        if cursor + 2 > limit:
+            return None
+        spell, = struct.unpack_from("<H", raw, cursor)
+        cursor += 2
+        if spell == 0xFFFF:
+            break
+        if not 0 < spell < 10000:
+            return None
+        spells.append(spell)
+    else:
+        return None
+
+    if cursor + 94 > limit or raw[cursor + 88] != 2:
+        return None
+    levels = struct.unpack_from("<8H", raw, cursor)
+    if max(levels) > 9 or levels[-1] != 0:
+        return None
+    count, = struct.unpack_from("<b", raw, cursor + 89)
+    tail = cursor + 90
+    if count < 0:
+        count, = struct.unpack_from("<H", raw, tail)
+        tail += 2
+    end = tail + count * 2
+    if count > 1000 or end + 4 > limit:
+        return None
+    return ResearchRecord(start, cursor, end, levels[:7], tuple(spells))
+
+
 def find_turn_research(raw: bytes) -> ResearchRecord:
     """Read the player's private research vector in a national .trn."""
     nation = file_nation(raw)
@@ -70,50 +105,71 @@ def find_turn_research(raw: bytes) -> ResearchRecord:
 
     candidates = []
     marker = struct.pack("<I", nation)
-    # Battle replays also serialize the two nations' research. The player's
-    # authoritative turn record precedes the first replay.
+    # Only the private record preceding the replays may be used by set_levels.
     replay_start = raw.find(trn_parse.VCR_MAGIC)
-    own_turn = raw if replay_start < 0 else raw[:replay_start]
-    for match in re.finditer(re.escape(marker), own_turn):
-        start = match.start()
-        cursor = start + 4
-        spells = []
-        for _ in range(2000):
-            if cursor + 2 > len(raw):
-                break
-            spell, = struct.unpack_from("<H", raw, cursor)
-            cursor += 2
-            if spell == 0xFFFF:
-                if cursor + 94 > len(raw) or raw[cursor + 88] != 2:
-                    break
-                levels = struct.unpack_from("<8H", raw, cursor)
-                if max(levels) > 9 or levels[-1] != 0:
-                    break
-                count, = struct.unpack_from("<b", raw, cursor + 89)
-                tail = cursor + 90
-                if count < 0:
-                    count, = struct.unpack_from("<H", raw, tail)
-                    tail += 2
-                end = tail + count * 2
-                if count <= 1000 and raw[end:end + 4] == VECTOR_END:
-                    candidates.append(ResearchRecord(start, cursor, end, levels[:7], tuple(spells)))
-                break
-            if not 0 < spell < 10000:
-                break
-            spells.append(spell)
+    limit = len(raw) if replay_start < 0 else replay_start
+    for match in re.compile(re.escape(marker)).finditer(raw, 0, limit):
+        record = _read_record(raw, match.start(), limit)
+        if record and raw[record.end:record.end + 4] == VECTOR_END:
+            candidates.append(record)
     if len(candidates) != 1:
         raise ValueError(f"nation {nation}: expected one research record, found {len(candidates)}")
     return candidates[0]
 
 
-def available_turn_levels(turn: Path, raw: bytes) -> dict[int, dict]:
-    """Research in national files for the same game and turn as the selected view."""
+def _replay_table(raw: bytes, pos: int, limit: int) -> dict[int, tuple[int, ...]]:
+    """A v4 replay carries a single ordered table, including special nations 0–4."""
+    levels = {}
+    previous = -1
+    while pos + 4 <= limit:
+        nation, = struct.unpack_from("<i", raw, pos)
+        if nation == -1:
+            return levels
+        if not previous < nation < 500 or (previous < 4 and nation != previous + 1):
+            break
+        record = _read_record(raw, pos, limit)
+        if record is None:
+            break
+        if nation >= 5:
+            levels[nation] = record.levels
+        pos, previous = record.end, nation
+    return {}
+
+
+def _replay_snapshots(raw: bytes, owner: int):
+    """Only inspect complete, unambiguous tables within a validated .trn."""
+    for number, (start, end) in enumerate(trn_parse.vcr_ranges(raw), 1):
+        header = start + len(trn_parse.VCR_MAGIC)
+        if header + 16 > end or struct.unpack_from("<I", raw, header)[0] != 4:
+            continue
+        if raw.find(trn_parse.VCR_MAGIC, header, end) >= 0:
+            continue
+        table = None
+        pos = raw.find(REPLAY_TABLE_START, header, end)
+        while pos >= 0:
+            candidate = _replay_table(raw, pos + 4, end)
+            if owner in candidate:
+                if table is not None:
+                    table = None
+                    break
+                table = candidate
+            pos = raw.find(REPLAY_TABLE_START, pos + 1, end)
+        if table:
+            # Match battle_reports' fallback for follow-up battles.
+            province, = struct.unpack_from("<I", raw, header + 4)
+            if not province and start + 43 <= end:
+                province, = struct.unpack_from("<I", raw, start + 39)
+            yield table, {"number": number, "province": province if 0 < province <= 65535 else None}
+
+
+def turn_profiles(turn: Path, raw: bytes, *, replays=False) -> tuple[dict[int, dict], set[int]]:
+    """Read verified profiles and distinguish conflicting replays from missing data."""
     name_end = raw.find(b"\x4f", 38, 166)
     if name_end <= 38:
-        return {}
+        return {}, set()
     turn_key = raw[14:26]
     game_name = raw[38:name_end + 1]
-    profiles = {}
+    profiles, snapshots, conflicts = {}, {}, set()
     sources = [turn, *(candidate for candidate in sorted(turn.parent.glob("*.trn")) if candidate != turn)]
     for source in sources:
         try:
@@ -123,9 +179,39 @@ def available_turn_levels(turn: Path, raw: bytes) -> dict[int, dict]:
             nation = file_nation(data)
             levels = find_turn_research(data).levels
         except (OSError, ValueError):
+            if source == turn:
+                # A damaged primary cannot establish the identity of its neighbours.
+                return {}, set()
             continue
-        profiles.setdefault(nation, {"file": source.name, "levels": dict(zip(ALIASES, levels))})
-    return profiles
+        evidence = {"file": source.name, "sha256": hashlib.sha256(data).hexdigest()}
+        profile = dict(evidence, source="turn", levels=dict(zip(ALIASES, levels)))
+        # The chosen file is authoritative for its owner. Don't choose another
+        # nation's conflicting copies by filename order after a rehost.
+        first = profiles.setdefault(nation, profile)
+        if first["file"] != turn.name and first["levels"] != profile["levels"]:
+            conflicts.add(nation)
+        if not replays:
+            continue
+        for table, replay in _replay_snapshots(data, nation):
+            for other, values in table.items():
+                snapshots.setdefault(other, {}).setdefault(values, dict(evidence, replay=replay))
+
+    for nation, variants in snapshots.items():
+        if nation in profiles:
+            continue
+        if len(variants) == 1:
+            levels, evidence = next(iter(variants.items()))
+            profiles[nation] = dict(evidence, source="replay", levels=dict(zip(ALIASES, levels)))
+        else:
+            conflicts.add(nation)
+    for nation in conflicts:
+        profiles.pop(nation, None)
+    return profiles, conflicts
+
+
+def available_turn_levels(turn: Path, raw: bytes, *, replays=False) -> dict[int, dict]:
+    """Prefer same-turn national records. Replay lookup requires an explicit opt-in."""
+    return turn_profiles(turn, raw, replays=replays)[0]
 
 
 def read_levels(save: Path) -> dict[int, dict[str, int]]:

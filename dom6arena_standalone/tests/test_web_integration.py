@@ -58,7 +58,8 @@ class WebIntegrationTests(unittest.TestCase):
 
     def test_bundled_page_and_session(self):
         with tempfile.TemporaryDirectory() as folder, local_server(Path(folder)) as (server, url):
-            for name in ('', 'app.css', 'app.js', 'views.js', 'options.js', 'roster.js', 'equipment.js'):
+            for name in ('', 'app.css', 'app.js', 'views.js', 'options.js', 'roster.js', 'equipment.js',
+                         'research.js', 'research.css', 'roster.css', 'map-tools.js'):
                 with self.subTest(asset=name), urlopen(url + name, timeout=5) as reply:
                     self.assertEqual(reply.read(), (web.STATIC / web.ASSETS[name][0]).read_bytes())
             with urlopen(url + 'settings', timeout=5) as reply:
