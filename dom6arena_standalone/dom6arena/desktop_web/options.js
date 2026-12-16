@@ -1,7 +1,25 @@
 "use strict";
 
+function dominionLabel(value) {
+  if (value === undefined) return "神域未固定";
+  return value === 0 ? "中立神域" : (value > 0 ? "我方神域 " : "敌方神域 ") + Math.abs(value);
+}
+
+function setDominion(value) {
+  id("dominion-side").value = Math.sign(value);
+  const candles = id("dominion-candles");
+  candles.disabled = value === 0;
+  options(candles, value ? Array.from({length: 10}, (_, i) => [i + 1, i + 1]) : [[0, 0]]);
+  candles.value = Math.abs(value);
+}
+
 // Persist edits only for the selected enemy turn, nation and scout provinces.
 function setupBattleOptions() {
+  setDominion(0);
+  id("dominion-side").onchange = event => {
+    setDominion(Number(event.target.value) * (Number(id("dominion-candles").value) || 1));
+  };
+  const dominion = () => Number(id("dominion-side").value) * Number(id("dominion-candles").value);
   const pdInput = id("pd"), panel = id("assumptions"), gems = id("enemy-gems");
   const scoutRows = id("scout-counts"), extras = id("extras"), troops = id("troop-id");
   let source = null, nation = "";
@@ -245,5 +263,5 @@ function setupBattleOptions() {
     panel.open = mode !== "recorded" || extra.length > 0 || editedCounts().length > 0;
   }
 
-  return {refresh, hasForce, pd: () => checked(pdInput), assumptions, restore};
+  return {refresh, hasForce, pd: () => checked(pdInput), dominion, assumptions, restore};
 }

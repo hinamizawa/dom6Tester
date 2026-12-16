@@ -74,7 +74,7 @@ const testLibrary = (() => {
       ["批次", entry.batch],
       ["生成日期", new Date(entry.time * 1000).toLocaleString("zh-CN")],
       ["战场", [choice("terrain", settings.terrain), settings.attacker && choice("attacker", settings.attacker) + "进攻",
-        settings.pd != null ? "省防 " + settings.pd : ""].filter(Boolean).join(" · ")],
+        dominionLabel(settings.dominion), settings.pd != null ? "省防 " + settings.pd : ""].filter(Boolean).join(" · ")],
       ["存档策略", choice("retention", settings.retention) || "旧版记录"],
       ["Mod 顺序", Array.isArray(settings.mods) ? settings.mods.join(" → ") : settings.mods]
     ];

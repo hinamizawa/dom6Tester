@@ -344,6 +344,7 @@ def arena_parameters(request, game, source, mods, job=None):
     battlefield = place_b if attacker == "player" else place_a
     settings = {"name": game, "map": "ww21duel", "era": 2, "preserve_formations": True, "source_staged": True,
                 "battlefield": {"province": battlefield, "mask": scenario.terrain(terrain),
+                                "dominion": defense.dominion(request.get("dominion", 0), player, enemy),
                                 "defender": enemy if attacker == "player" else player,
                                 "owners": {place_a: player, place_b: enemy}}}
     if terrain != "sea":
@@ -451,7 +452,7 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
 
 
 def read_result(save, log, attacker, defender, province, moved, leader_count, detail_path=None,
-                *, pd=None, pd_only=False, enemy_defense=None, plans=None, forced_troops=()):
+                *, pd=None, pd_only=False, dominion=None, enemy_defense=None, plans=None, forced_troops=()):
     matches = [b for b in battlelog.scan(log).battles
                if (b.attacker_id, b.defender_id, b.province) == (attacker, defender, province)]
     if len(matches) != 1 or matches[0].winner_id not in (attacker, defender):
@@ -470,6 +471,8 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
             if viewer not in (attacker, defender) or viewer in viewers:
                 raise ValueError("必须从攻守双方各核实一份战斗回放")
             viewers.add(viewer)
+            if dominion is not None:
+                defense.verify_dominion(raw, report, province, defender, dominion)
             snapshots = arena_build._scan_vcr_snapshots(raw, report["vcr"], report["bcd"], attacker)
             actual = {uid for uid, unit in snapshots.items() if unit["province"] == province}
             if actual != moved or sum(report["start_commanders"][attacker].values()) != leader_count:
@@ -562,6 +565,7 @@ def worker(job, attempt):
     if any(prepared["participants"].values()):
         result["participants"] = prepared["participants"]
     field = values["arena"]["battlefield"]
+    result["dominion"] = field["dominion"]
     if "pd" in field:
         result["pd"] = {"level": field["pd"], "defender": field["defender"]}
     if request["mode"] != "prebattle":
@@ -595,6 +599,7 @@ def worker(job, attempt):
             raise ValueError("自动战斗没有推进到下一回合")
         result.update(read_result(save, log, attacker, defender, province, moved, leader_count,
                                   work / "battle.json.gz", pd=field.get("pd"), plans=plans, forced_troops=forced,
+                                  dominion=field["dominion"],
                                   pd_only=values[other].get("pd_only", False),
                                   enemy_defense=prepared["assumptions"] if other == "enemy" else None))
         result.update(turn=hosted_turn, held=held)
@@ -713,6 +718,7 @@ def run(request_path, output):
         raise ValueError("请选择可执行的 Dominions 6 游戏程序")
     req["engine"] = str(engine)
     req["turn_name"] = turn.name
+    req["dominion"] = defense.dominion_level(req.get("dominion", 0))
     count = 1 if req["mode"] == "prebattle" else int(req["count"])
     if not 1 <= count <= 500 or req["mode"] not in ("prebattle", "auto"):
         raise ValueError("测试场数须为 1–500")

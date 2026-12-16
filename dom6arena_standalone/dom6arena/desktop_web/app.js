@@ -780,6 +780,7 @@ function request() {
   }
   if (body.player.nation === body.enemy.nation) throw new Error("双方须选择不同的国家");
   body.pd = battleOptions.pd();
+  body.dominion = battleOptions.dominion();
   body.enemy.assumptions = battleOptions.assumptions();
   return body;
 }
@@ -1043,6 +1044,7 @@ async function run() {
     return [...sources].join(" + ") + (pretender ? " · 神明参战" : "") + (edited ? ` · 调整 ${edited} 人` : "");
   };
   const settings = [`我方 ${turnSummary("player")} · 敌方 ${turnSummary("enemy")}`,
+    dominionLabel(body.dominion),
     body.terrain === "sea" ? "海洋" : `测试省防 ${body.pd}`, id("assumption-summary").textContent,
     mode === "batch" && body.count > 1 ? id("retention").selectedOptions[0].text : ""].filter(Boolean).join(" · ");
   running = true;

@@ -1,4 +1,4 @@
-"""Province defense for disposable field arenas, separate from standing armies."""
+"""Battlefield dominion and province defense for disposable arenas."""
 
 from __future__ import annotations
 
@@ -11,6 +11,29 @@ from . import gamedata, savecrc, saveedit, trn_parse
 # Map manual, pp. 6–7. Keep native local troops consistent across generated
 # battlefields, even though each trial starts from a fresh map.
 LAND_POPTYPE = 27  # Militia, Archers, Heavy Infantry
+NEUTRAL = 0xffff
+
+
+def dominion_level(value: int) -> int:
+    if type(value) is not int or not -10 <= value <= 10:
+        raise ValueError("战场神域须为 -10 到 10 的整数")
+    return value
+
+
+def dominion(value: int, player: int, enemy: int) -> dict:
+    """Positive candles belong to the player, negative to the opponent."""
+    dominion_level(value)
+    return {"nation": (player if value > 0 else enemy) if value else None, "candles": abs(value)}
+
+
+def _dominion_fields(setting: dict) -> tuple[int, int]:
+    nation, count = setting["nation"], setting["candles"]
+    if type(count) is int:
+        if count == 0 and nation is None:
+            return NEUTRAL, 0
+        if 1 <= count <= 10 and type(nation) is int and 0 < nation < NEUTRAL:
+            return nation, count
+    raise ValueError("战场神域归属或强度无效")
 
 
 def level(value: int) -> int:
@@ -21,6 +44,10 @@ def level(value: int) -> int:
 
 def validate(field: dict, player: dict, enemy: dict) -> None:
     pd = level(field.get("pd", 0))
+    if "dominion" in field:
+        nation, _ = _dominion_fields(field["dominion"])
+        if nation not in (NEUTRAL, player["nation"], enemy["nation"]):
+            raise ValueError("战场神域须属于参战方或为中立")
     for side in (player, enemy):
         if not side.get("pd_only"):
             continue
@@ -63,14 +90,24 @@ def _offset(raw: bytes, province: int, defender: int, pd_only: bool = False) -> 
     return candidates[0]
 
 
+def verify_dominion(raw: bytes, report: dict, province: int, defender: int, setting: dict) -> None:
+    """Read the battle's own province snapshot, independent of post-host spread."""
+    snapshot = raw[report["vcr"] + len(trn_parse.VCR_MAGIC):report["bcd"]]
+    index = _offset(snapshot, province, defender)
+    actual = struct.unpack_from("<H", snapshot, index - 6)[0], snapshot[index + 9]
+    if actual != _dominion_fields(setting):
+        raise ValueError(f"回放中省份 {province} 的神域归属或强度与设置不一致")
+
+
 def prepare(save: Path, field: dict, pd_only: bool) -> None:
-    """Enforce the setting after the preparation host, which can raise PD 0 to 1.
+    """Override random dominion spread and conscription after preparation.
 
     Only the fresh arena world and its two generated turn files are involved.
     Validate all records before changing any of them.
     """
     province, defender = field["province"], field["defender"]
-    pd = level(field["pd"])
+    pd = level(field["pd"]) if "pd" in field else None
+    setting = _dominion_fields(field["dominion"]) if "dominion" in field else None
     turns = sorted(save.glob("*.trn"))
     if len(turns) != 2:
         raise ValueError("省防检查需要双方的测试回合")
@@ -95,14 +132,20 @@ def prepare(save: Path, field: dict, pd_only: bool) -> None:
         buf = bytearray(raw)
         if pd_only:
             struct.pack_into("<HH", buf, index - 10, defender, defender)
-        buf[index] = pd
+        if pd is not None:
+            buf[index] = pd
+        if setting:
+            # Province body +38 (u16 dominion owner), +53 (u8 candles).
+            # Political ownership and scales are independent fields.
+            struct.pack_into("<H", buf, index - 6, setting[0])
+            buf[index + 9] = setting[1]
         if buf != raw:
             patched = bytes(buf)
             edits[path] = savecrc.fix(patched) if is_turn else patched
     for path, data in edits.items():
         path.write_bytes(data)
         if path.read_bytes() != data:
-            raise ValueError(f"{path.name} 的省防写入失败")
+            raise ValueError(f"{path.name} 的战场设置写入失败")
 
 
 def result(reports: list[dict], log: str, province: int, defender: int, pd: int,

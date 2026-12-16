@@ -53,6 +53,51 @@ class DefenseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             defense.validate(field, attacker, dict(defender, extra_units=[31]))
 
+    def test_dominion_has_one_owner_independent_of_defender(self):
+        for value in (-11, 11, "1", True, 1.0, None):
+            with self.assertRaises(ValueError):
+                defense.dominion(value, 14, 12)
+        for value in range(-10, 11):
+            setting = defense.dominion(value, 14, 12)
+            self.assertEqual(setting, dict(nation=14 if value > 0 else 12 if value < 0 else None,
+                                           candles=abs(value)))
+            for defender in (12, 14):
+                defense.validate(dict(defender=defender, dominion=setting), {"nation": 14}, {"nation": 12})
+        for nation, candles in ((14, 0), (None, 1), (10, 1), (12, 11), (12, True)):
+            with self.assertRaises(ValueError):
+                defense.validate(dict(dominion=dict(nation=nation, candles=candles)), {"nation": 14}, {"nation": 12})
+
+    def test_pin_dominion_after_spread_and_check_matching_replay_only(self):
+        def province(nation, candles, pd=7):
+            buf = bytearray(land(3, 12, pd))
+            struct.pack_into("<H", buf, 12 + 38, nation)
+            buf[12 + 53] = candles
+            return bytes(buf)
+
+        with tempfile.TemporaryDirectory() as directory:
+            save = Path(directory)
+            world = save / "ftherlnd"
+            turns = [save / "a.trn", save / "b.trn"]
+            other = land(4, 14, 1)
+            old = trn_parse.VCR_MAGIC + province(12, 3) + trn_parse.BCD_HEAD + bytes(4)
+            for value, nation, candles in ((0, 65535, 0), (10, 14, 10), (-1, 12, 1)):
+                setting = defense.dominion(value, 14, 12)
+                field = dict(province=3, defender=12, dominion=setting)
+                world.write_bytes(province(12, 3) + other)
+                for path in turns:
+                    path.write_bytes(savecrc.fix(province(12, 3) + other + old))
+                defense.prepare(save, field, False)  # No PD override, e.g. sea.
+                expected = province(nation, candles)
+                self.assertEqual(world.read_bytes(), expected + other)
+                for path in turns:
+                    self.assertEqual(path.read_bytes(), savecrc.fix(expected + other + old))
+                raw = expected + old + trn_parse.VCR_MAGIC + expected + trn_parse.BCD_HEAD
+                report = dict(vcr=raw.rindex(trn_parse.VCR_MAGIC), bcd=raw.rindex(trn_parse.BCD_HEAD))
+                defense.verify_dominion(raw, report, 3, 12, setting)
+                for wrong in (province(14 if nation != 14 else 12, candles), province(nation, candles ^ 1)):
+                    with self.assertRaisesRegex(ValueError, "神域"):
+                        defense.verify_dominion(raw[:report["bcd"] - len(wrong)] + wrong, report, 3, 12, setting)
+
     def test_preparation_corrects_conscription_and_preserves_replays(self):
         with tempfile.TemporaryDirectory() as directory:
             save = Path(directory)

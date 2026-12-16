@@ -141,7 +141,7 @@ const reuseBatch = (() => {
     const terrain = [...id("terrain").options].find(o => o.value === settings.terrain).text;
     const mode = settings.mode === "prebattle" ? "战前存档" : (settings.count ?? 1) + " 场测试";
     dialog.append(element("p", [terrain, armies[settings.attacker].label + "进攻",
-      "省防 " + (settings.pd ?? 0), mode].join(" · ")));
+      dominionLabel(settings.dominion ?? 0), "省防 " + (settings.pd ?? 0), mode].join(" · ")));
     dialog.append(element("p", "将替换当前双方配置。只使用历史回合，不读取命令或改动原件，不会自动生成测试。"));
     for (const text of new Set(warnings)) dialog.append(element("p", text));
     const buttons = element("div"), cancel = element("button", "取消"), apply = element("button", "载入配置");
@@ -185,9 +185,9 @@ const reuseBatch = (() => {
   return async batch => {
     requireValue(!running, "请先完成或取消当前测试");
     const {settings, sources, warnings = []} = await api("test-reuse", null, {batch, keep: keepIds()});
-    const {attacker, terrain, pd = 0, count = 1, mode, retention = "all"} = settings;
+    const {attacker, terrain, pd = 0, dominion = 0, count = 1, mode, retention = "all"} = settings;
     requireValue(option("attacker", attacker) && option("terrain", terrain) && option("retention", retention) &&
-      integer(pd, 0, 100) && !(pd && terrain === "sea") && integer(count, 1, 500) &&
+      integer(dominion, -10, 10) && integer(pd, 0, 100) && !(pd && terrain === "sea") && integer(count, 1, 500) &&
       (mode === "auto" || mode === "prebattle" && count === 1), "历史战场或结算设置无效");
     requireValue(sources.length >= 2 && sources.every(s => s.archive && !s.map_error && s.planes.length),
       "回合档案缺少地图或 Mod，无法恢复战斗配置");
@@ -211,6 +211,7 @@ const reuseBatch = (() => {
     if (!replayResearch.checked && [settings.player, settings.enemy].some(s => s.researchEvidence?.source === "replay")) {
       warnings.push("原配置使用过回放科研。将沿用已保存的等级，读取回放科研仍关闭。");
     }
+    if (settings.dominion === undefined) warnings.push("旧批次未固定战场神域，本次载入设为中立。");
     if (!await confirmDraft(draft, warnings, settings)) return false;
 
     id("linked").checked = id("enemy-row").hidden = files[0] === files[1];
@@ -218,6 +219,7 @@ const reuseBatch = (() => {
     id("terrain").value = terrain;
     id("attacker").value = attacker;
     id("pd").value = pd;
+    setDominion(dominion);
     id("mode").value = count > 1 ? "batch" : mode;
     id("count").value = count;
     id("retention").value = retention;

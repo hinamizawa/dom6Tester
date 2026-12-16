@@ -357,6 +357,13 @@
           <select id="terrain"><option value="plains">平原</option><option value="forest">森林</option><option value="mountains">山地</option><option value="swamp">沼泽</option><option value="waste">荒地</option><option value="farm">农田</option><option value="sea">海洋</option></select>
         </label>
         <label>进攻方 <select id="attacker"><option value="player">我方</option><option value="enemy">敌方</option></select></label>
+        <label>战场神域
+          <select id="dominion-side" aria-describedby="dominion-help">
+            <option value="0">中立</option><option value="1">我方</option><option value="-1">敌方</option>
+          </select>
+        </label>
+        <label>蜡烛数 <select id="dominion-candles" disabled></select></label>
+        <small id="dominion-help">整批固定。神明只在己方神域内自动受祝福。</small>
         <div class="pd-settings">
           <label>省份防御 <input id="pd" type="number" min="0" max="100" value="0" required></label>
           <span id="pd-presets" role="group" aria-label="常用省防等级"></span>

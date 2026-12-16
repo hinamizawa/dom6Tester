@@ -133,6 +133,15 @@ class SourceTests(unittest.TestCase):
                       header(36), b'', bytes(28)):
             self.assertFalse(backend.orders_match(header(36), wrong))
 
+    def test_dominion_defaults_to_neutral_and_tracks_sides_when_attacker_changes(self):
+        request = dict(player=dict(nation=14, picks=[pick('current')], research={}),
+                       enemy=dict(nation=12, picks=[pick('previous', 12)], research={}),
+                       terrain='plains', turn_name='a.trn')
+        for attacker in ('enemy', 'player'):
+            for options, nation, candles in (({}, None, 0), ({'dominion': -1}, 12, 1), ({'dominion': 10}, 14, 10)):
+                cfg = backend.arena_parameters(dict(request, attacker=attacker, **options), 'Trial', self.root, [])
+                self.assertEqual(cfg['arena']['battlefield']['dominion'], dict(nation=nation, candles=candles))
+
     def test_empty_defender_only_allowed_with_positive_land_pd(self):
         sides = dict(player=dict(nation=14, picks=[pick('current')], research={}),
                      enemy=dict(nation=12, picks=[], research={}))

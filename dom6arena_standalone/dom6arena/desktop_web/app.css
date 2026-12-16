@@ -310,6 +310,7 @@ button.changed { color: var(--accent); border-color: #789287; background: #e3ede
 #pd-presets button { flex: 1; min-width: 22px; min-height: 27px; padding: 2px; font-size: 12px; }
 #pd-presets button[aria-pressed="true"] { background: var(--accent); color: #fff6d9; border-color: var(--accent); }
 #pd-defender { flex-basis: 100%; overflow-wrap: anywhere; }
+#dominion-help { grid-column: 1 / -1; }
 .army .picks.pd-only:empty::before { content: "仅省防出战"; color: var(--accent); }
 #assumptions { margin-top: 9px; border-top: 1px solid var(--line); font-size: 13px; }
 #assumptions summary { padding-top: 7px; color: #803b2e; font-weight: 600; cursor: pointer; }

@@ -147,6 +147,10 @@ class BattleScriptTests(unittest.TestCase):
                      pretender=True, hp_delta=0, script_slots=list(FULL))
         raw = trn_parse.VCR_MAGIC + record("DDD", 1, CLEARED)
         report = dict(vcr=0, bcd=len(raw), attacker=67, defender=79)
-        with patch.object(build, "_scan_vcr_snapshots", return_value={1: dict(province=3, type=251)}):
+        snap = dict(province=3, type=251, pretender=False)
+        with patch.object(build, "_scan_vcr_snapshots", return_value={1: snap}):
+            with self.assertRaisesRegex(ValueError, "神明身份"):
+                participants.verify(raw, report, 3, {67: [entry]})
+            snap["pretender"] = True
             with self.assertRaisesRegex(ValueError, "回放.*第 2 格"):
                 participants.verify(raw, report, 3, {67: [entry]})

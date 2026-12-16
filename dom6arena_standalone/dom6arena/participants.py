@@ -237,6 +237,8 @@ def verify(raw, report, province, plans):
                 com = pretenders.named_commander(raw, name, uid, report["vcr"] + 7, report["bcd"], replay=True)
             if not unit or unit["province"] != province or unit["type"] != entry["type"] or not com:
                 raise ValueError(f"回放中未找到指定指挥官 {uid} ({entry['name']})")
+            if entry.get("pretender") and not unit.get("pretender"):
+                raise ValueError(f"回放中未能确认指挥官 {uid} 的神明身份")
             if "script_slots" in entry:
                 battle_scripts.check_slots(entry["script_slots"], com["tail"], uid, "回放")
             if _items(com["tail"]) != entry["items"]:

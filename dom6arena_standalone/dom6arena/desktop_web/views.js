@@ -116,6 +116,7 @@ async function openFormation() {
     const data = await api("preview",null,payload);
     if (version !== formationVersion) return;
     const notes = [], groups = new Map();
+    notes.push(dominionLabel(battleOptions.dominion()));
     if (battleOptions.pd()) notes.push("防守方省防 " + battleOptions.pd() + "，仅在结算时生成");
     if (battleOptions.assumptions().extra?.length) notes.push("额外部队由测试局分配，原始布阵未显示");
     if (data.stale_orders) notes.push("命令与所选游戏、国家或回合不匹配，本预览使用 .trn 的回合初站位。请在游戏中保存本回合命令后再生成测试");

@@ -3375,7 +3375,7 @@ def _scan_vcr_snapshots(raw: bytes, vcr_start: int, bcd_start: int,
     of unseen enemy units.
 
     Returns ``{uid: {'type': int, 'squad': int, 'province': int, 'hp': int,
-    'master': int, 'rider': int}}`` for every snapshot matching ``nation``.
+    'pretender': bool, 'master': int, 'rider': int}}`` for each match.
     ``master`` is the 4-byte link at ``+81`` (positive = this record is a
     mount pointing at its rider's uid, ``-2`` = a rider) and ``rider`` is the
     ``0x80`` bit of ``+25``; both are needed to rebuild a mounted pair.
@@ -3398,6 +3398,7 @@ def _scan_vcr_snapshots(raw: bytes, vcr_start: int, bcd_start: int,
                 and 1 <= prov <= 5000
                 and nat == nation):
             out[uid] = {'type': typ, 'squad': sq, 'province': prov,
+                        'pretender': seg[pos + 21] == 4 and struct.unpack_from('<H', seg, pos + 42)[0] == 636,
                         'hp': struct.unpack_from('<H', seg, pos + 34)[0],
                         'master': struct.unpack_from('<i', seg, pos + 81)[0],
                         'rider': 1 if (seg[pos + 25] & 0x80) else 0}
@@ -7102,7 +7103,7 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         # the turn files before the client opens the save.
         result['patch_turn_files']()
         field = cfg['arena'].get('battlefield') or {}
-        if 'pd' in field:
+        if 'pd' in field or 'dominion' in field:
             only = any(cfg.get(side, {}).get('pd_only')
                        for side in ('player', 'enemy'))
             defense.prepare(save, field, only)
