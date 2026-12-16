@@ -90,6 +90,9 @@ th, td { border-top: 1px solid var(--line); padding: 6px 12px; font-variant-nume
 th { color: var(--muted); font-weight: 600; }
 footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 16px 12px; }
 #status { overflow-wrap: anywhere; }
+#batch-failures { color: #913d25; overflow-wrap: anywhere; margin: 8px 0; }
+#batch-failures summary { cursor: pointer; }
+#batch-failures ul { max-height: 10em; overflow: auto; margin: 6px 0; padding-left: 1.6em; }
 dialog { width: min(610px, calc(100% - 25px)); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
 dialog::backdrop { background: #17272566; }
 dialog label { display: grid; gap: 4px; margin: 12px 0; }

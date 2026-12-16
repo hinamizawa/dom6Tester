@@ -22,6 +22,7 @@ import time
 from . import arena_build, battlelog, config, gamedata, moddata, newgame, research, runner, savecrc, scenario, trn_parse
 from . import assumptions, battle_details, defense, generated, recruitment_cost, retention, turn_archive
 from .desktop_process import start_backend
+from .trial_errors import REJECTED_TRIAL, BatchStopped, PreparationFailure, RetryBudget, TrialError
 
 TERRAINS = ("plains", "forest", "mountains", "swamp", "waste", "farm", "sea")
 EMPTY = 0xFFFFFFFF
@@ -474,11 +475,11 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
                 raise ValueError("必须从攻守双方各核实一份战斗回放")
             viewers.add(viewer)
             if dominion is not None:
-                defense.verify_dominion(raw, report, province, defender, dominion)
+                defense.verify_dominion(raw, report, province, defender, dominion, pd=pd)
             snapshots = arena_build._scan_vcr_snapshots(raw, report["vcr"], report["bcd"], attacker)
             actual = {uid for uid, unit in snapshots.items() if unit["province"] == province}
             if actual != moved or sum(report["start_commanders"][attacker].values()) != leader_count:
-                raise ValueError("回放的进攻名单与编队不一致")
+                raise TrialError("roster", "回放的进攻名单与编队不一致")
             if expected_units:
                 from . import battle_scripts, unit_state
                 defenders = arena_build._scan_vcr_snapshots(raw, report["vcr"], report["bcd"], defender)
@@ -493,7 +494,7 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
                 if cleared_by_first_view is None:
                     cleared_by_first_view = cleared
                 elif cleared != cleared_by_first_view:
-                    raise ValueError("双方回放中的指挥官状态标记不一致")
+                    raise TrialError("state.conditions", "双方回放中的指挥官状态标记不一致")
             for troop in forced_troops:
                 if troop["uid"] not in actual or snapshots[troop["uid"]]["type"] != troop["type"]:
                     raise ValueError(f"回放中未找到指定出战的士兵 {troop['source_uid']}")
@@ -608,7 +609,7 @@ def worker(job, attempt):
             assumptions.verify_deployed(prepared["player_scouts"], moved)
         log, _ = runner.host_turn(name, mods=prepared["mods"])
         if failure := runner.host_failure(log):
-            raise ValueError(f"游戏在战斗结算时出错 ({failure}), 本场未计入结果")
+            raise TrialError("host", f"游戏在战斗结算时出错 ({failure}), 本场未计入结果")
         if research.read_levels(save) != levels:
             raise ValueError("战斗结算后科研发生变化")
         hosted_turn = struct.unpack_from("<I", (save / "ftherlnd").read_bytes(), 14)[0]
@@ -679,13 +680,14 @@ def publish(job, row):
         shutil.move(detail, job / "battle_details" / f"{game}.json.gz")
 
 
-def save_progress(job, results, number):
+def save_progress(job, results, number=None):
     """Only release this worker's scratch after a durable, readable result."""
     record = job / "batch_results.json"
     dump(record, results)
     if json.loads(load(record)) != results:
         raise OSError("批次记录回读失败，已保留试验目录")
-    retention.release_worker(job, trial_directory(job, number))
+    if number is not None:
+        retention.release_worker(job, trial_directory(job, number))
 
 
 def stage_inputs(req, turn, enemy, job, engine):
@@ -779,6 +781,14 @@ def run(request_path, output):
     failures = []
     seeds = set()
     signature = None
+    summary = {}
+    budget = RetryBudget()
+    stop = ""
+
+    def checkpoint(completed=None):
+        ordered = sorted(rows, key=lambda r: r["attempt"])
+        save_progress(job, {"settings": req, "source_hashes": digests, "summary": summary,
+                            "failures": failures, "battles": {turn.parent.name: ordered}}, completed)
 
     def trial(number):
         path = job / f"attempt-{number:03d}.log"
@@ -796,44 +806,53 @@ def run(request_path, output):
                         group.close()
         if code:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            if code == REJECTED_TRIAL and lines:
+                failure = json.loads(lines[-1])
+                if (isinstance(failure, dict) and isinstance(failure.get("category"), str)
+                        and isinstance(failure.get("error"), str)):
+                    raise TrialError(failure["category"], failure["error"])
             reason = next((line for line in reversed(lines) if re.match(r"^\w+Error: ", line)), None)
-            raise RuntimeError(reason or "\n".join(lines[-9:]))
+            raise RuntimeError(reason or "\n".join(lines[-9:]) or f"试跑进程退出 ({code})")
         return json.loads(load(trial_directory(job, number) / "result.json"))
 
     limit = min(4, count)
     with ThreadPoolExecutor(max_workers=limit) as pool:
         pending = {}
         attempt = 0
-        while len(rows) < count:
-            while len(pending) < min(limit, count - len(rows)):
+        while pending or (not stop and len(rows) < count):
+            while not stop and len(pending) < min(limit, count - len(rows), budget.remaining):
                 attempt += 1
                 pending[pool.submit(trial, attempt)] = attempt
             done, _ = wait(pending, return_when=FIRST_COMPLETED)
-            for work in done:
+            for work in sorted(done, key=pending.get):
                 number = pending.pop(work)
                 try:
                     row = work.result()
                     if "seed" in row:
                         if row["seed"] in seeds:
-                            raise ValueError("本批回放种子重复")
+                            raise TrialError("duplicate_seed", "本批回放种子重复")
                         composition = {n: (s["starting_units"], s["starting_commanders"]) for n, s in row["sides"].items()}
                         if row.get("pd"):
                             composition["pd"] = [(kind, u["id"], u["start"]) for kind in ("troops", "commanders")
                                                  for u in row["pd"][kind] if u["start"]]
                         if signature is not None and composition != signature:
-                            raise ValueError("回放起始阵容和本批其它场次不一致")
+                            raise TrialError("composition", "回放起始阵容和本批其它场次不一致")
                         signature = composition
                         seeds.add(row["seed"])
                 except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
-                    failures.append({"attempt": number, "error": str(error)})
-                    emit(message=f"试跑 {number} 校验失败，准备补跑", error=str(error))
-                    reason = str(error)
-                    retryable = any(marker in reason for marker in
-                                    ("unit2com inconsistency", "was not reached by the com chain",
-                                     "种子重复", "起始阵容", "host failed", "名单与编队"))
-                    if not retryable or len(failures) >= 12:
-                        raise RuntimeError(f"生成失败，详见 {job}：\n{error}") from error
+                    retryable = isinstance(error, TrialError)
+                    category = error.category if retryable else "fatal"
+                    reason = budget.stop_reason(category) if retryable else "无法补跑"
+                    if reason and not stop:
+                        stop = f"试跑 {number} 失败，{reason}。{error}"
+                    failure = dict(attempt=number, category=category, error=str(error), retry=not stop)
+                    failures.append(failure)
+                    # Persist even the first or last failure. Leave its worker intact.
+                    checkpoint()
+                    action = "停止补跑" if stop else "准备补跑"
+                    emit(message=f"试跑 {number} 已排除，{action}。{error}", failure=failure)
                     continue
+                budget.success()
                 row["attempt"] = number
                 update = {}
                 if typical is None:
@@ -868,15 +887,17 @@ def run(request_path, output):
                             for nation in (row["player"], row["enemy"])
                         },
                     }
-                save_progress(job, {"settings": req, "source_hashes": digests, "summary": summary,
-                                    "failures": failures, "battles": {turn.parent.name: ordered}}, number)
+                checkpoint(number)
                 # The new manifest and saved results are readable before any
                 # previous candidate goes away. Cancellation leaves usable saves.
                 if typical is not None:
                     for stale in candidates.keys() - chosen.keys():
                         candidates.pop(stale).release()
-                emit(message=f"已通过 {len(rows)} / {count} 场", result=row, summary=summary, **update)
-    emit(message="已完成", done=True, job=str(job))
+                note = f"，已排除 {len(failures)} 次" if failures else ""
+                emit(message=f"已通过 {len(rows)} / {count} 场{note}", result=row, summary=summary, **update)
+    if stop:
+        raise BatchStopped(f"已通过 {len(rows)} / {count} 场，已排除 {len(failures)} 次。{stop}")
+    emit(message="已完成", done=True, job=str(job), attempts=attempt, excluded=len(failures))
 
 
 def open_save(job, name, engine=None):
@@ -958,9 +979,19 @@ def main():
             result = preview(args.path, query, args.engine)
         emit(**result)
     elif args.action == "run":
-        run(args.path, Path(args.other).resolve())
+        try:
+            run(args.path, Path(args.other).resolve())
+        except BatchStopped as exc:
+            emit(error=str(exc), message=str(exc))
+            raise SystemExit(1) from None
     elif args.action == "worker":
-        worker(args.path, int(args.other))
+        try:
+            worker(args.path, int(args.other))
+        except (TrialError, PreparationFailure) as exc:
+            # The coordinator reads only this worker's final JSON line on
+            # this dedicated exit code. Plain tracebacks are always fatal.
+            emit(category=exc.category, error=str(exc))
+            raise SystemExit(REJECTED_TRIAL) from None
     else:
         open_save(args.path, args.other, args.engine)
 

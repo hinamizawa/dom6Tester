@@ -34,7 +34,32 @@ def battle():
 
 
 class DefenseTests(unittest.TestCase):
-    log = "crvcr: put land 3, owner 12, fortowner 12, pd 11\n"
+    log = ("  14 vs 12 in lnr 3 (castlemode 2)\n"
+           "  createvcr to14 lnr3 (own 12/12) def12 att14 cstlmode2 seed371\n"
+           "crvcr: put land 3, owner 12, fortowner 12, pd 11\n"
+           "battle winner 12, afterbatticks 150000\n")
+
+    def test_event_in_same_province_does_not_change_target_pd(self):
+        report, = trn_parse.battle_reports(battle(), 3)
+        other = self.log.replace("14 vs", "0 vs").replace("att14", "att0").replace("pd 11", "pd 3")
+        previous = self.log.replace("seed371", "seed99").replace("pd 11", "pd 2")
+        log = previous + self.log + other
+        self.assertEqual(defense.result([report, report], log, 3, 12, 11)["level"], 11)
+        for text, pd in ((log, 3), (previous + other, 11), (log.replace("pd 11", "pd 3"), 11),
+                         (log.replace("battle winner", "crvcr: put land 3, owner 12, fortowner 12, pd 4\nbattle winner"), 11)):
+            with self.assertRaisesRegex(ValueError, "引擎日志"):
+                defense.result([report, report], text, 3, 12, pd)
+        with self.assertRaisesRegex(ValueError, "双方省防"):
+            defense.result([report, dict(report, seed=99)], log, 3, 12, 11)
+
+    def test_replay_pd_must_match_even_if_dominion_is_neutral(self):
+        raw = bytearray(trn_parse.VCR_MAGIC + land(3, 12, 11))
+        struct.pack_into("<H", raw, len(trn_parse.VCR_MAGIC) + 12 + 38, 65535)
+        report = dict(vcr=0, bcd=len(raw))
+        setting = defense.dominion(0, 14, 12)
+        defense.verify_dominion(raw, report, 3, 12, setting, pd=11)
+        with self.assertRaisesRegex(ValueError, "省防"):
+            defense.verify_dominion(raw, report, 3, 12, setting, pd=3)
 
     def test_range_and_pd_only(self):
         for value in (0, 1, 11, 16, 19, 20, 30, 100):
@@ -153,7 +178,7 @@ class DefenseTests(unittest.TestCase):
     def test_report_sections_are_separate(self):
         report, = trn_parse.battle_reports(battle(), 3)
         self.assertEqual(report["start"][12], {29: 1})
-        data = defense.result([report, report], self.log * 2, 3, 12, 11)
+        data = defense.result([report, report], self.log, 3, 12, 11)
         self.assertEqual(data["starting_troops"], 281)
         self.assertEqual(data["lost_troops"], 259)
         self.assertEqual(data["lost_commanders"], 1)

@@ -40,6 +40,7 @@ if __package__ in (None, ''):
 
 from . import (assumptions, blesses, combined, config, defense, gamedata, generated, moddata, newgame,
                research, runner, savecrc, saveedit, trn_parse, turn_archive, unit_state)
+from .trial_errors import PreparationFailure, TrialError
 
 XOR = 0x4F
 STRIDE = saveedit.UNIT_TABLE_STRIDE
@@ -4308,7 +4309,7 @@ def _scrub_commanders(raw: bytearray, base: int, stride: int, count: int,
                     run += 1
                     j -= 1
                 if 1 <= run <= 64:
-                    raise ValueError(
+                    raise TrialError('commander_link',
                         f'commander record of rewritten unit {uid} at {i} '
                         f'was not reached by the com chain ({seen} records '
                         f'parsed); refusing to build with missing commanders')
@@ -4512,7 +4513,9 @@ def _write_nation_army(raw: bytearray, base: int, stride: int, count: int,
         if off == god_off:
             continue
         raw[off + 21] = 0
-        struct.pack_into('<H', raw, off + 42, 0)
+        if struct.unpack_from('<H', raw, off + 42)[0] == 636:
+            struct.pack_into('<H', raw, off + 42, 0)
+            struct.pack_into('<q', raw, off + 85, 0)
 
     if god_type is not None:
         # The king record must really hold a god type: the host aborts with
@@ -4529,26 +4532,11 @@ def _write_nation_army(raw: bytearray, base: int, stride: int, count: int,
         # blesses).  Write the real chassis here as well.
         struct.pack_into('<I', raw, god_off + 85, god_type)
 
-    # Write types and provinces.
+    # Borrow identity and location slots, never the old garrison's wounds,
+    # effects or XP. A diseased one-HP soldier must survive the extra month.
     for off, spec in zip(slots, specs):
         struct.pack_into('<H', raw, off + 32, spec['type'])
-        # The preparation host enforces leadership before it writes either
-        # turn. A borrowed slot's XP can cost a veteran part of their squad.
-        if spec.get('xp') is not None:
-            struct.pack_into('<H', raw, off + 40, spec['xp'])
-
-    # Current hit points (+34).  A slot is usually borrowed from the arena's
-    # old garrison, which leaves its own hp behind: 178 of the copied records
-    # carried hp 14 and the host recycled every one of them at init ("removed
-    # ... hp 0"), silently dropping 88 Sage-Priests, 22 troops and a dozen
-    # commanders.  Write the hp read from the unit's source record instead.
-    for off, spec in zip(slots, specs):
-        hp = spec.get('hp')
-        if hp is None:
-            unit = gamedata.units().get(spec['type'])
-            hp = unit.hp if unit else 0
-        if hp:
-            struct.pack_into('<H', raw, off + 34, hp)
+        unit_state.write(raw, off, unit_state.initial(spec, preparing=True))
     for off in [god_off] + slots:
         struct.pack_into('<HH', raw, off + 36, province, province)
 
@@ -5871,17 +5859,12 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         raw[off + 25] &= 0x7F
         raw[off + 26] &= 0xFE
 
-    # Never let an arena garrison's age leak into an identified unit.
-    # Delay disease and injuries until after the extra month so a one-HP
-    # patient cannot die during setup. XP must already count for leadership.
+    # Restore source histories or clean defaults after the extra month.
     expected_units = unit_state.bind(
         raw, base, stride,
         ((own_nation, p_slots, src_specs), (enemy_nation.id, e_slots, enemy_specs)),
         ((own_nation, p_god, player_state if not player_pretender else None),
          (enemy_nation.id, e_god, enemy_report_god if enemy_god_index is not None else None)))
-    for off in e_slots + p_slots:
-        entry = expected_units.get((off - base) // stride + 1)
-        struct.pack_into('<H', raw, off + 62, entry.state.age if entry else 0xFFFF)
     for uid, entry in expected_units.items():
         if entry.god:
             unit_state.write(raw, base + (uid - 1) * stride, entry.state)
@@ -7153,17 +7136,17 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
                 f'slot cannot use; not retrying (copy one side, fewer '
                 f'provinces or a smaller battle)')
         if 'unit2com inconsistency' in log.lower():
-            raise RuntimeError(
+            raise PreparationFailure(
                 f'{result["game"]}: the host rejected inconsistent '
                 'commander/unit links ("unit2com inconsistency"); check the '
-                'configured nations and copied reports; not retrying')
+                'configured nations and copied reports')
         # A rejected world can leave missing or stale creation-time turns.
         # Keep the reason before the next engine invocation replaces log.txt.
         if failure := runner.host_failure(log):
             print(f'  preparation attempt {attempt}/{tries} failed: {failure}')
             if attempt == tries:
-                raise RuntimeError(f'{result["game"]}: preparation host failed '
-                                   f'after {tries} attempts ({failure})')
+                raise PreparationFailure(f'{result["game"]}: preparation host failed '
+                                         f'after {tries} attempts ({failure})')
             preparation_retries.append({'attempt': attempt, 'error': failure})
             print('  recreating the arena and retrying')
             continue

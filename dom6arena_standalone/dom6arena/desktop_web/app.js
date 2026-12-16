@@ -857,6 +857,15 @@ function cells(row, values, heading = false) {
   }
 }
 
+function drawFailures(failures) {
+  const panel = id("batch-failures");
+  panel.hidden = !failures?.length;
+  if (panel.hidden) panel.open = false;
+  panel.querySelector("summary").textContent = `已排除 ${failures.length} 次试跑，不计入统计。查看原因`;
+  panel.querySelector("ul").replaceChildren(...failures.map(f =>
+    element("li", `试跑 ${f.attempt} · ${f.error}`)));
+}
+
 function drawBatchSummary(summary, request, nations, completed) {
   id("batch-summary-title").textContent = `批量汇总 · 已完成 ${completed} / ${request.count} 场`;
   const table = id("batch-averages");
@@ -1051,6 +1060,7 @@ async function run() {
   id("start").disabled = true;
   const rows = [];
   let offset = 0, error = "", done = false, job = "";
+  const failures = [];
   try {
     status("正在启动测试…");
     await api("run", null, { ...sourceIds(), request: body, output: paths.output });
@@ -1059,6 +1069,7 @@ async function run() {
     id("batch-summary").hidden = true;
     id("loss-chart").hidden = true;
     id("chart-trial").value = 1;
+    drawFailures(failures);
     drawResults([], nations, itemNames);
     while (!done) {
       const next = await api("progress", { offset });
@@ -1067,6 +1078,10 @@ async function run() {
       let summary;
       for (const event of next.events) {
         if (event.message) status(event.message);
+        if (event.failure) {
+          failures.push(event.failure);
+          drawFailures(failures);
+        }
         if (event.job) job = event.job;
         if (event.error || event.line) error = event.error || event.line;
         if (event.result) {
@@ -1089,7 +1104,9 @@ async function run() {
           const label = job.split(/[\\/]/).pop();
           const wins = rows.filter(row => row.winner === row.player).length;
           status(body.mode === "prebattle" ? `战前存档已生成 · ${label}` :
-            `${rows.length} 场完成 · 我方胜 ${wins} · 敌方胜 ${rows.length - wins} · 保留 ${rows.filter(row => row.retained).length} 个存档 · ${label}`);
+            `${rows.length} 场完成 · 我方胜 ${wins} · 敌方胜 ${rows.length - wins} · ` +
+            (event.excluded ? `共试跑 ${event.attempts} 次 · 已排除 ${event.excluded} 次 · ` : "") +
+            `保留 ${rows.filter(row => row.retained).length} 个存档 · ${label}`);
         }
         if (event.cancelled) status("已取消，已完成的战报和选定存档已保留");
         else if (event.exit) status(error || "生成失败");

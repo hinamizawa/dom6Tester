@@ -575,16 +575,10 @@ def scout_army(raw: bytes, province_id: int) -> list[tuple[int, int | None]]:
 #
 #     "vcr_VCR" [u32 ver=4][u32 province][u32 defender][u32 attacker]
 #     [u32 cstlmode][u32 seed] ... [u32 province again at vcr+39] ...
-#     then a "BCD\x17\x19\x64" block of 8-, 10- or 12-byte entries,
-#     terminated by ff 2c:
-#         [u8 side][81][u16 unit_type][u8 count_lo][u8 count_hi][00 00][u16 ?]
-#         [u8 side][u8 unit_type][u8 count_lo][u8 count_hi][00 00 00 00]
-#         [u8 side][81][u16 unit_type][81][u16 count][00 00][u16 ?]  (12 bytes)
-# The last form only appears for large stacks (province 61: 582 Se'ir,
-# 226 Piconye Defenders); its count is a u16 at +5 and the record is two
-# bytes longer, so a fixed 10-byte step desynchronises the REST of the block
-# -- measured on province 61 that cut the attacker's start army from 1141
-# units to the first 387 and corrupted every later section.
+#     then a "BCD\x17\x19\x64" block terminated by ff 2c. Each entry
+#     has eight fields. The 81 + little-endian u16 form can occur
+#     independently for type, count and even a trailing statistics field.
+#     For instance 00 3d 81 9f 01 ... is 415 soldiers of type 61, not 129.
 #
 # The field names come from the writer's own debug string in the exe:
 #   "  createvcr to%d lnr%d (own %d/%d) def%d att%d cstlmode%d seed%d\n"
@@ -594,14 +588,29 @@ def scout_army(raw: bytes, province_id: int) -> list[tuple[int, int | None]]:
 # side 0/1 = attacker's army, 2/3 = defender's army (0/2 = at battle
 # start, 1/3 = what is left at the end). Sections 4/5 are generated province
 # defense at the start/end. Keep them out of both permanent army copies.
-# Counts: lo byte, except commander
-# entries which store a 1 in the hi byte instead (lo=0).  Battle casualties
+# Commander entries use the next field after a zero troop count. Battle casualties
 # are absent from the unit record table (dead units are removed), so these
 # BCD blocks are the only place a wiped-out army (e.g. a relieving nation that
 # left no survivors) can be read from.
 # --------------------------------------------------------------------------
 VCR_MAGIC = b'vcr_VCR'
 BCD_HEAD = b'BCD\x17\x19\x64'
+
+
+def _bcd_entry(raw, pos, limit):
+    fields = []
+    for _ in range(8):
+        if pos >= limit:
+            return None
+        value = raw[pos]
+        pos += 1
+        if value == 0x81:
+            if pos + 2 > limit:
+                return None
+            value, = struct.unpack_from('<H', raw, pos)
+            pos += 2
+        fields.append(value)
+    return fields, pos
 
 
 def battle_reports(raw: bytes, province: int) -> list[dict]:
@@ -640,32 +649,14 @@ def battle_reports(raw: bytes, province: int) -> list[dict]:
         pd_end = {'troops': {}, 'commanders': {}}
         i = b + len(BCD_HEAD)
         last_side = -1
-        while i + 8 <= len(raw) and raw[i:i + 2] != b'\xff\x2c':
+        limit = nxt if nxt >= 0 else len(raw)
+        while i + 8 <= limit and raw[i:i + 2] != b'\xff\x2c':
             side = raw[i]
-            typ = count = None
-            step = 0
-            is_cmdr = False
-            if side <= 5:
-                if raw[i + 1] == 0x81:
-                    typ = struct.unpack_from('<H', raw, i + 2)[0]
-                    if typ in VALID_UNITS:
-                        if raw[i + 4] == 0x81:
-                            # Large stack: u16 count at +5 and the record is
-                            # two bytes longer (see the block layout above).
-                            count = struct.unpack_from('<H', raw, i + 5)[0]
-                            step = 12
-                        else:
-                            lo, hi = raw[i + 4], raw[i + 5]
-                            count, is_cmdr, step = lo or hi, lo == 0 and hi, 10
-                else:
-                    typ = raw[i + 1]
-                    if typ in VALID_UNITS:
-                        lo, hi = raw[i + 2], raw[i + 3]
-                        count, is_cmdr, step = lo or hi, lo == 0 and hi, 8
-            # The army and defense sections come in file order (0 through 5), so a
-            # smaller side after a larger one can only be a byte inside the
-            # previous record (the 8-byte form's zero tail matches such bytes).
-            if step and side >= last_side:
+            entry = _bcd_entry(raw, i, limit) if last_side <= side <= 5 else None
+            if entry and entry[0][1] in VALID_UNITS:
+                fields, i = entry
+                typ, troops, leaders = fields[1:4]
+                count, is_cmdr = troops or leaders, not troops
                 nation = nat_b if side in (0, 1) else nat_a
                 if count:
                     # 0/2 = army at battle start, 1/3 = what is left at the
@@ -684,7 +675,6 @@ def battle_reports(raw: bytes, province: int) -> list[dict]:
                         totals = group['commanders' if is_cmdr else 'troops']
                         totals[typ] = totals.get(typ, 0) + count
                 last_side = side
-                i += step
             else:
                 i += 1
         out.append({'defender': nat_a, 'attacker': nat_b,

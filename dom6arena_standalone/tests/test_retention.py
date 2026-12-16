@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -157,7 +158,7 @@ class BatchTests(unittest.TestCase):
             self.assertTrue((save / "left.trn").is_file())
             self.assertTrue((work / "battle.json.gz").is_file())
 
-    def run_batch(self, name, count, *, interrupt=False):
+    def run_batch(self, name, count, *, interrupt=False, fault=None, stop=None):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name).resolve()
@@ -169,6 +170,7 @@ class BatchTests(unittest.TestCase):
         backend.dump(request, dict(mode="auto", turn=str(source), library=str(library),
                                    engine=sys.executable, retention=name, count=count))
         events = []
+        last = threading.Event()
 
         def stage(req, turn, enemy, job, engine):
             (job / "source").mkdir()
@@ -179,6 +181,14 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(action, "worker")
             self.assertTrue((job / "work").is_dir())
             work = backend.trial_directory(job, number)
+            if fault and (error := fault(number)):
+                if number == count:
+                    self.assertTrue(last.wait(10))
+                code, reason = error
+                options["stdout"].write((reason + "\n").encode())
+                process = MagicMock()
+                process.wait.return_value = code
+                return process, None
             arena(work / "user-data", work.name)
             staged = work / "user-data" / "savedgames" / "Source"
             staged.mkdir()
@@ -193,10 +203,15 @@ class BatchTests(unittest.TestCase):
 
         def receive(**event):
             events.append(json.loads(json.dumps(event)))
+            if "failure" in event:
+                record = json.loads((Path(events[0]["job"]) / "batch_results.json").read_bytes())
+                self.assertEqual(record["failures"][-1], event["failure"])
             if "result" in event:
                 job = Path(events[0]["job"])
                 record = json.loads((job / "batch_results.json").read_bytes())
                 rows = record["battles"]["Demo"]
+                if len(rows) == count - 1:
+                    last.set()
                 kept = {r["game"] for r in rows if r["retained"]}
                 if "retention" in event:
                     self.assertEqual({r["attempt"]: r["retention_reasons"] for r in rows if r["retained"]},
@@ -207,15 +222,19 @@ class BatchTests(unittest.TestCase):
                 if interrupt and len(rows) == 3:
                     raise InterruptedError("stopped")
 
+        outcome = self.assertRaisesRegex(RuntimeError, stop) if stop else contextlib.nullcontext()
         with patch.object(backend, "stage_inputs", stage), patch.object(backend, "stage_mods", return_value=[]), \
                 patch.object(backend, "slot_guard", return_value=contextlib.nullcontext), \
                 patch.object(backend, "emit", receive), patch.object(backend, "start_backend", worker), \
-                self.assertRaises(InterruptedError) if interrupt else contextlib.nullcontext():
+                self.assertRaises(InterruptedError) if interrupt else outcome:
             backend.run(request, root / "batches")
 
         job = Path(events[0]["job"])
-        rows = json.loads((job / "batch_results.json").read_bytes())["battles"]["Demo"]
-        self.assertEqual(len(rows), 3 if interrupt else count)
+        self.events = events
+        self.report = json.loads((job / "batch_results.json").read_bytes())
+        rows = self.report["battles"]["Demo"]
+        if not stop:
+            self.assertEqual(len(rows), 3 if interrupt else count)
         self.assertEqual((job / "source" / "turn.trn").read_bytes(), b"source")
         self.assertEqual(source.read_bytes(), b"source")
         self.assertEqual([p.read_bytes() for p in library.rglob("*.trn")], [b"source"])
@@ -225,6 +244,64 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(gzip.decompress((job / "battle_details" / f"{game}.json.gz").read_bytes()), b"{}")
             self.assertEqual((job / "savedgames" / game / "ftherlnd").exists(), row["retained"])
         return [row for row in rows if row["retained"]]
+
+    def test_late_replay_failure_is_replaced_and_excluded_from_all_totals(self):
+        def fail_last(number):
+            if number == 30:
+                return backend.REJECTED_TRIAL, json.dumps(dict(category="state.conditions", error="状态变化"))
+
+        self.assertEqual(len(self.run_batch("typical", 30, fault=fail_last)), 4)
+        self.assertEqual(self.report["failures"], [
+            dict(attempt=30, category="state.conditions", error="状态变化", retry=True)])
+        rows = self.report["battles"]["Demo"]
+        self.assertEqual([r["attempt"] for r in rows], [*range(1, 30), 31])
+        self.assertEqual(self.report["summary"]["wins"], {"14": 14, "12": 16})
+        self.assertEqual(self.report["summary"]["average_losses"]["14"]["lost_units"], 15.53)
+        self.assertEqual((self.events[-1]["attempts"], self.events[-1]["excluded"]), (31, 1))
+
+    def test_plain_worker_error_is_fatal_even_with_old_retry_keywords(self):
+        self.run_batch("reports_only", 30, stop="无法补跑",
+                       fault=lambda n: (1, "ValueError: host failed on a changed source") if n == 30 else None)
+        self.assertEqual(len(self.report["battles"]["Demo"]), 29)
+        self.assertFalse(self.report["failures"][0]["retry"])
+        self.assertNotIn("准备补跑", self.events[-1]["message"])
+        self.assertFalse(any(e.get("done") for e in self.events))
+
+    def test_repeated_rejection_stops_and_records_all_inflight_failures(self):
+        started = []
+
+        def fail(number):
+            started.append(number)
+            return backend.REJECTED_TRIAL, json.dumps(dict(category="state.hp", error=f"unit {number}"))
+
+        self.run_batch("reports_only", 30, stop="连续 3 次", fault=fail)
+        self.assertEqual(self.report["battles"]["Demo"], [])
+        self.assertEqual(sorted(r["attempt"] for r in self.report["failures"]), sorted(started))
+        self.assertLessEqual(len(started), 6)  # three failures plus at most three already running
+        self.assertFalse(self.report["failures"][-1]["retry"])
+
+    def test_retry_budget_bounds_mixed_failures_even_after_success(self):
+        budget = backend.RetryBudget()
+        for i in range(11):
+            self.assertFalse(budget.stop_reason("state.effects"))
+            if i % 2:
+                budget.success()
+        self.assertIn("12", budget.stop_reason("host"))
+
+    def test_worker_transmits_typed_rejection_and_batch_reports_a_clean_stop(self):
+        for action, exc, code, event in (
+            ("worker", backend.TrialError("state.effects", "失眼数量不符"), backend.REJECTED_TRIAL,
+             dict(category="state.effects", error="失眼数量不符")),
+            ("worker", backend.PreparationFailure("host"), backend.REJECTED_TRIAL,
+             dict(category="preparation", error="host")),
+            ("run", backend.BatchStopped("已停止"), 1, dict(error="已停止", message="已停止")),
+        ):
+            with self.subTest(action=action), patch.object(sys, "argv", ["test", action, ".", "1"]), \
+                    patch.object(backend, action, side_effect=exc), patch.object(backend, "emit") as emit, \
+                    self.assertRaises(SystemExit) as stopped:
+                backend.main()
+            self.assertEqual(stopped.exception.code, code)
+            emit.assert_called_once_with(**event)
 
     def test_real_publication_with_synthetic_workers(self):
         kept = self.run_batch("typical", 25)

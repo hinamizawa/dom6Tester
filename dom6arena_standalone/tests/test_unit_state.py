@@ -36,6 +36,57 @@ def turn(*units):
 
 
 class UnitStateTests(unittest.TestCase):
+    def test_anonymous_replacements_cannot_inherit_injuries_or_preparation_xp(self):
+        specs = [dict(type=172), dict(type=172, hp=9, xp=23)]
+        world = bytearray().join(injured(i) for i in range(1, 12))
+        # Preserve an unrelated key/value even beside a personal effect.
+        struct.pack_into('<H', world, build.STRIDE + 46, 604)
+        struct.pack_into('<q', world, build.STRIDE + 101, -2)
+        _, used, _ = build._write_nation_army(world, 0, build.STRIDE, 11, 14, specs, 4)
+        plan = unit_state.bind(world, 0, build.STRIDE, [(14, used[1:], specs)], [])
+        for off, xp in zip(used[1:], [0, 23], strict=True):
+            clean = unit_state.State(13, xp, 0, 65535, 0, 0, 0, 0, 0, ())
+            self.assertEqual(unit_state.read(world, off), clean)
+            unit_state.write(world, off, clean._replace(conditions=2049, xp=xp + 1, hp=12))
+        unit_state.restore(world, plan, turn=False)
+        self.assertEqual([e.state.hp for e in plan.values()], [13, 9])
+        for off, entry in zip(used[1:], plan.values(), strict=True):
+            self.assertEqual(unit_state.read(world, off), entry.state)
+        self.assertEqual(struct.unpack_from('<H', world, used[1] + 42)[0], 604)
+        self.assertEqual(struct.unpack_from('<q', world, used[1] + 85)[0], -2)
+
+    def test_one_hp_bekryde_survives_setup_and_starts_wounded(self):
+        source = unit_state.read(injured(2962), 0)._replace(xp=46, conditions=2049)
+        specs = [dict(type=3587, state=source)]
+        world = bytearray().join(body(i) for i in range(1, 12))
+        _, used, _ = build._write_nation_army(world, 0, build.STRIDE, 11, 14, specs, 4)
+        plan = unit_state.bind(world, 0, build.STRIDE, [(14, used[1:], specs)], [])
+        off = used[1]
+        staged = unit_state.read(world, off)
+        self.assertEqual((staged.hp, staged.xp, staged.conditions, staged.effects), (13, 46, 0, ()))
+        unit_state.restore(world, plan, turn=False)
+        self.assertEqual(unit_state.read(world, off), source)
+        struct.pack_into('<H', world, off + 32, 0)
+        with self.assertRaises(unit_state.TrialError) as failure:
+            unit_state.restore(world, plan, turn=False)
+        self.assertEqual(failure.exception.category, 'prepared.identity')
+
+    def test_replay_effect_order_is_irrelevant_but_values_and_multiplicity_matter(self):
+        original = unit_state.read(injured(7), 0)
+        expected = {7: unit_state.Expected(14, 33, original)}
+
+        def check(pairs):
+            snapshot = dict(type=33, province=4, pretender=False, state=original._replace(effects=pairs))
+            return unit_state.verify_replay(expected, 14, {7: snapshot}, 4)
+
+        self.assertEqual(check(original.effects[::-1]), set())
+        for pairs in (((261, 3),), ((261, 3), (802, 2)), (*original.effects, (802, 1))):
+            with self.assertRaises(unit_state.TrialError) as caught:
+                check(pairs)
+            self.assertEqual(caught.exception.category, "state.effects")
+        with self.assertRaisesRegex(unit_state.TrialError, "差异位 0x1"):
+            unit_state._check(7, expected[7], original._replace(conditions=original.conditions ^ 1), "战前存档")
+
     def test_recover_wounds_and_clear_donor_flags_without_copying_links(self):
         donor = body(4, 42, master=7)
         donor[15], donor[17] = 0x40, 8

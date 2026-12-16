@@ -3,7 +3,8 @@
 import struct
 from typing import NamedTuple
 
-from . import personal_effects, research, savecrc, trn_parse
+from . import gamedata, personal_effects, research, savecrc, trn_parse
+from .trial_errors import TrialError
 
 
 class State(NamedTuple):
@@ -44,6 +45,27 @@ def write(buf, off, state):
     buf[off + 75] = state.attrition
 
 
+def initial(spec, *, preparing=False):
+    """Clean staging state for a borrowed non-god slot.
+
+    Do not expose injuries to the extra preparation month. Leadership needs
+    the real XP immediately. Unknown individuals keep these defaults at the
+    battle, without gaining an extra month of XP or a donor's medical history.
+    """
+    source = spec.get('state')
+    hp = source.hp if source is not None else spec.get('hp')
+    if preparing or not hp:
+        unit = gamedata.units().get(spec['type'])
+        # Even a clean slot can contract disease during the synthetic month.
+        # Restore the exact original HP before producing any playable save.
+        hp = max(hp or 0, unit.hp if unit else 0)
+        if not hp:
+            raise ValueError(f"缺少兵种 {spec['type']} 的初始生命值")
+    return State(hp=hp, xp=source.xp if source is not None else spec.get('xp') or 0,
+                 conditions=0, age=source.age if source is not None else 0xffff,
+                 kills=0, history=0, attrition=0, prophet=0, veteran=0, effects=())
+
+
 class Expected(NamedTuple):
     nation: int
     kind: int
@@ -58,10 +80,10 @@ def bind(raw, base, stride, armies, gods):
     expected = {}
     for nation, slots, specs in armies:
         for off, spec in zip(slots, specs, strict=True):
-            if spec.get('state') is not None:
-                uid = (off - base) // stride + 1
-                master, = struct.unpack_from('<i', raw, off + 81)
-                expected[uid] = Expected(nation, spec['type'], spec['state'], master=master)
+            uid = (off - base) // stride + 1
+            master, = struct.unpack_from('<i', raw, off + 81)
+            state = spec.get('state') or initial(spec)
+            expected[uid] = Expected(nation, spec['type'], state, master=master)
     for nation, off, record in gods:
         if not record:
             continue
@@ -86,7 +108,7 @@ def _world(raw, expected):
         if (not 1 <= uid <= count or struct.unpack_from('<I', raw, off)[0] != uid
                 or struct.unpack_from('<H', raw, off + 32)[0] != entry.kind
                 or struct.unpack_from('<H', raw, off + 64)[0] != entry.nation):
-            raise ValueError(f'准备回合后单位 {uid} 的身份与来源不一致')
+            raise TrialError('prepared.identity', f'准备回合后单位 {uid} 的身份与来源不一致 (国家 {entry.nation}, 兵种 {entry.kind})')
         yield uid, off, entry
 
 
@@ -115,8 +137,9 @@ def restore(buf, expected, *, turn):
 def _check(uid, entry, actual, where):
     for name, got, want in zip(State._fields, actual, entry.state, strict=True):
         if got != want:
-            raise ValueError(f'{where} 国家 {entry.nation} 单位 {uid} 的 {name} 不一致'
-                             f' (应为 {want}, 实为 {got})')
+            delta = f'，差异位 {got ^ want:#x}' if name == 'conditions' else ''
+            raise TrialError(f'state.{name}', f'{where} 国家 {entry.nation} 单位 {uid} 的 {name} 不一致'
+                             f' (应为 {want}, 实为 {got}{delta})')
 
 
 def verify_prepared(save, expected, participants):
@@ -148,7 +171,7 @@ def verify_prepared(save, expected, participants):
             if entry.nation == viewer:
                 missing.discard(uid)
     if missing:
-        raise ValueError(f'所属国家的战前回合中缺少单位 {min(missing)}')
+        raise TrialError('prepared.missing', f'所属国家的战前回合中缺少单位 {min(missing)}')
 
 
 # Native 6.40 clears bit 11 on commanders when recording battle start.
@@ -165,11 +188,16 @@ def verify_replay(expected, nation, snapshots, province, moved=None, *, commande
         snap = snapshots.get(uid)
         if (not snap or snap['type'] != entry.kind or snap['province'] != province
                 or snap['pretender'] != entry.god):
-            raise ValueError(f'回放中无法核实国家 {nation} 单位 {uid} 的身份')
+            raise TrialError('replay.identity', f'回放中无法核实国家 {nation} 单位 {uid} 的身份')
         if ((entry.squad is not None and snap['squad'] != entry.squad)
                 or (entry.master is not None and snap['master'] != entry.master)):
-            raise ValueError(f'回放中单位 {uid} 的编队或骑乘关系改变')
+            raise TrialError('replay.links', f'回放中单位 {uid} 的编队或骑乘关系改变')
         actual = snap['state']
+        # The engine may repack the ten parallel ID/value slots. Compare
+        # complete pairs (including multiplicity), never IDs alone.
+        if (actual.effects != entry.state.effects and isinstance(actual.effects, tuple)
+                and sorted(actual.effects) == sorted(entry.state.effects)):
+            actual = actual._replace(effects=entry.state.effects)
         flags = entry.state.conditions
         if (uid in commander_ids and flags & _COMMANDER_REPLAY_FLAG
                 and actual.conditions == flags & ~_COMMANDER_REPLAY_FLAG):

@@ -7,6 +7,7 @@ import struct
 from pathlib import Path
 
 from . import gamedata, savecrc, saveedit, trn_parse
+from .trial_errors import TrialError
 
 # Map manual, pp. 6–7. Keep native local troops consistent across generated
 # battlefields, even though each trial starts from a fresh map.
@@ -90,13 +91,15 @@ def _offset(raw: bytes, province: int, defender: int, pd_only: bool = False) -> 
     return candidates[0]
 
 
-def verify_dominion(raw: bytes, report: dict, province: int, defender: int, setting: dict) -> None:
+def verify_dominion(raw: bytes, report: dict, province: int, defender: int, setting: dict, *, pd=None) -> None:
     """Read the battle's own province snapshot, independent of post-host spread."""
     snapshot = raw[report["vcr"] + len(trn_parse.VCR_MAGIC):report["bcd"]]
     index = _offset(snapshot, province, defender)
+    if pd is not None and snapshot[index] != pd:
+        raise TrialError("defense", f"回放中省份 {province} 的省防为 {snapshot[index]}，设置为 {pd}")
     actual = struct.unpack_from("<H", snapshot, index - 6)[0], snapshot[index + 9]
     if actual != _dominion_fields(setting):
-        raise ValueError(f"回放中省份 {province} 的神域归属或强度与设置不一致")
+        raise TrialError("dominion", f"回放中省份 {province} 的神域归属或强度与设置不一致")
 
 
 def prepare(save: Path, field: dict, pd_only: bool) -> None:
@@ -125,7 +128,7 @@ def prepare(save: Path, field: dict, pd_only: bool) -> None:
             for offset in range(base, base + count * stride, stride):
                 kind, hp, here = struct.unpack_from("<HHH", raw, offset + 32)
                 if kind and hp and here == province and struct.unpack_from("<H", raw, offset + 64)[0] == defender:
-                    raise ValueError("仅省防模式下仍有常备军驻守测试省份")
+                    raise TrialError("garrison", "仅省防模式下仍有常备军驻守测试省份")
         index = _offset(raw, province, defender, pd_only)
         if pd and not is_turn and struct.unpack_from("<H", raw, index + 7)[0] != LAND_POPTYPE:
             raise ValueError("省防测试的地面人口类型与设置不一致")
@@ -151,13 +154,19 @@ def prepare(save: Path, field: dict, pd_only: bool) -> None:
 def result(reports: list[dict], log: str, province: int, defender: int, pd: int,
            pd_only: bool = False) -> dict:
     """Check the actual host setting and both views of the generated defense."""
+    from .battle_details import battle_block
+
     pd = level(pd)
-    records = re.findall(rf"crvcr: put land {province}, owner (\d+), fortowner (\d+), pd (\d+)", log)
+    if (len(reports) != 2 or reports[0]["defender"] != defender
+            or any(reports[0][key] != reports[1][key]
+                   for key in ("attacker", "defender", "seed", "pd_start", "pd_end"))):
+        raise TrialError("defense", "双方省防战报不一致")
+    # A later random event can start another fight here with different PD.
+    lines, _ = battle_block(log, reports[0], province)
+    records = re.findall(rf"crvcr: put land {province}, owner (\d+), fortowner (\d+), pd (\d+)", "\n".join(lines))
     expected = (str(defender), str(defender), str(pd))
     if not records or any(row != expected for row in records):
-        raise ValueError(f"引擎日志无法确认省份 {province} 的守方与省防等级 {pd}")
-    if len(reports) != 2 or any(reports[0][key] != reports[1][key] for key in ("pd_start", "pd_end")):
-        raise ValueError("双方省防战报不一致")
+        raise TrialError("defense", f"引擎日志无法确认省份 {province} 的守方与省防等级 {pd}")
     report = reports[0]
     if pd_only and (not pd or report["start"][defender]):
         raise ValueError("仅省防模式的战报中出现常备军或省防为零")

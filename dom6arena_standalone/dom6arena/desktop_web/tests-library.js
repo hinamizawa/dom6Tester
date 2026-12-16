@@ -121,7 +121,7 @@ const testLibrary = (() => {
     const incomplete = entry.rows.filter(r => r.mode === "auto" && (!r.available_detail || !r.available_log));
     id("test-warning").textContent = [
       isRunning ? "批次仍在运行，完成后请刷新。" : running ? "当前有测试在运行，完成后再查看历史战报或复制配置。" : "",
-      entry.failures?.length ? `有 ${entry.failures.length} 次试跑失败。` : "",
+      entry.failures?.length ? `已排除 ${entry.failures.length} 次试跑。最近一次：${entry.failures.at(-1).error}` : "",
       incomplete.length ? `${incomplete.length} 场缺少战斗详情或日志，可查看现存记录。` : "",
       ...entry.warnings, ...new Set(entry.rows.map(r => r.warning).filter(Boolean))
     ].filter(Boolean).join(" ");
@@ -246,6 +246,7 @@ const testLibrary = (() => {
       states[detail.status], `${completed} / ${count} 场`].join(" · ");
     id("batch-summary").hidden = id("loss-chart").hidden = true;
     id("chart-trial").value = 1;
+    drawFailures(detail.failures || []);
     drawResults(rows, nations, itemNames, batch);
     if (completed && summary?.wins && ["player", "enemy"].every(key => summary.average_losses?.[detail[key]])) {
       drawBatchSummary(summary, settings, nations, completed);
