@@ -461,6 +461,7 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
     reports = []
     viewers = set()
     replay = None
+    cleared_by_first_view = None
     for turn in sorted(save.glob("*.trn")):
         raw = turn.read_bytes()
         if savecrc.fix(raw) != raw:
@@ -479,14 +480,20 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
             if actual != moved or sum(report["start_commanders"][attacker].values()) != leader_count:
                 raise ValueError("回放的进攻名单与编队不一致")
             if expected_units:
-                from . import unit_state
-                unit_state.verify_replay(expected_units, attacker, snapshots, province, moved)
+                from . import battle_scripts, unit_state
                 defenders = arena_build._scan_vcr_snapshots(raw, report["vcr"], report["bcd"], defender)
-                unit_state.verify_replay(expected_units, defender, defenders, province)
-                if commanders:
-                    from . import battle_scripts
-                    battle_scripts.verify_replay(raw, report, commanders[attacker], moved)
-                    battle_scripts.verify_replay(raw, report, commanders[defender], defenders)
+                cleared = set()
+                for nation, units, sent in ((attacker, snapshots, moved), (defender, defenders, None)):
+                    scripts = commanders[nation] if commanders else {}
+                    # Unassigned soldiers can also have an empty squad ID.
+                    # Require an actual matching commander in this replay.
+                    battle_scripts.verify_replay(raw, report, scripts, units if sent is None else sent)
+                    cleared.update(unit_state.verify_replay(
+                        expected_units, nation, units, province, sent, commander_ids=scripts))
+                if cleared_by_first_view is None:
+                    cleared_by_first_view = cleared
+                elif cleared != cleared_by_first_view:
+                    raise ValueError("双方回放中的指挥官状态标记不一致")
             for troop in forced_troops:
                 if troop["uid"] not in actual or snapshots[troop["uid"]]["type"] != troop["type"]:
                     raise ValueError(f"回放中未找到指定出战的士兵 {troop['source_uid']}")

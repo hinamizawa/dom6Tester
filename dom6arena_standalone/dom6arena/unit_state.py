@@ -151,7 +151,14 @@ def verify_prepared(save, expected, participants):
         raise ValueError(f'所属国家的战前回合中缺少单位 {min(missing)}')
 
 
-def verify_replay(expected, nation, snapshots, province, moved=None):
+# Native 6.40 clears bit 11 on commanders when recording battle start.
+# Its meaning is uncertain. Keep the full mask in the world and turn files.
+_COMMANDER_REPLAY_FLAG = 1 << 11
+
+
+def verify_replay(expected, nation, snapshots, province, moved=None, *, commander_ids=()):
+    """Return the verified commanders whose replay lost only bit 11."""
+    cleared = set()
     for uid, entry in expected.items():
         if entry.nation != nation or (moved is not None and uid not in moved):
             continue
@@ -162,4 +169,11 @@ def verify_replay(expected, nation, snapshots, province, moved=None):
         if ((entry.squad is not None and snap['squad'] != entry.squad)
                 or (entry.master is not None and snap['master'] != entry.master)):
             raise ValueError(f'回放中单位 {uid} 的编队或骑乘关系改变')
-        _check(uid, entry, snap['state'], '战斗回放')
+        actual = snap['state']
+        flags = entry.state.conditions
+        if (uid in commander_ids and flags & _COMMANDER_REPLAY_FLAG
+                and actual.conditions == flags & ~_COMMANDER_REPLAY_FLAG):
+            cleared.add(uid)
+            actual = actual._replace(conditions=flags)
+        _check(uid, entry, actual, '战斗回放')
+    return cleared

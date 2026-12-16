@@ -3,11 +3,12 @@
 from pathlib import Path
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from dom6arena import arena_build as build, battle_scripts, combined, roster, unit_state
-from dom6arena import research, savecrc, trn_parse
+from dom6arena import desktop_backend, research, savecrc, trn_parse
 
 
 def body(uid, hp=1, kind=33, master=-1):
@@ -139,6 +140,75 @@ class UnitStateTests(unittest.TestCase):
                 unit_state.verify_replay({7: entry}, 14, {7: dict(snap, **diff)}, 4)
         with self.assertRaises(ValueError):
             unit_state.verify_replay({7: entry}, 14, {}, 4, {7})
+
+    def test_only_verified_commanders_can_lose_bit_11_at_battle_start(self):
+        original = unit_state.read(injured(7), 0)
+        snap = dict(type=33, province=4, pretender=False, squad=0xffffffff, master=-1)
+
+        def check(source, flags, commanders=(7,), **changes):
+            state = original._replace(conditions=source)
+            entry = unit_state.Expected(14, 33, state, squad=0xffffffff, master=-1)
+            actual = state._replace(conditions=flags, **changes)
+            result = unit_state.verify_replay({7: entry}, 14, {7: dict(snap, state=actual)},
+                                              4, commander_ids=commanders)
+            self.assertEqual(entry.state, state)
+            return result
+
+        # The same change is still an error in the prebattle world or turn.
+        entry = unit_state.Expected(14, 33, original._replace(conditions=2049))
+        with self.assertRaisesRegex(ValueError, 'conditions'):
+            unit_state._check(7, entry, original._replace(conditions=1), '战前存档')
+        self.assertEqual(check(2049, 2049), set())
+        for source in (2048, 2049, 3147777, 2048 | original.conditions):
+            self.assertEqual(check(source, source - 2048), {7})
+        for commanders in ((), (3,)):
+            with self.assertRaisesRegex(ValueError, 'conditions'):
+                check(2049, 1, commanders)
+        for source, actual in ((1, 2049), (2049, 0), (2049, 2048), (3147777, 1), (2049, 3)):
+            with self.assertRaisesRegex(ValueError, 'conditions'):
+                check(source, actual)
+        for field in ('hp', 'xp', 'attrition'):
+            with self.assertRaisesRegex(ValueError, field):
+                check(2049, 1, **{field: 0})
+
+    def test_both_views_must_agree_on_commander_flags(self):
+        raw = body(7, hp=8, kind=426)
+        struct.pack_into('<I', raw, 28, 0xffffffff)
+        struct.pack_into('<Q', raw, 4, 2049)
+        expected = {7: unit_state.Expected(14, 426, unit_state.read(raw, 0))}
+        scripts = {14: {7: battle_scripts.Script('Iris', None, (0,) * 5)}, 12: {}}
+        start = len(turn())
+        block = trn_parse.VCR_MAGIC + raw + build._com_record(1, 'Iris', 7, [], bytes(build.COM_TAIL))
+        counts = {14: {426: 1}, 12: {}}
+        report = dict(attacker=14, defender=12, vcr=start, bcd=start + len(block), seed=81,
+                      start=counts, end=counts, start_commanders=counts, end_commanders=counts)
+        outcome = SimpleNamespace(attacker_id=14, defender_id=12, province=4, winner_id=14)
+
+        def view(nation, flags):
+            data = bytearray(turn() + block + trn_parse.BCD_HEAD + bytes(2))
+            struct.pack_into('<I', data, 26, nation)
+            struct.pack_into('<Q', data, start + len(trn_parse.VCR_MAGIC) + 4, flags)
+            (save / f'{nation}.trn').write_bytes(savecrc.fix(bytes(data)))
+
+        def score():
+            return desktop_backend.read_result(save, '', 14, 12, 4, {7}, 1,
+                                               expected_units=expected, commanders=scripts)
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(desktop_backend.battlelog, 'scan', return_value=SimpleNamespace(battles=[outcome])), \
+                patch.object(trn_parse, 'battle_reports', return_value=[report]), \
+                patch.object(desktop_backend.recruitment_cost, 'casualties', return_value=[]):
+            save = Path(folder)
+            view(14, 1)
+            view(12, 1)
+            self.assertEqual(score()['seed'], 81)
+            view(12, 2049)
+            with self.assertRaisesRegex(ValueError, '双方回放'):
+                score()
+            view(12, 1)
+            scripts[14] = {}
+            with self.assertRaisesRegex(ValueError, 'conditions'):
+                score()
 
     def test_heroic_ability_restored_without_changing_nearby_reference(self):
         tail = bytearray(build.COM_TAIL)
