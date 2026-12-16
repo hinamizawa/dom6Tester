@@ -153,7 +153,7 @@ def _battle(raw, pick):
     mounted = defaultdict(list)
     for uid, snap in snaps.items():
         if snap["master"] > 0:
-            mounted[snap["master"]].append(dict(type=snap["type"], hp=snap["hp"],
+            mounted[snap["master"]].append(dict(type=snap["type"], hp=snap["hp"], xp=snap.get("xp"),
                                                 src_uid=uid, master=snap["master"], rider=0))
     rows = []
     for index, (kind, detail) in enumerate(zip(kinds, details, strict=True)):
@@ -183,6 +183,7 @@ def _battle(raw, pick):
         if uid is None and unit and unit.mount:
             mounts = [{"type": unit.mount}]
         spec = dict(type=kind, src_uid=uid, hp=(hp or snap.get("hp")) if uid else None,
+                    xp=(snap if phase == "before" else record).get("xp") if uid else None,
                     master=-2 if mounts else snap.get("master", -1),
                     rider=1 if mounts else snap.get("rider", 0))
         rows.append(dict(row, spec=spec, com=com, mounts=mounts))

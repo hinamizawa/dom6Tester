@@ -66,7 +66,7 @@ class ReportSelectionTests(unittest.TestCase):
                                start_commanders={3: {}, 4: {}})
         visible = [dict(uid=u, type=101, province=7, nation=4, pos=0)
                    for u in (770, 16)]
-        snaps = {u: dict(type=101, hp=12, squad=42) for u in (16, 17)}
+        snaps = {u: dict(type=101, hp=12, squad=42, xp=u + 40) for u in (16, 17)}
         pick = dict(province=7, attacker=3, defender=4, seq=2, copy='defender')
         with patch.object(build.trn_parse, 'unit_records', return_value=visible), \
                 patch.object(build, '_scan_vcr_snapshots', return_value=snaps), \
@@ -75,6 +75,7 @@ class ReportSelectionTests(unittest.TestCase):
         self.assertEqual(units, [101, 101])
         self.assertEqual([(r['uid'], r['report_squad']) for r in records],
                          [(16, 42), (17, 42)])
+        self.assertEqual([r['xp'] for r in records], [56, 57])
 
     def test_mount_links_follow_the_copied_rider_to_its_new_slot(self):
         rider = {'type': 101}

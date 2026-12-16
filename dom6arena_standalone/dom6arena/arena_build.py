@@ -1808,6 +1808,7 @@ def _army_unitspecs(raw: bytes, records: list[dict]) -> list[dict]:
 
     Each spec carries the keys:
     - ``type`` — unit chassis (written at +32).
+    - ``xp`` — experience (+40), including leadership from experience stars.
     - ``src_uid`` — source .trn uid; used by :func:`_apply_master_chain` to
       remap mount chains (a mount's master points at its rider's source uid,
       which must become the rider's *new* target uid).
@@ -1831,6 +1832,7 @@ def _army_unitspecs(raw: bytes, records: list[dict]) -> list[dict]:
             'master': master,
             'rider': rider,
             'hp': r['hp'],
+            'xp': r.get('xp'),
         })
     return specs
 
@@ -3301,7 +3303,9 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
         for i, record in enumerate(detailed):
             if record and phase == 'before' and record['uid'] in snaps_for_side:
                 # A visible unit may have changed squads after this battle.
-                record = {**record, 'report_squad': snaps_for_side[record['uid']]['squad']}
+                snap = snaps_for_side[record['uid']]
+                record = {**record, 'report_squad': snap['squad'],
+                          'xp': snap.get('xp') if record['type'] == snap['type'] else None}
             if record and record['uid'] in local_com:
                 record = {**record, 'com': local_com[record['uid']]}
             detailed[i] = record
@@ -3339,6 +3343,7 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
                 detailed.append({'uid': c['uid'], 'type': c['type'],
                                  'province': prov, 'nation': side_nat,
                                  'pos': None, 'com': c,
+                                 'xp': vcr_snaps.get(c['uid'], {}).get('xp'),
                                  'hp': vcr_snaps.get(c['uid'], {}).get('hp')})
                 copied_uids.add(c['uid'])
                 led.update(c['squads'])
@@ -3375,7 +3380,7 @@ def _scan_vcr_snapshots(raw: bytes, vcr_start: int, bcd_start: int,
     of unseen enemy units.
 
     Returns ``{uid: {'type': int, 'squad': int, 'province': int, 'hp': int,
-    'pretender': bool, 'master': int, 'rider': int}}`` for each match.
+    'xp': int, 'pretender': bool, 'master': int, 'rider': int}}`` for each match.
     ``master`` is the 4-byte link at ``+81`` (positive = this record is a
     mount pointing at its rider's uid, ``-2`` = a rider) and ``rider`` is the
     ``0x80`` bit of ``+25``; both are needed to rebuild a mounted pair.
@@ -3400,6 +3405,7 @@ def _scan_vcr_snapshots(raw: bytes, vcr_start: int, bcd_start: int,
             out[uid] = {'type': typ, 'squad': sq, 'province': prov,
                         'pretender': seg[pos + 21] == 4 and struct.unpack_from('<H', seg, pos + 42)[0] == 636,
                         'hp': struct.unpack_from('<H', seg, pos + 34)[0],
+                        'xp': struct.unpack_from('<H', seg, pos + 40)[0],
                         'master': struct.unpack_from('<i', seg, pos + 81)[0],
                         'rider': 1 if (seg[pos + 25] & 0x80) else 0}
         pos += 1
@@ -3456,7 +3462,7 @@ def _copy_report_mounts(raw: bytes, entries: list[dict], specs: list[dict],
             rider = copied[master]
             mount = copied.get(uid)
             if mount is None:
-                mount = {'type': info['type'], 'hp': info['hp']}
+                mount = {'type': info['type'], 'hp': info['hp'], 'xp': info.get('xp')}
                 specs.append(mount)
             rider.update(src_uid=master, master=-2, rider=1)
             mount.update(src_uid=uid, master=master, rider=0)
@@ -3735,6 +3741,7 @@ def _visible_enemy_units(raw: bytes, province: int,
         picked.append({
             'type': record['type'],
             'src_uid': record['uid'],
+            'xp': record.get('xp'),
             'master': struct.unpack_from('<i', raw, pos + 81)[0],
             'rider': 1 if (raw[pos + 25] & 0x80) else 0,
         })
@@ -4444,6 +4451,10 @@ def _write_nation_army(raw: bytearray, base: int, stride: int, count: int,
     # Write types and provinces.
     for off, spec in zip(slots, specs):
         struct.pack_into('<H', raw, off + 32, spec['type'])
+        # The preparation host enforces leadership before it writes either
+        # turn. A borrowed slot's XP can cost a veteran part of their squad.
+        if spec.get('xp') is not None:
+            struct.pack_into('<H', raw, off + 40, spec['xp'])
 
     # Current hit points (+34).  A slot is usually borrowed from the arena's
     # old garrison, which leaves its own hp behind: 178 of the copied records
@@ -4536,6 +4547,29 @@ def _apply_master_chain(raw: bytearray, slots: list[int],
             struct.pack_into('<i', raw, off + 81, src_to_tgt_uid[m])
         else:
             struct.pack_into('<i', raw, off + 81, -1)
+
+
+def _restore_experience(buf: bytearray, expected: dict, *, turn: bool) -> None:
+    """Undo the preparation month's XP gain, only on the copied units."""
+    if not expected:
+        return
+    if turn:
+        # Each viewer can see a different subset. Never edit old replay data.
+        for unit in trn_parse.current_unit_records(bytes(buf)):
+            source = expected.get(unit['uid'])
+            if source and source[:2] == (unit['nation'], unit['type']):
+                struct.pack_into('<H', buf, unit['pos'] + 44, source[2])
+    else:
+        table = _ftherlnd_unit_table(buf)
+        if table is None:
+            raise ValueError('无法核对测试局的单位经验')
+        base, stride, count = table
+        for uid, (nation, kind, xp) in expected.items():
+            off = base + (uid - 1) * stride
+            if (1 <= uid <= count and struct.unpack_from('<I', buf, off)[0] == uid
+                    and struct.unpack_from('<H', buf, off + 64)[0] == nation
+                    and struct.unpack_from('<H', buf, off + 32)[0] == kind):
+                struct.pack_into('<H', buf, off + 40, xp)
 
 
 def _copy_god_record(raw: bytearray, off: int, src_raw: bytes, rec: dict,
@@ -5574,6 +5608,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             enemy_report_specs[rec['uid']] = enemy_specs[idx]
             if rec.get('hp'):
                 enemy_specs[idx]['hp'] = rec['hp']
+            if rec.get('xp') is not None:
+                enemy_specs[idx]['xp'] = rec['xp']
     _copy_report_mounts(enemy_raw,
                         _battle_picks(enemy_cfg.get('_battle_report_picks')),
                         enemy_specs, enemy_report_specs)
@@ -5628,6 +5664,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         local_index = player_report_count
         src_specs.append(detail['spec'] if selected_player is not None else
                          {'type': unit_type, 'hp': (detail or {}).get('hp'),
+                          'xp': (detail or {}).get('xp'),
                           'src_uid': (detail or {}).get('uid')})
         player_report_count += 1
         if detail is not None:
@@ -6792,8 +6829,9 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             selected_player, player_report_god, p_god, p_slots, src_specs, base, stride,
             scripts=bound_scripts[own_nation], god_orders_name=god_orders_names.get('player'))
     elif player_cfg.get('_picks_ui'):
-        # Unfiltered armies keep their existing squad rebalance. A historical
-        # garrison has no pending orders, so its world and turn are authoritative.
+        staged_rosters['player'] = combined.check_staged(
+            raw, base, stride, p_slots, src_specs, None, com_splices)
+        # A historical garrison has no pending orders.
         battle_scripts.bind_army(bound_scripts[own_nation], h2_commanders, orders=bool(h2_raw))
         battle_scripts.bind_army(bound_scripts[own_nation], extra_h2['player'])
         if player_god_com and src_name:
@@ -6806,6 +6844,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             enemy_report_records, enemy_report_god, e_god, e_slots, enemy_specs, base, stride,
             scripts=bound_scripts[enemy_nation.id], god_orders_name=god_orders_names.get('enemy'))
     elif enemy_cfg.get('_picks_ui'):
+        staged_rosters['enemy'] = combined.check_staged(
+            raw, base, stride, e_slots, enemy_specs, None, com_splices)
         battle_scripts.bind_army(bound_scripts[enemy_nation.id], enemy_h2_cmdrs)
         if enemy_god_com and enemy_rec and enemy_rec['god']:
             bound_scripts[enemy_nation.id][(e_god - base) // stride + 1] = battle_scripts.Script(
@@ -6885,8 +6925,15 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     bound_turns = {gamedata.nations()[nation].file_name_base + '.trn': {nation: scripts}
                    for nation, scripts in bound_scripts.items() if scripts}
 
+    source_xp = {
+        (off - base) // stride + 1: (nation, spec['type'], spec['xp'])
+        for nation, slots, specs in ((own_nation, p_slots, src_specs),
+                                     (enemy_nation.id, e_slots, enemy_specs))
+        for off, spec in zip(slots, specs, strict=True) if spec.get('xp') is not None
+    }
+
     def _patch_turn_files(*, prepared=True) -> None:
-        """Re-apply designs and personal spell scripts after every host."""
+        """Re-apply designs, unit experience and personal spell scripts."""
         generated.require_save(save)
         world = save / 'ftherlnd'
         data = world.read_bytes()
@@ -6899,6 +6946,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             revived += _force_pretender_alive(buf, arena_nation, god_name,
                                              trn=False)
         restored = _restore_spell_scripts(buf, world_spell_scripts)
+        if prepared:
+            _restore_experience(buf, source_xp, turn=False)
         if prepared and bound_turns:
             restored += battle_scripts.restore(buf, world.name, bound_scripts)
         if bytes(buf) != data:
@@ -6930,6 +6979,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                                        uid_nation=arena_uid_nation)
             restored = _restore_spell_scripts(
                 buf, turn_spell_scripts.get(trn.name, {}))
+            if prepared:
+                _restore_experience(buf, source_xp, turn=True)
             if prepared and trn.name in bound_turns:
                 restored += battle_scripts.restore(buf, trn.name, bound_turns[trn.name])
             fixed = savecrc.fix(bytes(buf))

@@ -854,6 +854,7 @@ def unit_records(raw: bytes) -> list[dict]:
             "hp": struct.unpack_from("<H", raw, pos + 38)[0],
             "province": struct.unpack_from("<H", raw, pos + 40)[0],
             "origin": struct.unpack_from("<H", raw, pos + 42)[0],
+            "xp": struct.unpack_from("<H", raw, pos + 44)[0],
             "nation": nation,
         })
         alignments[pos % TRN_STRIDE] += 1

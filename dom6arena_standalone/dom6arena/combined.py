@@ -164,10 +164,10 @@ def assign_god_squads(raw, base, stride, count, com, rows, slots):
 
 
 def check_staged(raw, base, stride, slots, specs, selected, splices, god=None):
-    """Match selected bodies and commander payloads to generated arena slots."""
+    """Track squad links for both paths and validate merged records if supplied."""
     from . import arena_build as build
 
-    by_source = {r['uid']: r for r in selected if r is not god}
+    by_source = {r['uid']: r for r in selected if r is not god} if selected is not None else None
     roster = {}
     commands, owners = {}, {}
     for _, _, rec in splices:
@@ -177,18 +177,25 @@ def check_staged(raw, base, stride, slots, specs, selected, splices, god=None):
             if squad != EMPTY:
                 owners[squad] = commander if squad not in owners else None
     for off, spec in zip(slots, specs, strict=True):
+        uid = (off - base) // stride + 1
+        squad, = struct.unpack_from('<I', raw, off + 28)
+        master, = struct.unpack_from('<i', raw, off + 81)
+        if by_source is None:
+            # Unfiltered armies have no merged rows. Check only known troops
+            # with an actual staged leader, never unassigned units or estimates.
+            leader = owners.get(squad)
+            if leader is not None and master <= 0 and 'assumed' not in spec:
+                roster[uid] = (spec['type'], master, leader, None)
+            continue
         if 'src_uid' not in spec:  # explicit reinforcements have no source
             continue
         row = by_source.pop(spec['src_uid'], None)
         if not row or struct.unpack_from('<H', raw, off + 32)[0] != row['type']:
             raise ValueError('合并后的部队与选择的兵种不一致')
-        uid = (off - base) // stride + 1
-        master, = struct.unpack_from('<i', raw, off + 81)
         # The host may renumber a squad. Keep its identified commander,
         # ignoring ambiguous squad numbers and reconstructed scout estimates.
         leader = None
         if row.get('source_uid') and not row['com'] and row.get('report_squad', EMPTY) != EMPTY:
-            squad, = struct.unpack_from('<I', raw, off + 28)
             leader = owners.get(squad)
         roster[uid] = (row['type'], master, leader, spec.get('deploy_uid'))
         actual = commands.get(uid)
@@ -239,10 +246,16 @@ def check_prepared(save, result):
             if leader is not None:
                 if leader not in led:
                     command = build._find_com(raw, *table, leader)
-                    led[leader] = set(command[4]) - {EMPTY} if command else set()
+                    if not command:
+                        raise ValueError(f'准备回合后未找到士兵 {uid} 的指挥官 {leader}')
+                    name = command[3].encode('latin1').decode('utf8', errors='replace')
+                    led[leader] = (name, set(command[4]) - {EMPTY})
                 squad, = struct.unpack_from('<I', raw, off + 28)
-                if squad not in led[leader]:
-                    raise ValueError(f'准备回合后士兵 {uid} 已脱离指挥官 {leader} 的小队，请检查编队')
+                name, groups = led[leader]
+                if squad not in groups:
+                    state = '未编队' if squad == EMPTY else '小队归属改变'
+                    raise ValueError(f'准备回合后士兵 {uid} 已脱离指挥官 {leader} ({name}) 的小队'
+                                     f'（国家 {nation}，兵种 {kind}，{state}），请检查统率力与编队')
             if source_uid is not None:
                 deployed[side].append(dict(source_uid=source_uid, uid=uid, type=kind))
     return deployed
