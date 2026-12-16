@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import struct
 
-from . import arena_build as build, gamedata, research, trn_parse
+from . import arena_build as build, battle_scripts, gamedata, pretenders, research, trn_parse
 
 
 def fingerprint(pick, turn_hash, orders_hash=None):
@@ -89,7 +89,14 @@ def _current(raw, pick, orders):
             continue
         uid, kind = unit["uid"], unit["type"]
         squad = squads.get(uid, struct.unpack_from("<I", raw, unit["pos"] + 32)[0])
-        com = build._source_com(orders, raw, uid)
+        # A god picked through its province should show the same orders as
+        # the independent panel, including names outside the word heuristic.
+        if (raw[unit["pos"] + 25] == 4
+                and struct.unpack_from("<H", raw, unit["pos"] + 46)[0] == 636):
+            design = build._design_for_or_none(raw, nation)
+            com = pretenders.current_commander(raw, unit, design, orders)
+        else:
+            com = build._source_com(orders, raw, uid)
         if uid in mounted:
             spec.update(master=-2, rider=1)
         commander = squad == 0xffffffff and gamedata.unit_type_role(kind) == "cmdr"
@@ -203,8 +210,8 @@ def describe(raw, pick, orders=None):
         com = row.get("com")
         if row.get("uid") and com:
             public["equipment"] = equipment.describe(row["id"], com["tail"])
-            spells = struct.unpack_from("<5H", com["tail"], build.T_SPELL_SCRIPTS)
-            public["spells"] = sum(0 < spell < build.T_SPELL_SLOT_MAX for spell in spells)
+            public["script"] = battle_scripts.describe(com)
+            public["spells"] = sum("id" in slot for slot in public["script"]["slots"])
             for slot, squad in enumerate(com["slots"], 1):
                 if squad != 0xffffffff:
                     owners.setdefault(squad, (row["key"], slot))

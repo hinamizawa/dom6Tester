@@ -132,7 +132,7 @@ async function openFormation() {
         for (const mark of source.marks) {
           const key = [side,mark.x,mark.y].join('/');
           if (!groups.has(key)) groups.set(key,{side,label,right:i===1,x:mark.x,y:mark.y,marks:[]});
-          groups.get(key).marks.push(source.pretender ? {...mark, name: "神明 " + mark.name} : mark);
+          groups.get(key).marks.push({...mark, turn: source.turn, name: source.pretender ? "神明 " + mark.name : mark.name});
         }
       }
     }
@@ -160,7 +160,7 @@ function filterFormation() {
   id("formation-choice").disabled = !locations.length;
   paintFormation();
 }
-function paintFormation() {
+function paintFormation(updateDetails = true) {
   if (!id("formation-dialog").open || id("formation-view").hidden) return;
   const {ctx,width,height} = drawing(id("formation-plot"));
   // Both camps use the same scale; the defender's front points left.
@@ -189,11 +189,16 @@ function paintFormation() {
     if (g.marks.length>1) { ctx.beginPath(); ctx.arc(x,y,6,0,2*Math.PI); ctx.stroke(); }
     if (i===selected) { ctx.strokeStyle="#fff4cc"; ctx.beginPath(); ctx.arc(x,y,9,0,2*Math.PI); ctx.stroke(); }
   });
+  // A disclosure can change the dialog's scrollbar and resize the canvas.
+  // Redraw the plot without replacing the expanded script or keyboard focus.
+  if (!updateDetails) return;
   const details = locations[selected]?.marks ?? [];
   id("formation-detail").replaceChildren(...details.map(m => {
     const title = m.kind==="commander" ? "指挥官 " : "第 "+(m.slot+1)+" 小队 · ";
     const troops = Object.entries(m.units).map(([name,n])=>name+" × "+n).join("，");
-    return element("li","省 "+m.province+" · "+title+m.name+(m.held ? "（自动进攻时留守）" : "")+"　"+troops);
+    const row = element("li","省 "+m.province+" · "+title+m.name+(m.held ? "（自动进攻时留守）" : "")+"　"+troops);
+    if (m.kind === "commander") row.append(battleScript(m.script, m.turn));
+    return row;
   }));
 }
 on(id("formation-plot"),"pointerdown",event => {
@@ -213,4 +218,4 @@ on(id("formation-dialog"),"close",()=>{
 });
 on(id("field-only"),"change",filterFormation);
 on(id("formation-choice"),"change",paintFormation);
-new ResizeObserver(paintFormation).observe(id("formation-plot"));
+new ResizeObserver(() => paintFormation(false)).observe(id("formation-plot"));

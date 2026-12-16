@@ -1,5 +1,27 @@
 "use strict";
 
+// Always show five positions. A non-spell order is different from missing data.
+function battleScript(script, turn) {
+  if (!script) return element("small", "施法脚本未知");
+  const details = element("details"), list = element("ol");
+  const source = {orders: "本回合命令 .2h", turn: "回合文件 .trn", report: "战报记录"}[script.source];
+  const count = script.slots.filter(slot => slot.id != null).length;
+  details.className = "battle-script";
+  details.append(element("summary", `施法脚本 · 指定 ${count}/5 · T${turn} ${source}`));
+  for (const slot of script.slots) {
+    const row = element("li");
+    if (slot.id != null) {
+      row.append(element("span", slot.name || "未知法术"), element("span", "#" + slot.id));
+    } else {
+      row.className = "no-spell";
+      row.textContent = slot.marker === 0 ? "空" : "未指定法术";
+    }
+    list.append(row);
+  }
+  details.append(list, element("small", "只读 · 名称按原版编号显示。实际施法由游戏决定。"));
+  return details;
+}
+
 function gearLabel(unit, change) {
   const items = change?.items || unit.equipment?.items;
   const count = items?.length ? items.filter(Boolean).length : "?";
@@ -21,6 +43,7 @@ function setupPretender(side, label, field) {
     const note = toggle.checked ? "使用主回合记录，测试时可独自进攻。" :
       included ? "已在部队中，移除请用「筛选」。勾选后改用主回合记录。" : "勾选后可独自出战。";
     detail.textContent = parts.filter(Boolean).join(" · ") + "　" + note;
+    if (!panel.querySelector(".battle-script")) panel.append(battleScript(god.script, source.turn));
     gear.hidden = !toggle.checked;
     gear.disabled = !god.equipment;
     gear.textContent = gearLabel(god, changes);
@@ -33,6 +56,7 @@ function setupPretender(side, label, field) {
     source = info;
     nation = Number(country);
     god = changes = null;
+    panel.querySelector(".battle-script")?.remove();
     toggle.checked = false;
     toggle.disabled = gear.hidden = true;
     panel.hidden = !info;
@@ -74,12 +98,17 @@ function setupPretender(side, label, field) {
       nation = choice.nation;
       god = record;
       changes = choice.items ? {items: choice.items, original: choice.original} : null;
+      panel.querySelector(".battle-script")?.remove();
       toggle.checked = true;
       panel.hidden = toggle.disabled = false;
       describe();
     },
     get selected() { return toggle.checked ? god : null; },
-    request() { return this.selected ? {uid: god.uid, nation, ...changes} : null; }
+    request() {
+      if (!this.selected) return null;
+      const originalScript = god.script.slots.map(slot => slot.id ?? slot.marker);
+      return {uid: god.uid, nation, originalScript, ...changes};
+    }
   };
 }
 

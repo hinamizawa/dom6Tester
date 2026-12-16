@@ -106,7 +106,10 @@ const reuseBatch = (() => {
       requireValue(result.god, result.reason || "主回合中找不到历史神明");
       god = result.god;
       equipment(god, pretender);
-      preview.pretenders[side] = pretender;
+      preview.pretenders[side] = {...pretender};
+      // Pending orders are never archived. Validate against the newly read
+      // historical script on the next preview/run, like a restored roster.
+      if (side === "player" && settings.orders_hash) delete preview.pretenders[side].originalScript;
     }
     for (const item of saved.picks) {
       const index = item.file_index ?? primary;

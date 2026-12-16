@@ -209,7 +209,7 @@ def finalize(save: Path, result: dict):
     Only the newly generated enemy save is edited. Never consult orders in the
     source folder. Holy-only priests and the arena's dummy god are excluded.
     """
-    from . import arena_build as build
+    from . import arena_build as build, battle_scripts
 
     model = result['assumptions']
     expected = model['troop_uids']
@@ -245,6 +245,7 @@ def finalize(save: Path, result: dict):
     if not mages:
         return
     stem = gamedata.nations()[nation].file_name_base
+    scripts = result.get('bound_scripts', {}).get(nation, {})
     edits = []
     for extension in ('.trn', '.2h'):
         path = save / (stem + extension)
@@ -253,7 +254,7 @@ def finalize(save: Path, result: dict):
         view = bytearray(path.read_bytes())
         positions = []
         for uid in mages:
-            record = build._checked_trn_com(view, uid)
+            record = battle_scripts.view_commander(view, uid, path.name, scripts.get(uid))
             if not record:
                 raise ValueError(f'{path.name} 未能核对敌方法师 {uid}')
             positions.append(record['end'] - build.COM_TAIL + GEMS.start)

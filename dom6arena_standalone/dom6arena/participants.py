@@ -19,7 +19,7 @@ def current_god(raw, nation, orders=None):
 
 
 def describe_god(raw, nation, orders=None):
-    from . import arena_build as build
+    from . import arena_build as build, battle_scripts
 
     try:
         row = current_god(raw, nation, orders)
@@ -30,6 +30,7 @@ def describe_god(raw, nation, orders=None):
     return {"god": dict(uid=row["uid"], id=body.id, name=body.name,
                         commander=row["commander"], province=row["province"],
                         paths=list(tail[build.T_PATHS:build.T_PATHS + 10]),
+                        script=battle_scripts.describe(row["com"]),
                         equipment=equipment.describe(body.id, tail)), "reason": ""}
 
 
@@ -52,6 +53,13 @@ def _intent(row, edit, god=False):
 
 
 def check_god(god, choice):
+    from . import battle_scripts
+
+    # A solo selection has no roster fingerprint. New clients echo only what
+    # they saw, never a replacement script. Re-read the authoritative record.
+    if ("originalScript" in choice
+            and choice["originalScript"] != list(battle_scripts.slots(god["com"]["tail"]))):
+        raise ValueError("神明的施法脚本已经改变, 请重新读取主回合")
     return _intent(god, choice, god=True)
 
 
@@ -85,19 +93,31 @@ def apply_selection(rows, picks, side, primary, orders, *, read_turn=None):
             row["intent"] = _intent(row, edit)
 
 
-def bind(rows, god, god_offset, slots, specs, base, stride):
+def bind(rows, god, god_offset, slots, specs, base, stride, *, scripts=None, god_orders_name=None):
     """Carry selected source identities across commander and squad renumbering."""
+    from . import battle_scripts
+
     offsets = {spec["src_uid"]: off for spec, off in zip(specs, slots, strict=True)
                if "src_uid" in spec}
     result = []
     for row in rows:
-        if "intent" not in row:
+        com = row.get("com")
+        imported = row.get("source_uid") and com and not com.get("synthetic")
+        if "intent" not in row and not (scripts is not None and imported):
             continue
         off = god_offset if row is god else offsets.get(row["uid"])
         if off is None:
             raise ValueError("未找到所选指挥官对应的测试局单位")
-        result.append(dict(row["intent"], uid=(off - base) // stride + 1,
-                           paths=list(row["com"]["tail"][130:140])))
+        uid = (off - base) // stride + 1
+        expected = battle_scripts.slots(com["tail"])
+        if scripts is not None and imported:
+            if uid in scripts:
+                raise ValueError(f"指挥官 {uid} 的施法脚本来源不唯一")
+            orders_name = god_orders_name if row is god else None
+            scripts[uid] = battle_scripts.Script(com["name"], orders_name or com["name"], expected)
+        if "intent" in row:
+            result.append(dict(row["intent"], uid=uid, script_slots=list(expected),
+                               paths=list(com["tail"][130:140])))
     return result
 
 
@@ -131,7 +151,7 @@ def _check_artifacts(raw, table, result):
 
 def finalize(save, result):
     """Apply gear to generated views after the preparation host. Keep source files immutable."""
-    from . import arena_build as build, pretenders
+    from . import arena_build as build, battle_scripts, pretenders
 
     world = save / "ftherlnd"
     raw = bytearray(world.read_bytes())
@@ -142,6 +162,7 @@ def finalize(save, result):
             continue
         nation = result[f"{side}_nation"]
         stem = gamedata.nations()[nation].file_name_base
+        scripts = result.get("bound_scripts", {}).get(nation, {})
         for entry in selected:
             uid, kind = entry["uid"], entry["type"]
             off = base + (uid - 1) * stride
@@ -171,8 +192,8 @@ def finalize(save, result):
                     buf = bytearray(path.read_bytes())
                     edits[path] = buf, {r["uid"]: r for r in trn_parse.current_unit_records(buf)}
                 buf, units = edits[path]
-                com = build._checked_trn_com(buf, uid)
-                if not com:
+                com = battle_scripts.view_commander(buf, uid, path.name, scripts.get(uid))
+                if not com and uid not in scripts:
                     name = entry["name"].encode("utf-8").decode("latin1")
                     com = pretenders.named_commander(buf, name, uid)
                 if not com or _items(com["tail"]) != entry["original"]:
@@ -195,8 +216,8 @@ def finalize(save, result):
 
 
 def verify(raw, report, province, plans):
-    """Require actual selected individuals and starting gear in each replay."""
-    from . import arena_build as build, pretenders
+    """Require selected individuals, starting gear and spell slots in each replay."""
+    from . import arena_build as build, battle_scripts, pretenders
 
     commands = {c["uid"]: c for c in build._battle_com_candidates(raw, report)}
     for nation, selected in plans.items():
@@ -211,11 +232,13 @@ def verify(raw, report, province, plans):
                 if unit:
                     raise ValueError(f"留守指挥官 {uid} 意外参战")
                 continue
-            if not com:
+            if entry.get("pretender") or not com:
                 name = entry["name"].encode("utf-8").decode("latin1")
                 com = pretenders.named_commander(raw, name, uid, report["vcr"] + 7, report["bcd"], replay=True)
             if not unit or unit["province"] != province or unit["type"] != entry["type"] or not com:
                 raise ValueError(f"回放中未找到指定指挥官 {uid} ({entry['name']})")
+            if "script_slots" in entry:
+                battle_scripts.check_slots(entry["script_slots"], com["tail"], uid, "回放")
             if _items(com["tail"]) != entry["items"]:
                 raise ValueError(f"回放中指挥官 {uid} 的装备与指定装备不一致")
             if entry["hp_delta"] and unit["hp"] != entry["hp"]:

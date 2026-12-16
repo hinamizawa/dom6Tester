@@ -1,0 +1,1474 @@
+id	name
+1	Minor Area Shock
+2	Major Area Shock
+3	Large Area Heat Shock
+4	Mark
+5	Thunder Shock
+6	rain stone
+7	Minor Fear
+8	Area Weak Poison
+9	Minor Chill Stun
+10	Army of Zombies
+11	Area Decay
+12	Court of Flame Childs
+13	Area Rust
+14	Returning
+15	Area Paralyze
+16	Court of Undines
+17	Summon Longdeads
+18	Summon Devil
+19	Fire Resistance
+20	Large Area Decay
+21	Major Fear
+22	...
+23	Summon Vine Man
+24	Area Feeble Mind
+25	10 Trolls
+26	40 imps
+27	Strength, Barkskin and Regeneration
+28	Court of Gnomes
+29	Court of Sylphs
+30	Archer Illusions
+31	Meteor Shower
+32	Mummification
+33	Summon Jinn
+34	Ark
+35	Area Chest Wound
+36	15 Sea Trolls
+37	30 Draconians
+38	Court of Sprites
+39	Heat Stun
+40	Extra feeble mind battle field
+41	Extra cold immunity
+42	Minor Paralysis
+43	extra limp
+44	extra cripple
+45	15 Ether Warriors
+46	Extra Soulless
+47	Entangle
+48	ormflock
+49	impflock
+50	7 shades
+51	3 beast bats
+52	4 lions
+53	10 wolves
+54	cast returning
+55	Grow Knight
+56	Grow Lich
+57	Scrying
+58	Summon Qarin
+59	Grow Headless Hoburg
+60	5 War Trolls
+61	2 Troll Moose Knights
+62	Telkhine Malediction
+63	Minor Paralysis
+64	1 Ether Lord
+65	Wolves
+66	Battle Darkness
+67	Beast Bats
+68	Angels of the Choir
+69	Harbingers of the Choir
+70	Heat of Buer
+71	Disbelieve
+72	5 Troll Guards
+73	Gate Summon Fire
+74	Gate Summon Ice
+75	Gate Summon Storm
+76	Gate Summon Iron
+77	13 Tengu Warriors
+78	20 Karasu Tengus
+79	Natural Rain
+80	Open Soul Trap
+81	area10 cold dmg3
+82	Cleansing Chime
+83	Astral Geyser Blast
+84	Chastisement
+85	age ten years
+86	age three years
+87	6 Maenads
+88	10 False Horrors
+89	4 Wheels
+90	4 Ditanu
+91	Kill Caster
+92	1 Horse-face
+93	Natural Storm
+94	Astral Harpoon
+95	Swarm
+96	Sounder of Boars
+97	Pack of Wolves
+98	Grow Monster
+99	15 Forest Trolls
+100	earth grip
+101	Disease
+102	Disease All Friendly
+103	Cripple
+104	Earthquake Knockdown Stun
+105	Entrancement
+106	Record of Creation
+107	Area Fire
+108	Battlefield Limp
+109	Battlefield Cripple
+110	15 Great Olms
+111	Summon Predatory Birds
+112	Burning
+113	Large Fireball
+114	Decay
+115	Area Flames
+116	Acid Splash
+117	Bane Flame Area
+118	Astral Fires Area
+119	The Missing Tune
+120	Minor Blunt Damage
+121	15 Giants of the Lost Tribe
+122	Area False Flames
+123	Stun Magic Being
+124	Fay Folk Court
+125	Fay Folk Court Soldiers
+126	Fay Folk Court Knights
+127	Vine Fatigue
+128	Carrion Poison
+129	Carrion Seed
+130	Pillar of Truths
+131	...
+132	...
+133	...
+134	...
+135	...
+136	...
+137	...
+138	...
+139	...
+140	...
+141	...
+142	...
+143	...
+144	...
+145	...
+146	...
+147	...
+148	...
+149	...
+150	...
+151	...
+152	...
+153	...
+154	...
+155	...
+156	...
+157	...
+158	...
+159	...
+160	...
+161	...
+162	...
+163	...
+164	...
+165	...
+166	...
+167	...
+168	...
+169	...
+170	...
+171	...
+172	...
+173	...
+174	...
+175	...
+176	...
+177	...
+178	...
+179	...
+180	...
+181	...
+182	...
+183	...
+184	...
+185	...
+186	...
+187	...
+188	...
+189	...
+190	...
+191	...
+192	...
+193	...
+194	...
+195	...
+196	...
+197	...
+198	...
+199	...
+200	Blessing
+201	Banishment
+202	Ashes to Ashes
+203	Burning
+204	Purifying Water
+205	Cleansing
+206	Pull from the Grave
+207	Grip
+208	Sacred Wind
+209	Final Rest
+210	Decree of the Underworld
+211	Bewilderment
+212	Stellar Decree
+213	Halt
+214	Return of the Past
+215	Memories of Life
+216	Sermon of Courage
+217	Smite Demon
+218	Holy Word
+219	Holy Avenger
+220	Divine Blessing
+221	Smite
+222	Heavenly Fire
+223	Fiery Death
+224	Watery Death
+225	Drowning
+226	Word of Stone
+227	Petrification
+228	Heavenly Strike
+229	Lightning Death
+230	Word of Power
+231	Paralyzation
+232	Syllable of Death
+233	Death
+234	Exhaustion
+235	Word of Thorns
+236	Tangles
+237	Bleeding
+238	Word of Bewilderment
+239	Confusion
+240	Claim Life
+241	Chestwound
+242	Fanaticism
+243	Divine Channeling
+244	Fire Flies
+245	Air Shield
+246	Freezing Touch
+247	Flying Shards
+248	Twist Fate
+249	Hand of Dust
+250	Poison Touch
+251	Sleep Ray
+252	Bleed
+253	Monster Boar
+254	Summon Hound of Twilight
+255	Sow Dragon Teeth
+256	Bind Keres
+257	Rhapsody of Life
+258	Minor Reinvigoration
+259	Rhapsody of the Dead
+260	Scare Spirits
+261	From Death Comes Life
+262	Curse Tablet
+263	Blessing of the God-slayer
+264	Gigantomachia
+265	Contact Hesperide
+266	Call Ladon
+267	Dogs of Gold and Silver
+268	Dog of Gold
+269	Craft Keledone
+270	Forge Brass Bull
+271	Orgy
+272	Daughter of Typhon
+273	Gift of the Sacred Swamp
+274	Awaken Hamadryad
+275	Contact Lar
+276	Katabasis
+277	Epopteia
+278	Taurobolium
+279	xxx
+280	Awaken Tattoos
+281	Sounder of Boars
+282	Contact Boar of Carnutes
+283	Herd of Unicorns
+284	Chorus Master
+285	Chorus Slave
+286	Celestial Chastisement
+287	Contact Huli Jing
+288	Thousand Year Ginseng
+289	Internal Alchemy
+290	Hannya Pact
+291	Greater Hannya Pact
+292	End of Culture
+293	End of Weakness
+294	Teaching Sign
+295	Fear-not Sign
+296	Welcome Sign
+297	Earth-touching Sign
+298	Meditation Sign
+299	Summon Okami
+300	Contact Bakeneko
+301	Summon Shikome
+302	Contact Jigami
+303	Summon Omukade
+304	Contact Mori-no-kami
+305	Summon Ujigami
+306	Contact Kaijin
+307	Contact Mujina
+308	Contact Tanuki
+309	Contact Tatsu
+310	Summon Kenzoku
+311	Summon Gozu Mezu
+312	Contact Jorogumo
+313	Summon Araburu-kami
+314	Contact Yama-no-kami
+315	Summon Abysian Ancestors
+316	Reawaken Fossil
+317	Summon Spectral Infantry
+318	Contact Scorpion Man
+319	Inner Furnace
+320	Infernal Breeding
+321	Summon Bears
+322	Summon Simargl
+323	Summon Firebird
+324	Send Lady Midday
+325	Contact Sirin
+326	Send Vodyanoy
+327	Summon Rusalka
+328	Summon Likho
+329	Contact Alkonost
+330	Summon Zmey
+331	Send Bukavac
+332	Contact Gamayun
+333	Contact Beregina
+334	Contact Mountain Vila
+335	Contact Cloud Vila
+336	Contact Leshiy
+337	Grow Fortress
+338	Fort of the Ancients
+339	Sacred Crocodile
+340	Herd of Elephants
+341	God Brood
+342	xxx
+343	Weavers of the Wood
+344	Call Melqart
+345	Strange Fire
+346	Memories of Stone
+347	Dirge for the Dead
+348	Banquet for the Dead
+349	Scapegoats
+350	Summon Se'irim
+351	Summon Shedim
+352	Call Malakh
+353	Call Hashmal
+354	Call Arel
+355	Call Ophan
+356	Call Merkavah
+357	Release Lord of Civilization
+358	Summon Mazzikim
+359	Summon Lilot
+360	Summon Kusarikkus
+361	Summon Ugallu
+362	Call Anzus
+363	Call Apkallu
+364	Call Ephor
+365	Call Spectral Philosopher
+366	Summon Telkhine
+367	Summon Hekateride
+368	Summon Daktyl
+369	Procession of the Underworld
+370	Summon Monster Fish
+371	Send Tupilak
+372	Unholy Command
+373	Unholy Protection
+374	Unholy Blessing
+375	Unholy Power
+376	Unholy Protection
+377	Unholy Blessing
+378	Apostasy
+379	Unholy Power
+380	Unholy Blessing
+381	Protection of the Sepulchre
+382	Power of the Sepulchre
+383	Revive Lictor
+384	Revive Censor
+385	Revive Acolyte
+386	Revive Bishop
+387	Revive Arch Bishop
+388	Revive Spectator
+389	Revive Dusk Elder
+390	Revive Wailing Lady
+391	Lictorian Guard
+392	Lamentation
+393	Great Lamentation
+394	Lictorian Legion
+395	Ermorian Legion
+396	Revive Shadow Tribune
+397	Revive Lemur Centurion
+398	Revive Lemur Senator
+399	Revive Lemur Consul
+400	Revive Lemur Acolyte
+401	Revive Lemur Thaumaturg
+402	Revive Grand Lemur
+403	Unholy Command
+404	Unholy Protection
+405	Unholy Blessing
+406	Unholy Power
+407	Anathema
+408	Unholy Protection
+409	Unholy Blessing
+410	Apostasy
+411	Unholy Power
+412	Unholy Blessing
+413	Protection of the Shadelands
+414	Power of the Shadelands
+415	Revive Grave Consort
+416	Revive Tomb Priest
+417	Revive Tomb King
+418	Protection of the Grave
+419	Power of the Grave
+420	Protection of the Grave
+421	Royal Power
+422	Royal Protection
+423	Power of the Reborn King
+424	Tune of Fear
+425	Tune of Growth
+426	Tune of Dancing Death
+427	Carrion Centaur
+428	Carrion Lady
+429	Carrion Lord
+430	Quick Roots
+431	Regrowth
+432	Mend the Dead
+433	Puppet Mastery
+434	Carrion Growth
+435	Dark Slumber
+436	Sleep Vines
+437	Vengeful Vines
+438	Summon Black Dogs
+439	Summon Cu Sidhe
+440	Summon Barghests
+441	Summon Bean Sidhe
+442	Summon Morrigan
+443	Dance of the Morrigans
+444	Curse of Balor
+445	xxx
+446	xxx
+447	Herd of Morvarc'h
+448	Holy Pyre
+449	Send Aatxe
+450	...
+451	Summon Incubus
+452	Summon Succubus
+453	Iron Darts
+454	Iron Blizzard
+455	Contact Iron Angel
+456	Tempering the Will
+457	Gift of the Moon
+458	Sanguine Heritage
+459	Summon Monster Toads
+460	Contact Couatl
+461	Parting of the Soul
+462	Call Ahurani
+463	Call Celestial Yazad
+464	Call Fravashi
+465	Call Amesha Spenta
+466	Summon Yazatas
+467	Call Daevas
+468	Call Jahi
+469	Call Yata
+470	Call of the Drugvant
+471	Call Greater Daeva
+472	Geoglyphs
+473	Eyes of the Condors
+474	Summon Condors
+475	Summon Huacas
+476	Summon Supayas
+477	Contact Angel of the Host
+478	Contact Harbinger
+479	Angelic Choir
+480	Angelic Host
+481	Heavenly Wrath
+482	Heavenly Choir
+483	Bind Harlequin
+484	...
+485	Reascendance
+486	Amalgamation of Fire and Flesh
+487	Amalgamation of Air and Flesh
+488	Amalgamation of Water and Flesh
+489	Amalgamation of Earth and Flesh
+490	Mirror Walk
+491	Summon Dwarf of the Four Directions
+492	Summon Valkyries
+493	Awaken Draugar
+494	Seith Curse
+495	Summon Glosos
+496	Brood of Garm
+497	Awaken Jotun Draugar
+498	Summon Rimvaettir
+499	Winter's Call
+500	Illwinter
+501	Summon Glosos
+502	xxx
+503	Command Draugar
+504	Summon Jaguar Toads
+505	Summon Jaguars
+506	Summon Jade Serpents
+507	Summon Monster Toad
+508	Contact Couatl
+509	Summon Tlaloque
+510	Bind Beast Bats
+511	Bind Jaguar Fiends
+512	Contact Civateteo
+513	Bind Tzitzimitl
+514	Contact Tlahuelpuchi
+515	Contact Onaqui
+516	Rain of Jaguars
+517	Theft of the Sun
+518	Summon Sacred Scorpion
+519	Break the First Soul
+520	Break the Second Soul
+521	Break the Third Soul
+522	Break the Fourth Soul
+523	Gift of the First Soul
+524	Gift of the Second Soul
+525	Gift of the Third Soul
+526	Gift of the Fourth Soul
+527	Summon Balam
+528	Summon Chaac
+529	Celestial Servant
+530	Heavenly Rivers
+531	Celestial Hounds
+532	Heavenly Fires
+533	Call Celestial Soldiers
+534	Call Ancestor
+535	Wrath of the Ancestors
+536	Call Cyclops Tribe
+537	Call the Birds of Splendor
+538	Deceive the Decree of the Lost
+539	Contact Jinn
+540	Summon Jinn Warriors
+541	Contact Houri
+542	Summon Hinn
+543	Summon Ifrit
+544	Summon Shaytan
+545	Summon Marid
+546	Contact Marid
+547	Scorching Wind
+548	Smokeless Flame
+549	Large Area Combustion
+550	Awaken Jinn Block
+551	Feast for Ghuls
+552	Summon Ghulah
+553	Summon Binn
+554	Summon Si'lat
+555	Summon Angiri
+556	Summon Nagas
+557	Summon Apsaras
+558	Summon Vidyadhara
+559	Contact Yaksha
+560	Contact Yakshini
+561	Contact Nagini
+562	Summon Gandharvas
+563	Summon Kimpurushas
+564	Contact Nagaraja
+565	Summon Garudas
+566	Summon Maruts
+567	Summon Kinnara
+568	Contact Nagarishi
+569	Summon Siddha
+570	Summon Devata
+571	Summon Devala
+572	Summon Rudra
+573	Celestial Music
+574	Summon Rakshasas
+575	Feast of Flesh
+576	Summon Asrapas
+577	Summon Rakshasa Warriors
+578	Summon Sandhyabalas
+579	Summon Dakini
+580	Summon Samanishada
+581	Summon Mandeha
+582	Summon Danavas
+583	Summon Daitya
+584	Host of Ganas
+585	Summon Vetalas
+586	Summon Ko-Oni
+587	Summon Kappa
+588	Summon Ao-Oni
+589	Summon Karasu Tengus
+590	Summon Aka-Oni
+591	Summon Konoha Tengus
+592	Ghost General
+593	Summon Oni
+594	Contact Dai Tengu
+595	Contact Nushi
+596	Summon Kuro-Oni
+597	Summon Oni General
+598	Contact Kitsune
+599	Summon Dai Oni
+600	Bind Penumbral
+601	Summon Penumbrals
+602	Summon Umbrals
+603	Olm Conclave
+604	Hall of Statues
+605	Revive Cavern Wights
+606	Bind Umbral
+607	Unleash Imprisoned Ones
+608	Rhuax Pact
+609	Barathrus Pact
+610	Mirror of Earth's Memories
+611	Attentive Statues
+612	Enliven Sentinel
+613	Enliven Granite Guard
+614	Enliven Marble Oracle
+615	Animate Mercury
+616	Living Mercury
+617	Nightmare Construction
+618	Iron Corpse Reanimation
+619	Reanimate Ancestor
+620	Flame Corpse Construction
+621	Ktonian Legion
+622	Awaken Shard Wights
+623	Awaken Sepulchral
+624	Awaken Tomb Oracle
+625	Hall of the Dead
+626	Iron Marionettes
+627	Contact Void Spectre
+628	Mind Vessel
+629	Enslave Sea Trolls
+630	Dreams of R'lyeh
+631	...
+632	...
+633	Burning Hands
+634	Fire Darts
+635	Flame Bolt
+636	Shocking Grasp
+637	Gust of Winds
+638	Slime
+639	Water Strike
+640	Cold Bolt
+641	Geyser
+642	Acid Spray
+643	Astral Projection
+644	Star Fires
+645	Arcane Bolt
+646	Vine Arrow
+647	Bewitching Lights
+648	Fire Blast
+649	Flare
+650	Sulphur Haze
+651	Cold Blast
+652	Lightning Bolt
+653	Shock Wave
+654	Rust Mist
+655	Solar Rays
+656	Web
+657	Ephemeral Bolt
+658	Warrior Illusion
+659	Fireball
+660	Storm Wind
+661	Rain
+662	Freezing Mist
+663	Acid Bolt
+664	Magma Bolts
+665	Arcane Probing
+666	Magic Duel
+667	Healing Light
+668	Shadow Bolt
+669	Poison Darts
+670	False Fire
+671	Elf Shot
+672	Dance of Ephemeral Swords
+673	Cloud of Dreamless Slumber
+674	Fire Cloud
+675	Fate of Oedipus
+676	Breath of the Desert
+677	Thunder Strike
+678	Hurricane
+679	Acid Rain
+680	Blade Wind
+681	Nether Bolt
+682	Bolt of Unlife
+683	Bane Fire Dart
+684	Breath of the Dragon
+685	Ephemeral Blast
+686	Ghost Wolves
+687	Falling Fires
+688	Fires from Afar
+689	farkill: Fires from Afar
+690	Liquid Flames of Rhuax
+691	Splash of Molten Metal
+692	Hidden Flame
+693	Astral Conflagration
+694	Falling Frost
+695	Orb Lightning
+696	Earthquake
+697	Cave Collapse
+698	Gifts from Heaven
+699	Stellar Cascades
+700	Astral Geyser
+701	Shadow Blast
+702	Poison Arrows
+703	Poison Cloud
+704	Illusory Army
+705	Project Self
+706	Flame Eruption
+707	Wrathful Skies
+708	Perpetual Storm
+709	Cleansing Water
+710	Magma Eruption
+711	Mind Hunt
+712	Astral Fires
+713	The Wrath of God
+714	Blast of Unlife
+715	Bane Fire
+716	Stream of Life
+717	False Horror
+718	Fire Storm
+719	Elemental Opposition of Water
+720	Thunderstorm
+721	farkill: Thunderstorm
+722	Elemental Opposition of Earth
+723	Ice Strike
+724	Murdering Winter
+725	Elemental Opposition of Fire
+726	Acid Storm
+727	Elemental Opposition of Air
+728	Rain of Stones
+729	Nether Darts
+730	Cloud of Death
+731	Wind of Death
+732	Stygian Rains
+733	Storm of Thorns
+734	Poison Mist
+735	Miasma
+736	farkill: Miasma
+737	Illusory Attack
+738	Shimmering Fields
+739	Wailing Winds
+740	Pillar of Fire
+741	Second Sun
+742	Maelstrom
+743	Chain Lightning
+744	Meteor Shower
+745	Astral Tempest
+746	Vortex of Unlife
+747	Aurora Borealis
+748	Flames from the Sky
+749	farkill: Flames from the Sky
+750	Flame Storm
+751	Volcanic Eruption
+752	Lightning Field
+753	Niefel Flames
+754	Tidal Wave
+755	Lost Land
+756	Strands of Arcane Power
+757	Stellar Strike
+758	farkill: Stellar Strike
+759	Distill Gold
+760	Charge Body
+761	Fists of Iron
+762	Earth Grip
+763	Hand of Death
+764	Skeletal Body
+765	Eagle Eyes
+766	Cat Eyes
+767	Personal Poison Resistance
+768	Personal Barkskin
+769	Blurred Body
+770	Burn
+771	Resist Cold
+772	Resist Fire
+773	Quicken Self
+774	Ice Shield
+775	Gooey Water
+776	Personal Mistform
+777	Resist Lightning
+778	Alchemical Transmutation
+779	Personal Stoneskin
+780	Armor of Achilles
+781	Gift of Cheated Fate
+782	Weakness
+783	Enlarge
+784	Mirror Image
+785	Blur
+786	Fire Resistance
+787	Immolation
+788	Inner Sun
+789	Protective Winds
+790	Mist
+791	Cold Resistance
+792	Freeze
+793	Lightning Resistance
+794	Personal Ironskin
+795	Earth Meld
+796	Body Ethereal
+797	Gift of Cat Eyes
+798	Barkskin
+799	Animate Tree
+800	Torpor
+801	Mossbody
+802	Displace Body
+803	Group Blur
+804	Combustion
+805	Lacerating Winds
+806	Liquid Body
+807	Quickness
+808	Slow
+809	Encase in Ice
+810	Wolven Winter
+811	Mistform
+812	Stoneskin
+813	Temper Flesh
+814	Destruction
+815	Curse of Stones
+816	Blight
+817	Arouse Hunger
+818	Elemental Fortitude
+819	Group Barkskin
+820	Swarm
+821	Stygian Skin
+822	Shrink
+823	Eagle-eyed Warriors
+824	Twilight
+825	Transmute Fire
+826	Cold Resistant Warriors
+827	Incinerate
+828	Solar Eclipse
+829	Arrow Ward
+830	Storm
+831	Gift of Formlessness
+832	Winter's Chill
+833	Fire Resistant Warriors
+834	Bone Melter
+835	Group Stoneskin
+836	Lightning Resistant Warriors
+837	Maws of the Earth
+838	Ironskin
+839	Shatter
+840	Baleful Star
+841	Enfeeble
+842	Invulnerability
+843	Drain Life
+844	Blood Poisoning
+845	Cat-eyed Warriors
+846	Mother Oak
+847	Nightfall
+848	Shadow Warriors
+849	Blindness
+850	Hellscape
+851	Boil
+852	Blizzard
+853	Frozen Heart
+854	Manifest Vitriol
+855	Group Ironskin
+856	Earth Gem Alchemy
+857	Iron Bane
+858	Petrify
+859	Iron Pigs
+860	Rewrite Fate
+861	Control
+862	Skeletal Legion
+863	Soul Vortex
+864	Darkness
+865	Wooden Warriors
+866	Transformation
+867	Giant Warriors
+868	Venomous Death
+869	Gift of Displacement
+870	Invisibility
+871	Fay-eyed Warriors
+872	Mirage
+873	Phoenix Pyre
+874	Arrow Fend
+875	Fog Warriors
+876	Prison of Sedna
+877	Crawl
+878	Wave Warriors
+879	Ice Walls
+880	Sea of Ice
+881	Marble Warriors
+882	Iron Walls
+883	Doom
+884	Will of the Fates
+885	Enchanted Walls
+886	Bone Grinding
+887	Curse of the Frog Prince
+888	Creeping Doom
+889	Oaken Army
+890	Army of Shades
+891	Immaculate Fort
+892	Conflagration
+893	Flameflesh Army
+894	All-consuming Pyre
+895	Army of Mist
+896	Quickening
+897	Liquify
+898	Frostflesh Army
+899	Iron Warriors
+900	Marble Army
+901	Wizard's Tower
+902	Crumble
+903	Ground Army
+904	Arcane Domination
+905	Disintegrate
+906	Polymorph
+907	Army of Giants
+908	Eternal Twilight
+909	Displaced Warriors
+910	Army of Bronze
+911	Army of Gold
+912	Army of Lead
+913	Arcane Decree
+914	Time Stop
+915	Wish
+916	Utterdark
+917	Army of Rats
+918	Awaken Forest
+919	Summon Cave Grubs
+920	Tangle Vines
+921	Summon Animals
+922	Summon Sea Dogs
+923	Summon Crocodiles
+924	Spirit Curse
+925	Shadow Servant
+926	Summon Fire Ants
+927	Summon Hawk
+928	Summon Storm Power
+929	Summon Water Power
+930	Summon Ogres
+931	Summon Shades
+932	Awaken Vine Men
+933	Awaken Algae Men
+934	Summon Killer Mantis
+935	Pack of Wolves
+936	Summon Horned Serpents
+937	Tapestry of Dreams
+938	Phoenix Power
+939	Summon Lesser Fire Elemental
+940	Bind Scorpion Beast
+941	Summon Lesser Air Elemental
+942	Call of the Winds
+943	Summon Amphiptere
+944	Summon Lesser Water Elemental
+945	Call Krakens
+946	Summon Yetis
+947	Summon Cave Cows
+948	Summon Earthpower
+949	Summon Lesser Earth Elemental
+950	Summon Cave Crab
+951	Power of the Spheres
+952	Dark Knowledge
+953	Revive Wights
+954	Revive Bane
+955	Sloth of Bears
+956	Pride of Lions
+957	Ambush of Tigers
+958	Herd of Buffaloes
+959	Call of the Wild
+960	Summon Sea Lions
+961	Summon Bog Beasts
+962	Summon Fay Folk
+963	Conjure Phantasmal Wolves
+964	Nest of Salamanders
+965	Summon Fire Drake
+966	Summon Flame Jellies
+967	Summon Wyverns
+968	Summon Storm Drake
+969	Summon Gryphons
+970	School of Sharks
+971	Voice of Apsu
+972	Summon Ice Drake
+973	Summon Sea Serpent
+974	Summon Cave Drake
+975	Light of the Northern Star
+976	Summon Shade Beasts
+977	Summon Lammashtas
+978	Maggots
+979	Summon Spine Frog
+980	Summon Leogryphs
+981	Awaken Vine Ogres
+982	Summon Swamp Drake
+983	Summon Kithaironic Lion
+984	Strength of Gaia
+985	Nest of Asps
+986	At the End of the Rainbow
+987	Conjure Phantasmal Warriors
+988	Summon Water Kobold
+989	Summon Cave Kobolds
+990	Summon Fay Footfolk
+991	Will o' the Wisp
+992	Summon Fire Elemental
+993	Summon Summer Lions
+994	Summon Air Elemental
+995	Summon Spring Hawks
+996	Wind Ride
+997	Raven Feast
+998	Contact Draconians
+999	Voice of Tiamat
+1000	Summon Water Elemental
+1001	Contact Sea Trolls
+1002	Summon Winter Wolves
+1003	Contact Naiad
+1004	Naiad Warriors
+1005	Summon Earth Elemental
+1006	Summon Fall Bears
+1007	Contact Trolls
+1008	Spirit Mastery
+1009	Ghost Grip
+1010	Corpse Candle
+1011	Revive Bane Lord
+1012	Acashic Record
+1013	Summon Ether Warriors
+1014	Howl
+1015	Spirits of the Wood
+1016	Contact Forest Trolls
+1017	Winged Monkeys
+1018	Summon Manticores
+1019	Vermin Feast
+1020	Messenger Crows
+1021	Conjure Phantasmal Beast
+1022	Summon Bluecap
+1023	Summon Fay Knights
+1024	Awaken Sleeper
+1025	Summon Fire Snakes
+1026	Summon Flame Spirit
+1027	Summon Great Eagles
+1028	Summon Bishop Fish
+1029	Shark Attack
+1030	Sea King's Court
+1031	Streams from Hades
+1032	Contact Hill Giant
+1033	Troll King's Court
+1034	Acashic Knowledge
+1035	Ether Gate
+1036	Summon Spectre
+1037	Summon Ghosts
+1038	Forest Troll Tribe
+1039	Contact Forest Giants
+1040	Summon Sprites
+1041	Contact Lamias
+1042	Locust Swarms
+1043	Contact Lamia Queen
+1044	Summon Fay Prince
+1045	Summon Gnome
+1046	Living Fire
+1047	Living Clouds
+1048	Summon Asp Turtle
+1049	Living Water
+1050	Summon Catoblepas
+1051	Living Earth
+1052	Summon Mound Fiend
+1053	Harvester of Sorrows
+1054	Call Wraith Lord
+1055	Animal Horde
+1056	Awaken Ivy King
+1057	Summon Calydonian Boar
+1058	Wild Hunt
+1059	Living Castle
+1060	Conjure Phantasmal Knight
+1061	Lore of Legends
+1062	King of Elemental Fire
+1063	The Kindly Ones
+1064	Queen of Elemental Air
+1065	Queen of Elemental Water
+1066	Guardians of the Deep
+1067	Earth Attack
+1068	King of Elemental Earth
+1069	Manifestation
+1070	Well of Misery
+1071	King of Banefires
+1072	Call the Eater of the Dead
+1073	Dragon Master
+1074	Wild Growth
+1075	Faerie Court
+1076	Call Ancient Presence
+1077	Call Abomination
+1078	Ghost Riders
+1079	Legion of Wights
+1080	Tartarian Gate
+1081	Awaken Tarrasque
+1082	Enchanted Forests
+1083	Celestial Rainbow
+1084	Corpse Man Construction
+1085	Clockwork Soldiers
+1086	Temper Armors
+1087	Construct Manikin
+1088	Clockwork Horrors
+1089	Crusher Construction
+1090	Soldiers of Steel
+1091	Wooden Construction
+1092	Construct Mandragora
+1093	Iron Gryphon
+1094	Legions of Steel
+1095	Forge of the Ancients
+1096	Mechanical Men
+1097	Golem Construction
+1098	Siege Golem
+1099	Iron Dragon
+1100	Mechanical Militia
+1101	Juggernaut Construction
+1102	Poison Golem
+1103	Protection from Fire
+1104	Levitate
+1105	Trueshot
+1106	Windrunner
+1107	Protection from Lightning
+1108	Protection from Cold
+1109	Strength of Giants
+1110	Resist Magic
+1111	Animate Skeleton
+1112	Animate Dead
+1113	Reanimation
+1114	Protection from Poison
+1115	Healing Touch
+1116	True Sight
+1117	False Fetters
+1118	Ignite Arrows
+1119	Personal Flight
+1120	Water Shield
+1121	Breath of Winter
+1122	Flying Shield
+1123	Revive King
+1124	Proud Steed
+1125	Gift of the Hare
+1126	Personal Regeneration
+1127	Envenom Arrows
+1128	Gift of the Serpent
+1129	Shroud of Splendor
+1130	Lesser Flame Ward
+1131	Fire Shield
+1132	Arrow of the Western Wind
+1133	Farflight
+1134	Gift of Flight
+1135	Lesser Thunder Ward
+1136	Seeking Arrow
+1137	Lesser Winter Ward
+1138	Claymen
+1139	Gift of Giant Strength
+1140	Astral Shield
+1141	Second Sight
+1142	Raise Skeletons
+1143	Create Revenant
+1144	Regeneration
+1145	Heal
+1146	Gift of True Sight
+1147	Shroud of Bewilderment
+1148	Horrible Visage
+1149	Terracotta Army
+1150	Levitate Soldiers
+1151	Trueshot Warriors
+1152	Cloud Trapeze
+1153	Earth Shatter Hammers
+1154	Shroud of Flying Shards
+1155	Vile Water
+1156	Spell Ward
+1157	Astral Healing
+1158	Raise Dead
+1159	Twiceborn
+1160	Behemoth
+1161	Immaculate Mounts
+1162	Haste
+1163	Poison Ward
+1164	Serpent Fang Arrows
+1165	Simulacrum
+1166	Gift of Splendor
+1167	Flaming Arrows
+1168	Flame Ward
+1169	Farflight Arrows
+1170	Thunder Ward
+1171	Watcher
+1172	Trade Wind
+1173	Winter Ward
+1174	Friendly Currents
+1175	Quagmire
+1176	Giant Strength Warriors
+1177	Weapons of Sharpness
+1178	Enliven Gargoyles
+1179	Ritual of Returning
+1180	Dispel
+1181	The Eyes of God
+1182	Gift of Spirit Sight
+1183	Pale Riders
+1184	Horde of Skeletons
+1185	Group Regeneration
+1186	Faery Trod
+1187	Dreamwild Demesne
+1188	Eternal Pyre
+1189	Heat from Hell
+1190	Vafur Flames
+1191	Wind Guide
+1192	Greater Farflight
+1193	Dome of Solid Air
+1194	Water Ward
+1195	Grip of Winter
+1196	Frost Dome
+1197	Hidden in Snow
+1198	Earthquake Warriors
+1199	Riches from Beneath
+1200	Enliven Statues
+1201	Hidden in Sand
+1202	Hidden Underneath
+1203	Opposition
+1204	Dome of Arcane Warding
+1205	Rigor Mortis
+1206	Reanimate Archers
+1207	Ziz
+1208	Hail of Serpent Fangs
+1209	Relief
+1210	Forest Dome
+1211	Foul Vapors
+1212	Steal Sight
+1213	Aura of Splendor
+1214	Dome of Misdirection
+1215	Hail of Burning Embers
+1216	Dome of Flaming Death
+1217	Mass Flight
+1218	Thetis' Blessing
+1219	Ghost Ship Armada
+1220	Steel Slice Warriors
+1221	Lion Sentinels
+1222	Earth Blood Deep Well
+1223	Antimagic
+1224	Solar Brilliance
+1225	Stellar Focus
+1226	Disenchantment
+1227	Carrion Reanimation
+1228	Life after Death
+1229	Ritual of Rebirth
+1230	Leviathan
+1231	Mass Regeneration
+1232	Serpent's Blessing
+1233	Awaken Treelord
+1234	Gift of Health
+1235	Aura of Bewilderment
+1236	Veil of Perpetual Mists
+1237	Nightmare Masks
+1238	Warriors of the Dawn
+1239	Land of the Ever Young
+1240	Fire Fend
+1241	Frost Fend
+1242	Soaring Army
+1243	Thunder Fend
+1244	Wrath of the Sea
+1245	Lichcraft
+1246	Fields of the Dead
+1247	Void Pattern Labyrinth
+1248	Unraveling
+1249	Army Regeneration
+1250	Haunted Forest
+1251	Fata Morgana
+1252	Mists of Deception
+1253	Earth Shatter Army
+1254	Demon Cleansing
+1255	Dome of Seven Seals
+1256	Arcane Nexus
+1257	Army of the Dead
+1258	Gaia's Blessing
+1259	Gift of Nature's Bounty
+1260	Desiccation
+1261	Farstrike
+1262	Blink
+1263	Communion Master
+1264	Communion Slave
+1265	Horror Mark
+1266	Dust to Dust
+1267	Decay
+1268	Frighten
+1269	Seven Year Fever
+1270	Fascination
+1271	Personal Luck
+1272	Curse
+1273	Bonds of Fire
+1274	Battle Fury
+1275	Steal Breath
+1276	Calm Emotions
+1277	Scrying Pool
+1278	Returning
+1279	Mind Burn
+1280	Beast Fury
+1281	Sleep
+1282	Rage
+1283	Augury
+1284	Carrier Birds
+1285	Carrier Eagle
+1286	Sailors' Death
+1287	Iron Will
+1288	Teleport Gems
+1289	Haruspex
+1290	Panic
+1291	Whispers of the Wild
+1292	Luck
+1293	Despair
+1294	Geas
+1295	Prison of Fire
+1296	Furious Warriors
+1297	Auspex
+1298	Curse of the Desert
+1299	Gnome Lore
+1300	Paralyze
+1301	Telestic Animation
+1302	Astral Window
+1303	Teleport
+1304	Vengeance of the Dead
+1305	Terror
+1306	Ferocity
+1307	Touch of Madness
+1308	Rage of the Cornered Rat
+1309	Wildness
+1310	Cure Disease
+1311	Slumber
+1312	Mind Blank
+1313	Visions of Death
+1314	Gift of the Furies
+1315	Pyre of Catharsis
+1316	Purifying Flames
+1317	Raging Hearts
+1318	Serenity
+1319	Earth Sense
+1320	Teleport Item
+1321	Soul Slay
+1322	Leeching Darkness
+1323	Control the Dead
+1324	Charm Animal
+1325	Pack Ferocity
+1326	The Ravenous Swarm
+1327	Gift of Reason
+1328	Confusion
+1329	Group Luck
+1330	Choleria
+1331	Sanguinia
+1332	Phlegmatia
+1333	Melancholia
+1334	Enslave Mind
+1335	Imprint Souls
+1336	Gateway
+1337	Wither Bones
+1338	Leprosy
+1339	Foul Air
+1340	Growing Fury
+1341	Mirror Mind
+1342	Unending Nightmare
+1343	Beckoning
+1344	Sandman's Blessing
+1345	Forgotten Palace
+1346	Purgatory
+1347	Dark Skies
+1348	Vengeful Water
+1349	Divine Name
+1350	Vortex of Returning
+1351	Plague
+1352	Burden of Time
+1353	Fury of the Wild
+1354	Charm
+1355	Mass Confusion
+1356	Gates of Horn and Ivory
+1357	Hydrophobia
+1358	Ordeal by Fire
+1359	Gale Gate
+1360	Lure of the Deep
+1361	Astral Travel
+1362	Soul Drain
+1363	Stygian Paths
+1364	Black Death
+1365	Undead Mastery
+1366	Call the Worm That Walks
+1367	Battle Fortune
+1368	Winds of Arcane Drought
+1369	Elemental Dampening
+1370	Arcane Analysis
+1371	Astral Disruption
+1372	Master Enslave
+1373	Nexus Gate
+1374	Remnants in the Depths
+1375	Beast Mastery
+1376	Dreamwild Legion
+1377	Legion's Demise
+1378	Dreams of the Awakening God
+1379	Blood Burst
+1380	Blood Heal
+1381	Sabbath Master
+1382	Sabbath Slave
+1383	Reinvigoration
+1384	Bind Shadow Imp
+1385	Summon Imps
+1386	Bind Fiery Imps
+1387	Blood Boil
+1388	Bowl of Blood
+1389	Agony
+1390	Banish Demon
+1391	Bind Spine Devil
+1392	Bind Fiend
+1393	Bind Bone Fiends
+1394	Hell Power
+1395	Leeching Touch
+1396	Pain Transfer
+1397	Infernal Circle
+1398	Bind Devil
+1399	Bind Frost Fiend
+1400	Cross Breeding
+1401	Blood Feast
+1402	Bind Serpent Fiends
+1403	Blood Lust
+1404	Hell Ride
+1405	Hellfire
+1406	Bind Storm Demon
+1407	Call Lesser Horror
+1408	Blood Fecundity
+1409	Hellbind Heart
+1410	Horde from Hell
+1411	Bloodletting
+1412	Bind Succubus
+1413	Wrath of Pazuzu
+1414	Bind Demon Knight
+1415	Awaken Dark Vines
+1416	Send Lesser Horror
+1417	Summon Illearth
+1418	Rain of Toads
+1419	Harm
+1420	Rejuvenate
+1421	Blood Rain
+1422	Infernal Disease
+1423	Ritual of Five Gates
+1424	Bind Ice Devil
+1425	Blood Rite
+1426	Call Horror
+1427	Leech
+1428	Plague of Locusts
+1429	Bind Arch Devil
+1430	Father Illearth
+1431	Send Dream Horror
+1432	Dome of Corruption
+1433	Blood Moon
+1434	Purify Blood
+1435	Damage Reversal
+1436	Rush of Strength
+1437	Life for a Life
+1438	Bind Heliophagus
+1439	Three Red Seconds
+1440	Blood Vortex
+1441	Infernal Prison
+1442	Claws of Kokytos
+1443	Horror Seed
+1444	Curse of Blood
+1445	Improved Cross Breeding
+1446	Infernal Fumes
+1447	farkill: Infernal Fumes
+1448	Forces of Darkness
+1449	The Looming Hell
+1450	Bind Demon Lord
+1451	Infernal Forces
+1452	Infernal Tempest
+1453	Forces of Ice
+1454	Infernal Crusade
+1455	Send Horror
+1456	Astral Corruption
+1457	Tangle Thicket
+1458	Carrion Fortress
+1459	Bind Incubus
+1460	Soul Transaction
+1461	Infernal Invisibility
+1462	Featherweight Army
+1463	Army of Immaculate Mounts
+1464	Summon Lauma
+1465	Awaken the Dreamwild
+1466	Herd of Moose
+1467	Summon Fay Archers
+1468	Summon Unseelie Folk
+1469	Summon Unseelie Soldiers
+1470	Summon Unseelie Archers
+1471	Summon Unseelie Knights
+1472	Summon Unseelie Prince
+1473	Herd of Gnus

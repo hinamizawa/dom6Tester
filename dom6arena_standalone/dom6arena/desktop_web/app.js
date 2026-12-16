@@ -695,7 +695,7 @@ async function addPick() {
     pick.rosterHash = rosterHash;
     pick.excluded = units.filter(u => u.uid != null && excluded.has(u.uid)).map(u => u.key);
     picks.push(pick);
-    status(`${armies[key].label}已加入第 ${pick.turn} 回合省 ${pick.province} 的部队，点击「筛选」可移除单位或调整指挥官装备`);
+    status(`${armies[key].label}已加入第 ${pick.turn} 回合省 ${pick.province} 的部队，点击「筛选」可查看施法脚本、移除单位或调整指挥官装备`);
   } finally {
     id("add").disabled = !choices.length;
   }

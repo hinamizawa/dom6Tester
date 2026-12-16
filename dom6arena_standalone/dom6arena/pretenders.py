@@ -27,12 +27,25 @@ def named_commander(raw, name, uid, start=4, end=None, *, replay=False):
         if cid >= 10_000_000 or not build._com_tail_ok(tail):
             continue
         if found is not None:
-            raise ValueError('神明的指挥官记录不唯一, 无法确认装备和命令')
+            raise ValueError(f'单位 {uid} 的指挥官记录不唯一, 无法确认装备和命令')
         slots = list(struct.unpack_from('<5I', raw, pos))
         found = dict(comid=cid, name=name, uid=uid, slots=slots,
                      squads=[s for s in slots if s != 0xffffffff], tail=bytes(tail),
                      start=at - 4, end=stop)
     return found
+
+
+def current_commander(raw, unit, design, orders=None):
+    """Use one source rule for the independent panel, roster and unfiltered army."""
+    if not design or not design["god"]:
+        return None
+    name, uid = design["god"], unit["uid"]
+    com = named_commander(raw, name, uid, unit["pos"] + trn_parse.TRN_STRIDE, design["pos"])
+    # The caller checks order freshness. An observer cannot supply a foreign god's orders.
+    if com and orders and research.file_nation(raw) == unit["nation"]:
+        if pending := named_commander(orders, name, uid):
+            return dict(pending, script_source="orders")
+    return com
 
 
 def find(raw: bytes, nation: int, orders: bytes | None = None, *, units=None, designs=None) -> dict:
@@ -75,13 +88,9 @@ def find(raw: bytes, nation: int, orders: bytes | None = None, *, units=None, de
         raise ValueError('暂不支持带独立坐骑的神明')
 
     name = design['god']
-    com = named_commander(raw, name, uid, unit['pos'] + trn_parse.TRN_STRIDE, design['pos'])
+    com = current_commander(raw, unit, design, orders)
     if not com:
         raise ValueError('无法确认神明的指挥官记录, 请尝试该国自己的回合文件')
-    # The caller checks the orders against the selected primary turn. An
-    # observer's orders cannot supply another nation's inventory or script.
-    if orders and research.file_nation(raw) == nation:
-        com = named_commander(orders, name, uid) or com
     try:
         display = name.encode('latin1').decode('utf-8')
     except UnicodeError:

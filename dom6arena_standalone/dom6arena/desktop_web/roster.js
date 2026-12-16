@@ -225,10 +225,17 @@ function editRoster(side, pick) {
     if (names.get(unit.commander)?.size > 1) info.push("同名，ID 不同");
     if (unit.squad != null) info.push(`小队 ${unit.squad}`);
     if (unit.slots?.length) info.push(`统领小队 ${unit.slots.join("、")}`);
-    if (unit.spells != null) info.push(`指定法术 × ${unit.spells}`);
     label.append(element("small", info.join(" · ")));
     choice.append(checkbox, label);
-    line.append(choice);
+    if (unit.commander) {
+      // Keep the disclosure outside the checkbox label. Inspecting orders must
+      // never add or exclude a commander, even in a duplicate source.
+      const identity = element("div");
+      identity.className = "roster-identity";
+      identity.append(choice, locked ? battleScript(god.script, turns[side].turn) :
+        battleScript(unit.script, pick.turn));
+      line.append(identity);
+    } else line.append(choice);
     if (locked) line.append(element("strong", "已单独加入神明"));
     else if (group.records > 1) {
       const owner = group.winner;

@@ -4,7 +4,7 @@ import struct
 import unittest
 from unittest.mock import patch
 
-from dom6arena import arena_build as build, gamedata, pretenders, research, trn_parse
+from dom6arena import arena_build as build, gamedata, participants, pretenders, research, roster, trn_parse
 
 
 def command(uid, item=0):
@@ -55,6 +55,24 @@ class PretenderTests(unittest.TestCase):
         self.assertEqual(build._items_of(pretenders.find(raw, 14, orders)['com']['tail'])[0], 12)
         self.assertEqual(build._items_of(pretenders.find(raw, 12, orders)['com']['tail'])[0], 0)
         self.assertEqual(build._items_of(pretenders.find(raw, 14)['com']['tail'])[0], 9)
+
+    def test_script_source_and_stale_solo_preview(self):
+        raw = turn()
+        orders = bytearray(bytes(50) + command(42))
+        values = [245, 776, 948, 794, 664]
+        struct.pack_into("<5H", orders, len(orders) - build.COM_TAIL + build.T_SPELL_SCRIPTS, *values)
+        script = participants.describe_god(raw, 14, orders)["god"]["script"]
+        self.assertEqual(script["source"], "orders")
+        self.assertEqual([s["id"] for s in script["slots"]], values)
+        army = roster.describe(raw, dict(kind="own", nation=14, province=3), orders)
+        self.assertEqual(next(u["script"] for u in army if u["uid"] == 42), script)
+        self.assertEqual(participants.describe_god(raw, 12, orders)["god"]["script"]["source"], "turn")
+        self.assertEqual(participants.describe_god(raw, 14, command(41))["god"]["script"]["source"], "turn")
+        chosen = dict(uid=42, originalScript=values)
+        participants.check_god(participants.current_god(raw, 14, orders), chosen)
+        with self.assertRaisesRegex(ValueError, "施法脚本已经改变"):
+            participants.check_god(participants.current_god(raw, 14), chosen)
+        participants.check_god(participants.current_god(raw, 14), dict(uid=42))
 
     def test_missing_ambiguous_or_mounted_god_is_unavailable(self):
         for raw, reason in [(turn(duplicate=True), '多个'), (turn(master=-2), '坐骑'),

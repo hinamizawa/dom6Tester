@@ -84,7 +84,8 @@ def _normalize(rows):
             # A nonzero source province directs the existing transplant to
             # replace it with the chosen side's staging province.
             struct.pack_into('<I', tail, build.T_PROV, 1)
-            com = dict(name=unit.name, uid=uid, slots=[EMPTY] * 5, squads=[], tail=bytes(tail))
+            com = dict(name=unit.name, uid=uid, slots=[EMPTY] * 5, squads=[], tail=bytes(tail),
+                       synthetic=True)
         if row['mounts']:
             spec.update(master=-2, rider=1)
         record = dict(uid=uid, source_uid=row.get('uid'), type=unit.id, hp=spec.get('hp'), pos=row.get('pos'),

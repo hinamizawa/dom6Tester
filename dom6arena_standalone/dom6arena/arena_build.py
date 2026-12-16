@@ -973,7 +973,7 @@ def _source_com(h2_raw: bytes | None, trn_raw: bytes, uid: int
     """
     com = _trn_commander(h2_raw, uid) if h2_raw else None
     if com is not None and _com_tail_ok(com.get('tail') or b''):
-        return com
+        return dict(com, script_source='orders')
     # The orders file can be stale or omit a commander (e.g. a garrison
     # locked in a besieged castle).  _trn_commander is uid-keyed, so a
     # .trn hit for this very uid is the same unit, not a false positive:
@@ -1229,7 +1229,7 @@ def _h2_add_commanders(
         path: Path,
         commanders: list[tuple[int, str, int, list[int], bytes]],
         god_unit: int | None = None,
-        god_tail: bytes | None = None, god_squads: list[int] | None = None) -> None:
+        god_tail: bytes | None = None, god_squads: list[int] | None = None) -> str | None:
     """Append extra commander records behind a side's own god record.
 
     ``_write_arena_h2`` rewrites the whole record of a *transplanted* god.
@@ -1283,6 +1283,7 @@ def _h2_add_commanders(
     print(f'  orders file {path.name}: god'
           f'{" tail" if god_tail is not None else ""} +{len(recs)} '
           f'commander record(s)')
+    return god_com['name']
 
 
 def _h2_set_god_paths(path: Path, paths: tuple[int, ...],
@@ -2894,6 +2895,7 @@ def _battle_com_candidates(raw: bytes, rep: dict) -> list[dict]:
                     if _com_tail_ok(tail):
                         found[uid] = {
                             'start': record_start,
+                            'script_source': 'report',
                             'end': uidpos + COM_BODY,
                             'comid': struct.unpack_from(
                                 '<I', raw, record_start)[0],
@@ -5434,6 +5436,15 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                 src_god_rec = next(
                     (r for r in god_source if r['uid'] == src_god_uid), None)
 
+    # An unfiltered current army can include its own god without using the
+    # independent checkbox. Use the same exact source lookup as that panel.
+    if (player_cfg.get('_picks_ui') and player_report_god is None
+            and src_god_rec and src_name and src_god_rec['uid'] == src_god_uid):
+        from . import pretenders
+        player_god_com = pretenders.current_commander(src_raw, src_god_rec, src_rec, h2_raw)
+        if not player_god_com:
+            raise ValueError('无法核对本省神明的施法脚本, 请确认所选回合')
+
     enemy_pretender = enemy_cfg.get('pretender')
     enemy_god_paths: tuple[int, ...] | None = None
     enemy_pretender_id: int | None = None
@@ -5842,6 +5853,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     com_splices: list[tuple[int, int, bytes]] = []   # (start, end, record)
     reserved: set[int] = set()                       # arena uids with a real com
     arena_uid: dict[int, int] = {}                   # source uid -> arena uid
+    h2_commanders: list[tuple[int, str, int, list[int], bytes]] = []
+    wrote_player_orders = False
     if src_units and scrubbed:
         uid_at = {r['uid']: r for r in src_units}
         # STRICT per-id mapping: source uid -> the arena slot that received
@@ -5903,7 +5916,6 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                 max_squad = max(max_squad, v)
         taken: set[int] = set()   # arena uids already assigned to a squad
         undead_src_squads: set[int] = set()  # ... led by undead leadership
-        h2_commanders: list[tuple[int, str, int, list[int], bytes]] = []
         # Every live source commander must receive a record.  Slots scrubbed
         # from replaced arena commanders are used first; _scrub_commanders
         # extends the chain when the preserved Debug grants leave too few.
@@ -6169,6 +6181,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                 save / (gamedata.nations()[own_nation].file_name_base + '.2h'),
                 src_name, (p_god - base) // stride + 1, bytes(gt),
                 h2_commanders)
+            wrote_player_orders = True
 
     # Battle-report commanders on the enemy side carry their full com record
     # in the player's own .trn: name, squads, battle orders and equipment.
@@ -6739,11 +6752,13 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     if enemy_god_index is not None or enemy_scout_god:
         model['leader_uids'].append((e_god - base) // stride + 1)
 
+    god_orders_names = {}
     for side, nation in (('player', gamedata.nations()[own_nation]),
                          ('enemy', enemy_nation)):
         records = extra_h2[side]
         god_tail = None
-        if side == 'player' and selected_player is not None and player_god_com:
+        if (side == 'player' and player_god_com and not wrote_player_orders
+                and player_cfg.get('_picks_ui')):
             tail = bytearray(player_god_com['tail'])
             if struct.unpack_from('<I', tail, T_PROV)[0]:
                 struct.pack_into('<I', tail, T_PROV, player_god_prov)
@@ -6761,23 +6776,39 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         if records or god_tail is not None:
             god_unit = ((p_used[0] if side == 'player' else e_used[0]) - base) \
                 // stride + 1
-            _h2_add_commanders(
+            god_orders_names[side] = _h2_add_commanders(
                 save / f'{nation.file_name_base}.2h', records, god_unit,
                 god_tail=god_tail, god_squads=god_squads[side])
 
-    from . import participants
+    from . import battle_scripts, participants
     selections = {'player': [], 'enemy': []}
+    bound_scripts = {own_nation: {}, enemy_nation.id: {}}
     staged_rosters = {}
     if selected_player is not None:
         staged_rosters['player'] = combined.check_staged(
             raw, base, stride, p_slots, src_specs, selected_player, com_splices, player_report_god)
-        selections['player'] = participants.bind(selected_player, player_report_god, p_god,
-                                                 p_slots, src_specs, base, stride)
+        selections['player'] = participants.bind(
+            selected_player, player_report_god, p_god, p_slots, src_specs, base, stride,
+            scripts=bound_scripts[own_nation], god_orders_name=god_orders_names.get('player'))
+    elif player_cfg.get('_picks_ui'):
+        # Unfiltered armies keep their existing squad rebalance. A historical
+        # garrison has no pending orders, so its world and turn are authoritative.
+        battle_scripts.bind_army(bound_scripts[own_nation], h2_commanders, orders=bool(h2_raw))
+        battle_scripts.bind_army(bound_scripts[own_nation], extra_h2['player'])
+        if player_god_com and src_name:
+            bound_scripts[own_nation][(p_god - base) // stride + 1] = battle_scripts.Script(
+                src_name, god_orders_names.get('player', src_name), battle_scripts.slots(player_god_com['tail']))
     if enemy_cfg.get('_combine'):
         staged_rosters['enemy'] = combined.check_staged(
             raw, base, stride, e_slots, enemy_specs, enemy_report_records, com_splices, enemy_report_god)
-        selections['enemy'] = participants.bind(enemy_report_records, enemy_report_god, e_god,
-                                                e_slots, enemy_specs, base, stride)
+        selections['enemy'] = participants.bind(
+            enemy_report_records, enemy_report_god, e_god, e_slots, enemy_specs, base, stride,
+            scripts=bound_scripts[enemy_nation.id], god_orders_name=god_orders_names.get('enemy'))
+    elif enemy_cfg.get('_picks_ui'):
+        battle_scripts.bind_army(bound_scripts[enemy_nation.id], enemy_h2_cmdrs)
+        if enemy_god_com and enemy_rec and enemy_rec['god']:
+            bound_scripts[enemy_nation.id][(e_god - base) // stride + 1] = battle_scripts.Script(
+                enemy_rec['god'], god_orders_names.get('enemy'), battle_scripts.slots(enemy_god_com['tail']))
 
     # Re-arm commander units.  In the source save these units carried com
     # records; without one the host treats them as plain units, so hand them
@@ -6823,9 +6854,9 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     # does not match, so it is rewritten last.
     god_types = {own_nation: god_type, enemy_nation.id: enemy_god_type}
 
-    # The arena orders files are the post-transplant source of truth for the
-    # five personal spell slots.  Index them by the arena's final unit ids so
-    # the same restoration works for province, scout and battle-report copies.
+    # Legacy/unbound records still use the generated orders. For identified
+    # Web commanders the selected source is authoritative, even when the
+    # generic name heuristic would miss their record or pick a false match.
     spell_scripts: dict[int, dict[int, bytes]] = {}
     final_uid_nation = _uid_nation_map(bytes(raw))
     for arena_nation in god_types:
@@ -6836,7 +6867,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         orders = orders_path.read_bytes()
         scripts: dict[int, bytes] = {}
         for uid, owner in final_uid_nation.items():
-            if owner != arena_nation:
+            if owner != arena_nation or uid in bound_scripts[arena_nation]:
                 continue
             com = _trn_commander(orders, uid)
             if com is not None and _com_tail_ok(com['tail']):
@@ -6850,7 +6881,10 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         gamedata.nations()[nation].file_name_base + '.trn': scripts
         for nation, scripts in spell_scripts.items()}
 
-    def _patch_turn_files() -> None:
+    bound_turns = {gamedata.nations()[nation].file_name_base + '.trn': {nation: scripts}
+                   for nation, scripts in bound_scripts.items() if scripts}
+
+    def _patch_turn_files(*, prepared=True) -> None:
         """Re-apply designs and personal spell scripts after every host."""
         generated.require_save(save)
         world = save / 'ftherlnd'
@@ -6864,6 +6898,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             revived += _force_pretender_alive(buf, arena_nation, god_name,
                                              trn=False)
         restored = _restore_spell_scripts(buf, world_spell_scripts)
+        if prepared and bound_turns:
+            restored += battle_scripts.restore(buf, world.name, bound_scripts)
         if bytes(buf) != data:
             world.write_bytes(bytes(buf))
         if design_changed:
@@ -6893,6 +6929,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                                        uid_nation=arena_uid_nation)
             restored = _restore_spell_scripts(
                 buf, turn_spell_scripts.get(trn.name, {}))
+            if prepared and trn.name in bound_turns:
+                restored += battle_scripts.restore(buf, trn.name, bound_turns[trn.name])
             fixed = savecrc.fix(bytes(buf))
             if fixed != data:
                 trn.write_bytes(fixed)
@@ -6901,7 +6939,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                 print(f'  restored {restored} commander spell script(s) in '
                       f'{trn.name}')
 
-    _patch_turn_files()
+    # Turn zero can omit the commanders. Require them in the regenerated save.
+    _patch_turn_files(prepared=False)
     generated.mark(save)
 
     return {
@@ -6911,6 +6950,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         'enemy_nation': enemy_nation.id,
         'source_nation': source_nation,
         'participants': selections,
+        'bound_scripts': bound_scripts,
         'staged_rosters': staged_rosters,
         'player_province': player_prov,
         'enemy_province': enemy_prov,
@@ -7071,6 +7111,8 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         if any(result.get('participants', {}).values()):
             from . import participants
             participants.finalize(save, result)
+        from . import battle_scripts
+        battle_scripts.verify_prepared(save, result.pop('bound_scripts', {}))
         if profiles:
             actual_research = research.read_levels(save)
             if any(actual_research[nation] != levels

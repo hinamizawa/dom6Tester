@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 import hashlib
 import struct
 
-from . import arena_build as build, gamedata, moddata, roster, trn_parse
+from . import arena_build as build, battle_scripts, gamedata, moddata, roster, trn_parse
 
 
 def unit_name(kind):
@@ -44,6 +44,7 @@ def placements(records, unknown, province, attacking):
             held += 1
         if not com.get("separate_mark"):
             marks.append(dict(kind="commander", name=com["name"], province=province,
+                              script=battle_scripts.describe(com),
                               x=x, y=y, count=1, held=stays, units={unit_name(kind): 1}))
         marks.extend(groups)
     unattached = sum(sum(types.values()) for types in squads.values())

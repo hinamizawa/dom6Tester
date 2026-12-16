@@ -71,6 +71,12 @@ def _split_rows(path: Path) -> list[list[str]]:
 
 
 @lru_cache(maxsize=1)
+def spell_names() -> dict[int, str]:
+    """Base-game reference labels only. IDs from the turn remain authoritative."""
+    return {int(key): name for key, name in _split_rows(DATA_DIR / "spells.csv")[1:]}
+
+
+@lru_cache(maxsize=1)
 def units() -> dict[int, Unit]:
     path = DATA_DIR / "units.csv"
     rows = _split_rows(path)
