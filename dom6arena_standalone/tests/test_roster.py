@@ -12,7 +12,7 @@ from dom6arena import arena_build as build, deployment, research, roster, trn_pa
 
 
 def turn(number):
-    blob = bytearray(600)
+    blob = bytearray(440 + build.STRIDE)
     blob[:6] = research.TURN_MAGIC
     struct.pack_into("<III", blob, 10, 641, number, 1)
     struct.pack_into("<i", blob, 26, 14)

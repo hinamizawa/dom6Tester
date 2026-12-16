@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import struct
 
-from . import arena_build as build, battle_scripts, gamedata, pretenders, research, trn_parse
+from . import arena_build as build, battle_scripts, gamedata, pretenders, research, trn_parse, unit_state
 
 
 def fingerprint(pick, turn_hash, orders_hash=None):
@@ -91,8 +91,8 @@ def _current(raw, pick, orders):
         squad = squads.get(uid, struct.unpack_from("<I", raw, unit["pos"] + 32)[0])
         # A god picked through its province should show the same orders as
         # the independent panel, including names outside the word heuristic.
-        if (raw[unit["pos"] + 25] == 4
-                and struct.unpack_from("<H", raw, unit["pos"] + 46)[0] == 636):
+        real_god = build._god_marker(raw, unit["pos"])
+        if real_god:
             design = build._design_for_or_none(raw, nation)
             com = pretenders.current_commander(raw, unit, design, orders)
         else:
@@ -101,11 +101,15 @@ def _current(raw, pick, orders):
             spec.update(master=-2, rider=1)
         commander = squad == 0xffffffff and gamedata.unit_type_role(kind) == "cmdr"
         row = _row(kind, f"u{uid}", uid, com, squad, commander)
-        rows.append(dict(row, spec=spec, com=com, mounts=mounted[uid]))
+        # Only a primary current unit has a usable offset in the builder's
+        # primary turn. Other turns carry their own decoded state in spec.
+        if real_god and pick.get("_primary"):
+            row["pos"] = unit["pos"]
+        rows.append(dict(row, spec=spec, com=com, mounts=mounted[uid], real_god=real_god))
     return rows
 
 
-def _survivors(raw, report, nation, snaps, kinds, details):
+def _survivors(raw, report, nation, snaps, kinds, details, current):
     """A lower post-battle count alone does not identify the survivors.
 
     Only retain IDs independently present in the current army, including
@@ -114,15 +118,11 @@ def _survivors(raw, report, nation, snaps, kinds, details):
     """
     end = report["end"][nation]
     partial = {k for k, n in end.items() if n < report["start"][nation].get(k, 0)}
-    if not partial:
-        return details
     known = defaultdict(list)
     commanders = {c["uid"]: c for c in build._battle_com_candidates(raw, report)}
-    for unit in trn_parse.current_unit_records(raw):
-        uid, kind = unit["uid"], unit["type"]
-        if (kind in partial and unit["nation"] == nation
-                and snaps.get(uid, {}).get("type") == kind):
-            known[kind].append(dict(unit, com=commanders.get(uid)))
+    for uid, unit in current.items():
+        if unit["type"] in partial:
+            known[unit["type"]].append(dict(unit, com=commanders.get(uid)))
     for kind in partial:
         if len(known[kind]) > end[kind]:
             known[kind].clear()
@@ -130,6 +130,15 @@ def _survivors(raw, report, nation, snaps, kinds, details):
     for kind, detail in zip(kinds, details, strict=True):
         if kind in partial:
             detail = known[kind].pop() if known[kind] else None
+        if detail:
+            # A surviving unit may now be in a different province. A replay
+            # body alone cannot tell us its remaining HP or new injuries.
+            live = current.get(detail["uid"])
+            if live and live["type"] == kind and "pos" in live:
+                detail = dict(detail, hp=live["hp"], xp=live.get("xp"),
+                              state=unit_state.read(raw, live["pos"] + 4))
+            else:
+                detail = dict(detail, hp=None, xp=None, state=None)
         survivors.append(detail)
     return survivors
 
@@ -149,12 +158,21 @@ def _battle(raw, pick):
     kinds, details = build._report_details(raw, [entry], side)
     snaps = build._selected_snapshots(raw, entry)
     if phase == "after":
-        details = _survivors(raw, report, nation, snaps, kinds, details)
+        current = {r["uid"]: r for r in trn_parse.current_unit_records(raw)
+                   if r["nation"] == nation and snaps.get(r["uid"], {}).get("type") == r["type"]}
+        details = _survivors(raw, report, nation, snaps, kinds, details, current)
     mounted = defaultdict(list)
     for uid, snap in snaps.items():
         if snap["master"] > 0:
-            mounted[snap["master"]].append(dict(type=snap["type"], hp=snap["hp"], xp=snap.get("xp"),
-                                                src_uid=uid, master=snap["master"], rider=0))
+            if phase == "after":
+                live = current.get(uid)
+                if not live or struct.unpack_from("<i", raw, live["pos"] + 85)[0] != snap["master"]:
+                    continue
+                mount, = build._army_unitspecs(raw, [live])
+            else:
+                mount = dict(type=snap["type"], hp=snap["hp"], xp=snap.get("xp"),
+                             state=snap.get("state"), src_uid=uid, master=snap["master"], rider=0)
+            mounted[snap["master"]].append(mount)
     rows = []
     for index, (kind, detail) in enumerate(zip(kinds, details, strict=True)):
         record = detail or {}
@@ -177,15 +195,19 @@ def _battle(raw, pick):
             squad = snap.get("squad")
         key = f"u{uid}" if uid else f"a{index}"
         row = _row(kind, key, uid, com, squad, gamedata.unit_type_role(kind) == "cmdr")
-        hp = snap.get("hp") if phase == "before" else record.get("hp")
+        if "pretender" in snap:
+            row["real_god"] = snap["pretender"]
+        elif "real_god" in record:
+            row["real_god"] = record["real_god"]
+        source = (snap if phase == "before" else record) if uid else {}
         mounts = mounted[uid]
         unit = gamedata.units().get(kind)
         if uid is None and unit and unit.mount:
             mounts = [{"type": unit.mount}]
-        spec = dict(type=kind, src_uid=uid, hp=(hp or snap.get("hp")) if uid else None,
-                    xp=(snap if phase == "before" else record).get("xp") if uid else None,
-                    master=-2 if mounts else snap.get("master", -1),
-                    rider=1 if mounts else snap.get("rider", 0))
+        spec = dict(type=kind, src_uid=uid, hp=source.get("hp"),
+                    state=source.get("state"), xp=source.get("xp"),
+                    master=-2 if mounts else source.get("master", -1),
+                    rider=1 if mounts else source.get("rider", 0))
         rows.append(dict(row, spec=spec, com=com, mounts=mounts))
     return rows
 
@@ -206,7 +228,7 @@ def describe(raw, pick, orders=None):
     result = []
     owners = {}
     for row in records(raw, pick, orders):
-        public = {k: v for k, v in row.items() if k not in ("spec", "com", "mounts")}
+        public = {k: v for k, v in row.items() if k not in ("spec", "com", "mounts", "pos", "real_god")}
         public["spells"] = None
         com = row.get("com")
         if row.get("uid") and com:

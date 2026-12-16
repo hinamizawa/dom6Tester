@@ -452,7 +452,8 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
 
 
 def read_result(save, log, attacker, defender, province, moved, leader_count, detail_path=None,
-                *, pd=None, pd_only=False, dominion=None, enemy_defense=None, plans=None, forced_troops=()):
+                *, pd=None, pd_only=False, dominion=None, enemy_defense=None, plans=None, forced_troops=(),
+                expected_units=None, commanders=None):
     matches = [b for b in battlelog.scan(log).battles
                if (b.attacker_id, b.defender_id, b.province) == (attacker, defender, province)]
     if len(matches) != 1 or matches[0].winner_id not in (attacker, defender):
@@ -477,6 +478,15 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
             actual = {uid for uid, unit in snapshots.items() if unit["province"] == province}
             if actual != moved or sum(report["start_commanders"][attacker].values()) != leader_count:
                 raise ValueError("回放的进攻名单与编队不一致")
+            if expected_units:
+                from . import unit_state
+                unit_state.verify_replay(expected_units, attacker, snapshots, province, moved)
+                defenders = arena_build._scan_vcr_snapshots(raw, report["vcr"], report["bcd"], defender)
+                unit_state.verify_replay(expected_units, defender, defenders, province)
+                if commanders:
+                    from . import battle_scripts
+                    battle_scripts.verify_replay(raw, report, commanders[attacker], moved)
+                    battle_scripts.verify_replay(raw, report, commanders[defender], defenders)
             for troop in forced_troops:
                 if troop["uid"] not in actual or snapshots[troop["uid"]]["type"] != troop["type"]:
                     raise ValueError(f"回放中未找到指定出战的士兵 {troop['source_uid']}")
@@ -600,6 +610,8 @@ def worker(job, attempt):
         result.update(read_result(save, log, attacker, defender, province, moved, leader_count,
                                   work / "battle.json.gz", pd=field.get("pd"), plans=plans, forced_troops=forced,
                                   dominion=field["dominion"],
+                                  expected_units=prepared.get("expected_units"),
+                                  commanders=prepared.get("bound_scripts"),
                                   pd_only=values[other].get("pd_only", False),
                                   enemy_defense=prepared["assumptions"] if other == "enemy" else None))
         result.update(turn=hosted_turn, held=held)

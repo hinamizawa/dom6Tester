@@ -5,7 +5,7 @@ import struct
 import tempfile
 import unittest
 
-from dom6arena import arena_build as build, combined, research, roster, trn_parse
+from dom6arena import arena_build as build, combined, research, roster, trn_parse, unit_state
 
 
 def body(uid, kind, xp, squad=combined.EMPTY):
@@ -42,9 +42,14 @@ class SquadExperienceTests(unittest.TestCase):
         current = bytes(4) + body(1, 33, 10) + body(2, 33, 10) + body(3, 33, 10)
         old = trn_parse.VCR_MAGIC + body(4, 33, 88) + trn_parse.BCD_HEAD + bytes(4)
         turn = bytearray(current + old)
-        expected = {1: (14, 33, 9), 2: (67, 33, 4), 3: (14, 35, 8), 4: (14, 33, 2)}
-        build._restore_experience(world, expected, turn=False)
-        build._restore_experience(turn, expected, turn=True)
+        expected = {uid: unit_state.Expected(nation, kind, unit_state.read(body(uid, kind, xp), 0))
+                    for uid, nation, kind, xp in [(1, 14, 33, 9), (2, 67, 33, 4),
+                                                  (3, 14, 35, 8), (4, 14, 33, 2)]}
+        for uid in (2, 3):
+            with self.assertRaisesRegex(ValueError, "身份"):
+                unit_state.restore(world, {uid: expected[uid]}, turn=False)
+        unit_state.restore(world, {uid: expected[uid] for uid in (1, 4)}, turn=False)
+        unit_state.restore(turn, expected, turn=True)
         self.assertEqual([world[i * build.STRIDE + 40] for i in range(4)], [9, 10, 10, 2])
         self.assertEqual(turn, bytes(4) + body(1, 33, 9) + body(2, 33, 10) + body(3, 33, 10) + old)
         self.assertEqual(build._scan_vcr_snapshots(turn, len(current), len(turn), 14)[4]['xp'], 88)

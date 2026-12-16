@@ -1,6 +1,6 @@
 """The five imported spell slots. Casting decisions belong to the engine."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import struct
 
 from . import arena_build as build, gamedata, pretenders, savecrc
@@ -31,6 +31,60 @@ class Script:
     name: str
     orders_name: str | None
     expected: tuple[int, ...]
+    tail: bytes | None = None
+
+
+# Two u16s immediately after the five spell IDs hold the heroic ability
+# and its strength. The following four bytes are an arena-local reference.
+HERO = slice(122, 126)
+
+
+def bind_loadouts(raw, table, plans):
+    """Capture the staged, sanitized loadout after squad remapping."""
+    for scripts in plans.values():
+        for uid, script in scripts.items():
+            command = build._find_com(raw, *table, uid)
+            if not command or command[3] != script.name:
+                raise ValueError(f'未找到导入的指挥官 {uid}')
+            scripts[uid] = replace(script, tail=bytes(command[-1]))
+
+
+def apply_overrides(plans, participants, model):
+    """Only explicit equipment and gem choices change the comparison."""
+    gear = {r['uid']: r['items'] for rows in participants.values() for r in rows}
+    mages = set(model.get('mage_uids', ()))
+    for scripts in plans.values():
+        for uid, script in scripts.items():
+            if script.tail is None or (uid not in gear and uid not in mages):
+                continue
+            tail = bytearray(script.tail)
+            if uid in gear:
+                struct.pack_into('<23H', tail, 0, *gear[uid])
+            if uid in mages:
+                tail[141:150] = bytes(model['gem_values'])
+            scripts[uid] = replace(script, tail=bytes(tail))
+
+
+def check_commander(script, tail, uid, where):
+    check_slots(script.expected, tail, uid, where)
+    if script.tail is None:
+        return
+    for label, field in (('装备', slice(0, 46)), ('英雄能力', HERO),
+                         ('魔法路径', slice(130, 140)), ('宝石', slice(141, 150)),
+                         ('编队战术', slice(152, 181))):
+        if tail[field] != script.tail[field]:
+            raise ValueError(f'{where} 指挥官 {uid} 的{label}与战前配置不一致')
+
+
+def verify_replay(raw, report, scripts, active):
+    for uid, script in scripts.items():
+        if uid not in active:
+            continue
+        command = pretenders.named_commander(raw, script.name, uid, report['vcr'] + 7,
+                                              report['bcd'], replay=True)
+        if not command:
+            raise ValueError(f'回放中未能确认指挥官 {uid} 的身份')
+        check_commander(script, command['tail'], uid, '战斗回放')
 
 
 def bind_army(scripts, commanders, *, orders=True):
@@ -80,6 +134,8 @@ def restore(buf, filename, plans):
     """Called on generated world/turn buffers only, after the preparation host."""
     changed = 0
     for _, script, pos in _records(buf, filename, plans):
+        if script.tail is not None:
+            buf[pos + HERO.start:pos + HERO.stop] = script.tail[HERO]
         offset = pos + build.T_SPELL_SCRIPTS
         if struct.unpack_from("<5H", buf, offset) != script.expected:
             struct.pack_into("<5H", buf, offset, *script.expected)
@@ -99,7 +155,11 @@ def verify_prepared(save, plans):
         if path.suffix in (".trn", ".2h") and savecrc.fix(raw) != raw:
             raise ValueError(f"{path.name} 施法脚本校验时发现文件校验失败")
         for uid, script, pos in _records(raw, path.name, selected):
-            check_slots(script.expected, raw[pos:pos + build.COM_TAIL], uid, path.name)
+            tail = raw[pos:pos + build.COM_TAIL]
+            if path.suffix == ".2h":
+                check_slots(script.expected, tail, uid, path.name)
+            else:
+                check_commander(script, tail, uid, path.name)
 
     verify(save / "ftherlnd", plans)
     for nation, scripts in plans.items():

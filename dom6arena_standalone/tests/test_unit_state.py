@@ -1,0 +1,156 @@
+"""Individual health and history must survive the synthetic preparation turn."""
+
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from dom6arena import arena_build as build, battle_scripts, combined, roster, unit_state
+from dom6arena import research, savecrc, trn_parse
+
+
+def body(uid, hp=1, kind=33, master=-1):
+    unit = bytearray(build.STRIDE)
+    struct.pack_into('<I', unit, 0, uid)
+    struct.pack_into('<I5H', unit, 28, 17, kind, hp, 4, 3, 66)
+    struct.pack_into('<HH', unit, 62, 87, 14)
+    struct.pack_into('<i', unit, 81, master)
+    return unit
+
+
+def injured(uid):
+    unit = body(uid)
+    struct.pack_into('<Q', unit, 4, 1 | 2 | 1 << 19 | 1 << 26 | 1 << 37)
+    unit[15], unit[17], unit[75] = 2, 32, 41
+    struct.pack_into('<HH', unit, 70, 21, 8)
+    struct.pack_into('<2H', unit, 42, 802, 261)
+    struct.pack_into('<2q', unit, 85, 1, 3)
+    return unit
+
+
+def turn(*units):
+    header = research.TURN_MAGIC + bytes(4) + struct.pack('<5I8x', 641, 38, 1, 42, 14)
+    return header + b''.join(units) + bytes(8)
+
+
+class UnitStateTests(unittest.TestCase):
+    def test_recover_wounds_and_clear_donor_flags_without_copying_links(self):
+        donor = body(4, 42, master=7)
+        donor[15], donor[17] = 0x40, 8
+        donor[25:27] = b'\x80\x01'
+        original = bytes(donor)
+        source = unit_state.read(injured(847), 0)
+        unit_state.write(donor, 0, source)
+        self.assertEqual(unit_state.read(donor, 0), source)
+        self.assertEqual((donor[15], donor[17]), (0x42, 40))
+        for lo, hi in ((0, 4), (21, 34), (36, 40), (64, 70), (76, 85), (165, 173)):
+            self.assertEqual(donor[lo:hi], original[lo:hi])
+        unit_state.write(donor, 0, unit_state.read(original, 0))
+        self.assertEqual(donor, original)
+
+    def test_same_source_on_both_sides_through_filter_and_mount_remap(self):
+        rider = injured(51)
+        struct.pack_into('<i', rider, 81, -2)
+        rider[25] = 128
+        mount = body(52, hp=9, kind=29, master=51)
+        mount[6] = 4
+        raw = turn(rider, mount, body(53))
+        pick = dict(kind='own', nation=14, province=4, excluded=['u53'])
+        ordinary = build._army_unitspecs(raw, build._province_records(raw, [4], 14))
+        visible, _ = build._visible_enemy_units(raw, 4, 14)
+        rows = roster.records(raw, pick)
+        skipped, = roster.exclusions([pick], [rows], [38])
+        merged = combined._normalize([dict(r, source_index=0) for r in rows if r['key'] not in skipped])
+        self.assertEqual(len(merged), 2)
+        for specs in (ordinary, visible, [r['spec'] for r in merged]):
+            with self.subTest(size=len(specs)):
+                self.assertEqual([s['hp'] for s in specs[:2]], [1, 9])
+                world = bytearray().join(body(i, 42) for i in range(1, 12))
+                _, used, _ = build._write_nation_army(world, 0, 173, 11, 14, specs, 7)
+                build._apply_master_chain(world, used[1:], specs)
+                expected = unit_state.bind(world, 0, 173, [(14, used[1:], specs)], [])
+                for off in used[1:]:
+                    struct.pack_into('<H', world, off + 34, 42)
+                unit_state.restore(world, expected, turn=False)
+                self.assertEqual(unit_state.read(world, used[1]), unit_state.read(rider, 0))
+                self.assertEqual(unit_state.read(world, used[2]), unit_state.read(mount, 0))
+                self.assertEqual(struct.unpack_from('<i', world, used[2] + 81)[0], 2)
+
+    def test_historical_start_and_identified_survivor_use_different_states(self):
+        prior = body(51, 5)
+        prior[6] = 4
+        raw = turn(injured(51))
+        report = dict(vcr=len(raw), bcd=len(raw) + 173, attacker=14, defender=67, seed=11,
+                      cstlmode=0, start={14: {33: 1}}, end={14: {33: 1}},
+                      start_commanders={14: {}, 67: {}}, end_commanders={14: {}, 67: {}})
+        raw += prior
+        pick = dict(kind='battle', copy='attacker', province=4, nation=14, seed=11)
+        with patch.object(build, '_selected_report', return_value=(0, report)), \
+                patch.object(build, '_battle_com_candidates', return_value=[]), \
+                patch.object(build, '_orphan_com_candidates', return_value=[]):
+            _, (unfiltered,) = build._report_details(raw, [pick], 'own')
+            before, = roster.records(raw, dict(pick, phase='before'))
+            after, = roster.records(raw, dict(pick, phase='after'))
+        for spec in (unfiltered, before['spec']):
+            self.assertEqual(spec['hp'], 5)
+            self.assertEqual(spec['state'], unit_state.read(prior, 0))
+        self.assertEqual(after['spec']['state'], unit_state.read(injured(51), 0))
+
+    def test_god_keeps_dominion_hp_and_recovers_age_xp_and_kills(self):
+        god = injured(61)
+        world = bytearray().join(body(i, 93) for i in range(1, 12))
+        struct.pack_into('<H', world, 40, 71)
+        entry = dict(type=33, spec=dict(state=unit_state.read(god, 0)))
+        plan = unit_state.bind(world, 0, 173, [], [(14, 0, entry)])
+        unit_state.restore(world, plan, turn=False)
+        self.assertEqual(unit_state.read(world, 0), entry['spec']['state']._replace(hp=93))
+
+    def test_prepared_checks_require_owner_view_and_account_for_gear_once(self):
+        original = unit_state.read(injured(1), 0)
+        world = bytearray().join(body(i) for i in range(1, 12))
+        unit_state.write(world, 0, original._replace(hp=5))
+        participants = {'player': [dict(uid=1, hp_delta=4)]}
+        with tempfile.TemporaryDirectory() as folder:
+            save = Path(folder)
+            (save / 'ftherlnd').write_bytes(world)
+            plan = {1: unit_state.Expected(14, 33, original)}
+            with self.assertRaisesRegex(ValueError, '缺少单位'):
+                unit_state.verify_prepared(save, plan.copy(), participants)
+            view = save / 'test.trn'
+            view.write_bytes(savecrc.fix(turn(world[:173])))
+            unit_state.verify_prepared(save, plan.copy(), participants)
+            view.write_bytes(savecrc.fix(turn(injured(1))))
+            with self.assertRaisesRegex(ValueError, 'hp'):
+                unit_state.verify_prepared(save, plan.copy(), participants)
+
+    def test_replay_one_field_changed_or_missing_fails_before_scoring(self):
+        original = injured(7)
+        entry = unit_state.Expected(14, 33, unit_state.read(original, 0), squad=17, master=-1)
+        junk = body(7)
+        struct.pack_into('<i', junk, 81, 1661599772)
+        raw = original + junk
+        snap = build._scan_vcr_snapshots(raw, 0, len(raw), 14)[7]
+        unit_state.verify_replay({7: entry}, 14, {7: snap}, 4, {7})
+        unit_state.verify_replay({7: entry}, 14, {}, 4, set())
+        for diff in [dict(type=34), dict(pretender=True), dict(master=1), dict(squad=35),
+                     *(dict(state=entry.state._replace(**{field: 0})) for field in entry.state._fields)]:
+            with self.subTest(diff=diff), self.assertRaises(ValueError):
+                unit_state.verify_replay({7: entry}, 14, {7: dict(snap, **diff)}, 4)
+        with self.assertRaises(ValueError):
+            unit_state.verify_replay({7: entry}, 14, {}, 4, {7})
+
+    def test_heroic_ability_restored_without_changing_nearby_reference(self):
+        tail = bytearray(build.COM_TAIL)
+        struct.pack_into('<HH', tail, 122, 6, 100)
+        script = battle_scripts.Script('Hero', None, (0,) * 5, bytes(tail))
+        tail[122:126] = bytes(4)
+        struct.pack_into('<I', tail, 126, 88)
+        buf = bytearray(build._com_record(2, 'Hero', 7, [], tail))
+        battle_scripts.restore(buf, 'test.trn', {14: {7: script}})
+        self.assertEqual(struct.unpack_from('<HHI', buf, len(buf) - build.COM_TAIL + 122), (6, 100, 88))
+        for i in (0, 112, 122, 130, 141, 154):
+            damaged = bytearray(script.tail)
+            damaged[i] ^= 1
+            with self.subTest(i=i), self.assertRaises(ValueError):
+                battle_scripts.check_commander(script, damaged, 7, 'replay')

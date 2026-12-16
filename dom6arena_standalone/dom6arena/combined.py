@@ -90,14 +90,14 @@ def _normalize(rows):
             spec.update(master=-2, rider=1)
         record = dict(uid=uid, source_uid=row.get('uid'), type=unit.id, hp=spec.get('hp'), pos=row.get('pos'),
                       report_squad=squad(source, row.get('squad')), com=com, spec=spec)
-        if row.get('real_god'):
-            record['real_god'] = True
+        if 'real_god' in row:
+            record['real_god'] = row['real_god']
         if 'intent' in row:
             record['intent'] = row['intent']
         records.append(record)
         for mount in row['mounts']:
             part = dict(mount, src_uid=mount_id, rider=0, master=uid)
-            records.append(dict(uid=mount_id, type=part['type'], hp=part.get('hp'), pos=None,
+            records.append(dict(uid=mount_id, type=part['type'], hp=part.get('hp'), pos=None, real_god=False,
                                 report_squad=EMPTY, com=None, spec=part))
             mount_id += 1
     return records
@@ -136,7 +136,7 @@ def prepare(side, primary, orders=None, model=None, *, read_turn=None):
         participants.apply_selection(rows, picks, side, primary, orders, read_turn=read_turn)
     if not rows:
         raise ValueError('排除单位后部队为空, 请调整选择')
-    gods = [r for r in rows if r.get('real_god') or r['id'] in gamedata.pretender_chassis()]
+    gods = [r for r in rows if r.get('real_god', r['id'] in gamedata.pretender_chassis())]
     if len(gods) > 1:
         raise ValueError('合并的来源中有多位神明, 请只保留一位')
     if gods and gods[0]['mounts']:

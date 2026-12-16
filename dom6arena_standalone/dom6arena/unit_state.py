@@ -1,0 +1,165 @@
+"""Personal data shared by current units, historical snapshots and arena slots."""
+
+import struct
+from typing import NamedTuple
+
+from . import personal_effects, research, savecrc, trn_parse
+
+
+class State(NamedTuple):
+    hp: int
+    xp: int
+    conditions: int
+    age: int
+    kills: int
+    history: int
+    attrition: int
+    prophet: int
+    veteran: int
+    effects: tuple
+
+
+def read(raw, off):
+    """Offsets start at the unit ID, four bytes past a turn reader's pos."""
+    return State(struct.unpack_from('<H', raw, off + 34)[0],
+                 struct.unpack_from('<H', raw, off + 40)[0],
+                 struct.unpack_from('<Q', raw, off + 4)[0],
+                 struct.unpack_from('<H', raw, off + 62)[0],
+                 *struct.unpack_from('<HH', raw, off + 70),
+                 raw[off + 75], raw[off + 15] & 2, raw[off + 17] & 0x20,
+                 personal_effects.read(raw, off))
+
+
+def write(buf, off, state):
+    # Never import nation, location, leadership, rider links or other IDs.
+    if state.effects or personal_effects.read(buf, off):
+        personal_effects.write(buf, off, state.effects)
+    struct.pack_into('<Q', buf, off + 4, state.conditions)
+    buf[off + 15] = (buf[off + 15] & ~2) | state.prophet
+    buf[off + 17] = (buf[off + 17] & ~0x20) | state.veteran
+    struct.pack_into('<H', buf, off + 34, state.hp)
+    struct.pack_into('<H', buf, off + 40, state.xp)
+    struct.pack_into('<H', buf, off + 62, state.age)
+    struct.pack_into('<HH', buf, off + 70, state.kills, state.history)
+    buf[off + 75] = state.attrition
+
+
+class Expected(NamedTuple):
+    nation: int
+    kind: int
+    state: State
+    god: bool = False
+    squad: int | None = None
+    master: int | None = None
+
+
+def bind(raw, base, stride, armies, gods):
+    """Bind to the final slot after merges, exclusions and mount remapping."""
+    expected = {}
+    for nation, slots, specs in armies:
+        for off, spec in zip(slots, specs, strict=True):
+            if spec.get('state') is not None:
+                uid = (off - base) // stride + 1
+                master, = struct.unpack_from('<i', raw, off + 81)
+                expected[uid] = Expected(nation, spec['type'], spec['state'], master=master)
+    for nation, off, record in gods:
+        if not record:
+            continue
+        spec = record.get('spec', record)
+        if spec.get('state') is not None:
+            uid = (off - base) // stride + 1
+            if struct.unpack_from('<H', raw, off + 32)[0] != record['type']:
+                raise ValueError(f'神明 {uid} 的形态与来源不一致')
+            expected[uid] = Expected(nation, record['type'], spec['state'], True)
+    return expected
+
+
+def _world(raw, expected):
+    from . import arena_build as build
+
+    table = build._ftherlnd_unit_table(raw)
+    if not table:
+        raise ValueError('无法核对测试局单位表')
+    base, stride, count = table
+    for uid, entry in expected.items():
+        off = base + (uid - 1) * stride
+        if (not 1 <= uid <= count or struct.unpack_from('<I', raw, off)[0] != uid
+                or struct.unpack_from('<H', raw, off + 32)[0] != entry.kind
+                or struct.unpack_from('<H', raw, off + 64)[0] != entry.nation):
+            raise ValueError(f'准备回合后单位 {uid} 的身份与来源不一致')
+        yield uid, off, entry
+
+
+def _visible(raw, expected):
+    # Views may omit units and can include unrelated old battles.
+    for unit in trn_parse.current_unit_records(bytes(raw)):
+        uid = unit['uid']
+        entry = expected.get(uid)
+        if entry and (unit['nation'], unit['type']) == (entry.nation, entry.kind):
+            yield uid, unit['pos'] + 4, entry
+
+
+def restore(buf, expected, *, turn):
+    """Undo the synthetic month, including healing, aging and new XP."""
+    if not expected:
+        return
+    for uid, off, entry in (_visible if turn else _world)(buf, expected):
+        # A god's HP depends on the arena dominion. Use the engine's value
+        # for both views, then let the equipment editor apply its delta once.
+        if entry.god and not turn:
+            hp, = struct.unpack_from('<H', buf, off + 34)
+            entry = expected[uid] = entry._replace(state=entry.state._replace(hp=hp))
+        write(buf, off, entry.state)
+
+
+def _check(uid, entry, actual, where):
+    for name, got, want in zip(State._fields, actual, entry.state, strict=True):
+        if got != want:
+            raise ValueError(f'{where} 国家 {entry.nation} 单位 {uid} 的 {name} 不一致'
+                             f' (应为 {want}, 实为 {got})')
+
+
+def verify_prepared(save, expected, participants):
+    if not expected:
+        return
+    for rows in participants.values():
+        for row in rows:
+            uid = row['uid']
+            if uid in expected and row['hp_delta']:
+                entry = expected[uid]
+                state = entry.state._replace(hp=entry.state.hp + row['hp_delta'])
+                expected[uid] = entry._replace(state=state)
+    raw = (save / 'ftherlnd').read_bytes()
+    for uid, off, entry in _world(raw, expected):
+        _check(uid, entry, read(raw, off), '战前存档')
+        if entry.master is not None and struct.unpack_from('<i', raw, off + 81)[0] != entry.master:
+            raise ValueError(f'准备回合后单位 {uid} 的骑乘关系改变')
+        # The host can renumber squads during setup. Check the leader
+        # separately in combined.check_prepared, then bind the final ID.
+        expected[uid] = entry._replace(squad=struct.unpack_from('<I', raw, off + 28)[0])
+    missing = set(expected)
+    for path in save.glob('*.trn'):
+        raw = path.read_bytes()
+        if savecrc.fix(raw) != raw:
+            raise ValueError(f'{path.name} 校验失败')
+        viewer = research.file_nation(raw)
+        for uid, off, entry in _visible(raw, expected):
+            _check(uid, entry, read(raw, off), path.name)
+            if entry.nation == viewer:
+                missing.discard(uid)
+    if missing:
+        raise ValueError(f'所属国家的战前回合中缺少单位 {min(missing)}')
+
+
+def verify_replay(expected, nation, snapshots, province, moved=None):
+    for uid, entry in expected.items():
+        if entry.nation != nation or (moved is not None and uid not in moved):
+            continue
+        snap = snapshots.get(uid)
+        if (not snap or snap['type'] != entry.kind or snap['province'] != province
+                or snap['pretender'] != entry.god):
+            raise ValueError(f'回放中无法核实国家 {nation} 单位 {uid} 的身份')
+        if ((entry.squad is not None and snap['squad'] != entry.squad)
+                or (entry.master is not None and snap['master'] != entry.master)):
+            raise ValueError(f'回放中单位 {uid} 的编队或骑乘关系改变')
+        _check(uid, entry, snap['state'], '战斗回放')
