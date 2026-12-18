@@ -3399,6 +3399,21 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
     return units, all_details
 
 
+def _vcr_unit_offsets(seg: bytes) -> range:
+    """Prefer the delimited v4 array. Header bytes can look like real independents."""
+    marker = b'\x02\x01' + b'\xff' * 6
+    if seg.startswith(trn_parse.VCR_MAGIC + struct.pack('<I', 4)) and seg.count(marker) == 1:
+        start = seg.index(marker) + len(marker)
+        for pos in range(start, len(seg) - 3, STRIDE):
+            uid, = struct.unpack_from('<I', seg, pos)
+            if uid == 0xffffffff and pos > start:
+                return range(start, pos, STRIDE)
+            if not 1 <= uid < 10_000_000:
+                break
+    # Older and partial reports may lack one or both boundaries.
+    return range(len(seg) - STRIDE + 1)
+
+
 def _scan_vcr_snapshots(raw: bytes, vcr_start: int, bcd_start: int,
                         nation: int) -> dict[int, dict]:
     """Scan VCR snapshot records inside a battle report block.
@@ -3423,13 +3438,9 @@ def _scan_vcr_snapshots(raw: bytes, vcr_start: int, bcd_start: int,
     """
     out: dict[int, dict] = {}
     seg = raw[vcr_start:bcd_start]
-    if len(seg) < 173:
-        return out
-    pos = 0
-    while pos + 173 <= len(seg):
+    for pos in _vcr_unit_offsets(seg):
         uid = struct.unpack_from('<I', seg, pos)[0]
         if not (1 <= uid < 10_000_000):
-            pos += 1
             continue
         sq = struct.unpack_from('<I', seg, pos + 28)[0]
         typ = struct.unpack_from('<H', seg, pos + 32)[0]
@@ -3450,7 +3461,6 @@ def _scan_vcr_snapshots(raw: bytes, vcr_start: int, bcd_start: int,
                         'state': unit_state.read(seg, pos),
                         'master': master,
                         'rider': 1 if (seg[pos + 25] & 0x80) else 0}
-        pos += 1
     return out
 
 

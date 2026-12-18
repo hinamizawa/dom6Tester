@@ -21,6 +21,38 @@ class ReportSelectionTests(unittest.TestCase):
         reports.start()
         self.addCleanup(reports.stop)
 
+    def test_independent_snapshots_ignore_header_and_commander_bytes(self):
+        def body(uid, nation, kind, master=-1):
+            row = bytearray(build.STRIDE)
+            struct.pack_into('<I', row, 0, uid)
+            struct.pack_into('<I4H', row, 28, 73, kind, 10, 55, 55)
+            struct.pack_into('<H', row, 64, nation)
+            struct.pack_into('<i', row, 81, master)
+            return row
+
+        header = build.trn_parse.VCR_MAGIC + struct.pack('<5I', 4, 55, 0, 79, 2)
+        prefix = b'\x02\x01' + b'\xff' * 6
+        rows = body(7, 79, 2349) + body(10, 0, 30, -2) + body(11, 0, 3517, 10)
+        block = (header + body(1000, 0, 36) + prefix + rows
+                 + b'\xff' * 4 + body(10, 0, 36))
+        def scan(nation):
+            return build._scan_vcr_snapshots(b'prefix' + block, 6, 6 + len(block), nation)
+        self.assertEqual(set(scan(79)), {7})
+        defenders = scan(0)
+        self.assertEqual(set(defenders), {10, 11})
+        self.assertEqual(defenders[10]['type'], 30)
+        self.assertEqual(defenders[11]['master'], 10)
+
+    def test_unconfirmed_snapshot_boundary_keeps_legacy_scan(self):
+        header = build.trn_parse.VCR_MAGIC + struct.pack('<I', 4)
+        marker = b'\x02\x01' + b'\xff' * 6
+        row = bytearray(build.STRIDE)
+        struct.pack_into('<I', row, 0, 7)
+        struct.pack_into('<4H', row, 32, 30, 10, 55, 55)
+        for extra in (b'', marker + b'cut', marker * 2 + row + b'\xff' * 4):
+            raw = header + row + extra
+            self.assertIn(7, build._scan_vcr_snapshots(raw, 0, len(raw), 0))
+
     def test_snapshots_use_original_report_number_for_both_sides(self):
         for seq in (1, 2):
             for side, nation in [('attacker', 3), ('defender', 4)]:
