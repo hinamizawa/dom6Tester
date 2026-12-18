@@ -14,7 +14,7 @@ function battleScript(script, turn) {
       row.append(element("span", slot.name || "未知法术"), element("span", "#" + slot.id));
     } else {
       row.className = "no-spell";
-      row.textContent = slot.marker === 0 ? "空" : "未指定法术";
+      row.textContent = slot.marker === 65535 ? "空" : "未指定法术";
     }
     list.append(row);
   }
@@ -74,6 +74,7 @@ function setupPretender(side, label, field) {
         detail.textContent = data.reason || "当前回合无法确认这位神明的参战记录。";
         return;
       }
+      if (data.stale_orders) status("无法核实 .2h，神明使用 .trn 回合初命令。");
       toggle.disabled = false;
       describe();
     } catch (error) {

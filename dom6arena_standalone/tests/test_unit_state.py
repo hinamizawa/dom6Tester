@@ -71,6 +71,15 @@ class UnitStateTests(unittest.TestCase):
             unit_state.restore(world, plan, turn=False)
         self.assertEqual(failure.exception.category, 'prepared.identity')
 
+    def test_roster_health_lists_known_conditions_without_transient_flags(self):
+        state = unit_state.read(injured(4), 0)
+        row = dict(id=33, commander="", uid=4, key="u4", squad=None,
+                   spec=dict(state=state._replace(conditions=2049 | (1 << 19))))
+        with patch.object(roster, 'records', return_value=[row]):
+            unit, = roster.describe(b'', {})
+        self.assertEqual(unit['health'], dict(hp=1, xp=66, conditions=['疾病', '独眼']))
+        self.assertNotIn('spec', unit)
+
     def test_replay_effect_order_is_irrelevant_but_values_and_multiplicity_matter(self):
         original = unit_state.read(injured(7), 0)
         expected = {7: unit_state.Expected(14, 33, original)}
@@ -79,7 +88,7 @@ class UnitStateTests(unittest.TestCase):
             snapshot = dict(type=33, province=4, pretender=False, state=original._replace(effects=pairs))
             return unit_state.verify_replay(expected, 14, {7: snapshot}, 4)
 
-        self.assertEqual(check(original.effects[::-1]), set())
+        check(original.effects[::-1])
         for pairs in (((261, 3),), ((261, 3), (802, 2)), (*original.effects, (802, 1))):
             with self.assertRaises(unit_state.TrialError) as caught:
                 check(pairs)
@@ -171,12 +180,16 @@ class UnitStateTests(unittest.TestCase):
                 unit_state.verify_prepared(save, plan.copy(), participants)
             view = save / 'test.trn'
             view.write_bytes(savecrc.fix(turn(world[:173])))
+            # A second nation's visible record can be incomplete.
+            observer = bytearray(turn(injured(1)))
+            struct.pack_into('<I', observer, 26, 12)
+            (save / 'other.trn').write_bytes(savecrc.fix(bytes(observer)))
             unit_state.verify_prepared(save, plan.copy(), participants)
             view.write_bytes(savecrc.fix(turn(injured(1))))
             with self.assertRaisesRegex(ValueError, 'hp'):
                 unit_state.verify_prepared(save, plan.copy(), participants)
 
-    def test_replay_one_field_changed_or_missing_fails_before_scoring(self):
+    def test_replay_rejects_combat_changes_but_not_campaign_counters(self):
         original = injured(7)
         entry = unit_state.Expected(14, 33, unit_state.read(original, 0), squad=17, master=-1)
         junk = body(7)
@@ -186,43 +199,50 @@ class UnitStateTests(unittest.TestCase):
         unit_state.verify_replay({7: entry}, 14, {7: snap}, 4, {7})
         unit_state.verify_replay({7: entry}, 14, {}, 4, set())
         for diff in [dict(type=34), dict(pretender=True), dict(master=1), dict(squad=35),
-                     *(dict(state=entry.state._replace(**{field: 0})) for field in entry.state._fields)]:
+                     *(dict(state=entry.state._replace(**{field: 0})) for field in entry.state._fields
+                       if field not in ('kills', 'history'))]:
             with self.subTest(diff=diff), self.assertRaises(ValueError):
                 unit_state.verify_replay({7: entry}, 14, {7: dict(snap, **diff)}, 4)
         with self.assertRaises(ValueError):
             unit_state.verify_replay({7: entry}, 14, {}, 4, {7})
 
-    def test_only_verified_commanders_can_lose_bit_11_at_battle_start(self):
+        for field in ('kills', 'history'):
+            changed = entry.state._replace(**{field: 0})
+            unit_state.verify_replay({7: entry}, 14, {7: dict(snap, state=changed)}, 4)
+            with self.assertRaisesRegex(ValueError, field):
+                unit_state._check(7, entry, changed, '战前存档')
+
+    def test_replay_ignores_transient_flags_but_preserves_each_persistent_condition(self):
         original = unit_state.read(injured(7), 0)
         snap = dict(type=33, province=4, pretender=False, squad=0xffffffff, master=-1)
 
-        def check(source, flags, commanders=(7,), **changes):
+        def check(source, flags, **changes):
             state = original._replace(conditions=source)
             entry = unit_state.Expected(14, 33, state, squad=0xffffffff, master=-1)
             actual = state._replace(conditions=flags, **changes)
-            result = unit_state.verify_replay({7: entry}, 14, {7: dict(snap, state=actual)},
-                                              4, commander_ids=commanders)
+            unit_state.verify_replay({7: entry}, 14, {7: dict(snap, state=actual)}, 4)
             self.assertEqual(entry.state, state)
-            return result
 
         # The same change is still an error in the prebattle world or turn.
         entry = unit_state.Expected(14, 33, original._replace(conditions=2049))
         with self.assertRaisesRegex(ValueError, 'conditions'):
             unit_state._check(7, entry, original._replace(conditions=1), '战前存档')
-        self.assertEqual(check(2049, 2049), set())
+        check(2049, 2049)
         for source in (2048, 2049, 3147777, 2048 | original.conditions):
-            self.assertEqual(check(source, source - 2048), {7})
-        for commanders in ((), (3,)):
-            with self.assertRaisesRegex(ValueError, 'conditions'):
-                check(2049, 1, commanders)
-        for source, actual in ((1, 2049), (2049, 0), (2049, 2048), (3147777, 1), (2049, 3)):
+            check(source, source - 2048)
+        check(1, 2049)
+        check(1, 1 | (1 << 9))
+        for bit in unit_state.CONDITIONS:
+            with self.subTest(bit=bit), self.assertRaisesRegex(ValueError, 'conditions'):
+                check(1 << bit, 0)
+        for source, actual in ((2049, 0), (2049, 2048), (3147777, 1), (2049, 3)):
             with self.assertRaisesRegex(ValueError, 'conditions'):
                 check(source, actual)
         for field in ('hp', 'xp', 'attrition'):
             with self.assertRaisesRegex(ValueError, field):
                 check(2049, 1, **{field: 0})
 
-    def test_both_views_must_agree_on_commander_flags(self):
+    def test_both_views_must_preserve_disease_even_when_engine_flags_differ(self):
         raw = body(7, hp=8, kind=426)
         struct.pack_into('<I', raw, 28, 0xffffffff)
         struct.pack_into('<Q', raw, 4, 2049)
@@ -254,10 +274,10 @@ class UnitStateTests(unittest.TestCase):
             view(12, 1)
             self.assertEqual(score()['seed'], 81)
             view(12, 2049)
-            with self.assertRaisesRegex(ValueError, '双方回放'):
-                score()
-            view(12, 1)
+            self.assertEqual(score()['seed'], 81)
             scripts[14] = {}
+            self.assertEqual(score()['seed'], 81)
+            view(12, 2048)
             with self.assertRaisesRegex(ValueError, 'conditions'):
                 score()
 

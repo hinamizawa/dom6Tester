@@ -287,19 +287,28 @@ def read_orders(path):
 
 
 def orders_match(raw, orders):
-    if len(orders) < 18 or orders[14:18] != raw[14:18]:
-        return False
-    return (len(raw) >= 28 and raw.startswith(research.TURN_MAGIC)
+    return (len(raw) >= 30 and len(orders) >= 32 and raw.startswith(research.TURN_MAGIC)
             and orders[:6] == raw[:6] and orders[10:18] == raw[10:18]
-            and orders[18:22] == bytes(4) and orders[22:28] == raw[22:28])
+            and orders[18:22] == bytes(4) and orders[22:30] == raw[22:30]
+            and savecrc.fix(orders) == orders)
 
 
-def stage_source(turn, target, *, use_orders=True):
+def paired_orders(turn, raw):
+    """Use the same fallback for the roster, preview and frozen batch."""
     paired = turn.with_suffix(".2h")
-    raw = turn.read_bytes()
-    orders = read_orders(paired) if use_orders else None
+    if paired.is_symlink():
+        return None, True
+    orders = read_orders(paired)
     if orders is not None and not orders_match(raw, orders):
-        raise ValueError("命令文件与当前游戏、国家或回合不匹配。请在游戏中重新保存命令。")
+        return None, True
+    return orders, False
+
+
+def stage_source(turn, target, *, use_orders=True, settings=None):
+    raw = turn.read_bytes()
+    orders, ignored = paired_orders(turn, raw) if use_orders else (None, False)
+    if ignored and settings is not None:
+        settings.update(use_orders=False, ignored_orders=True)
     files = {turn}
     for plane in map_assets(turn.parent, raw):
         files.add(Path(plane["map"]))
@@ -310,7 +319,7 @@ def stage_source(turn, target, *, use_orders=True):
         (target / path.name).write_bytes(data)
         fingerprints[str(path)] = hashlib.sha256(data).hexdigest()
     if orders is not None:
-        fingerprints[str(paired)] = hashlib.sha256(orders).hexdigest()
+        fingerprints[str(turn.with_suffix(".2h"))] = hashlib.sha256(orders).hexdigest()
     if any(hashlib.sha256(Path(p).read_bytes()).hexdigest() != h for p, h in fingerprints.items()):
         raise ValueError("复制期间源存档发生变化，请重新开始。")
     return fingerprints
@@ -462,7 +471,6 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
     reports = []
     viewers = set()
     replay = None
-    cleared_by_first_view = None
     for turn in sorted(save.glob("*.trn")):
         raw = turn.read_bytes()
         if savecrc.fix(raw) != raw:
@@ -483,18 +491,10 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
             if expected_units:
                 from . import battle_scripts, unit_state
                 defenders = arena_build._scan_vcr_snapshots(raw, report["vcr"], report["bcd"], defender)
-                cleared = set()
                 for nation, units, sent in ((attacker, snapshots, moved), (defender, defenders, None)):
                     scripts = commanders[nation] if commanders else {}
-                    # Unassigned soldiers can also have an empty squad ID.
-                    # Require an actual matching commander in this replay.
                     battle_scripts.verify_replay(raw, report, scripts, units if sent is None else sent)
-                    cleared.update(unit_state.verify_replay(
-                        expected_units, nation, units, province, sent, commander_ids=scripts))
-                if cleared_by_first_view is None:
-                    cleared_by_first_view = cleared
-                elif cleared != cleared_by_first_view:
-                    raise TrialError("state.conditions", "双方回放中的指挥官状态标记不一致")
+                    unit_state.verify_replay(expected_units, nation, units, province, sent)
             for troop in forced_troops:
                 if troop["uid"] not in actual or snapshots[troop["uid"]]["type"] != troop["type"]:
                     raise ValueError(f"回放中未找到指定出战的士兵 {troop['source_uid']}")
@@ -695,6 +695,7 @@ def stage_inputs(req, turn, enemy, job, engine):
     from . import roster
 
     digests = {}
+    req.pop("ignored_orders", None)
     inputs = [("player", turn, "source", req.get("turn_hash")),
               ("enemy", enemy, "enemy_source", req.get("enemy_turn_hash"))]
     for i, extra in enumerate(req.get("additional_sources", []), 2):
@@ -703,7 +704,8 @@ def stage_inputs(req, turn, enemy, job, engine):
         if side == "enemy" and path == turn:
             continue
         target = job / directory
-        digests.update(stage_source(path, target, use_orders=side == "player" and req.get("use_orders", True)))
+        digests.update(stage_source(path, target, use_orders=side == "player" and req.get("use_orders", True),
+                                    settings=req))
         expected = expected or req.get("archives", {}).get(str(path))
         if expected and expected != digests[str(path)]:
             raise ValueError("游戏回合在地图载入后有变化，请重新读取存档并确认部队选择。")
@@ -772,6 +774,8 @@ def run(request_path, output):
     (job / "work").mkdir()
     emit(job=str(job), message="正在固定存档快照")
     digests = stage_inputs(req, turn, enemy, job, engine)
+    if req.get("ignored_orders"):
+        emit(ignored_orders=True, message="已忽略不匹配或无法核实的 .2h，使用 .trn 回合初命令")
     req["source_turn"] = str(turn)
     req["orders_hash"] = digests.get(str(turn.with_suffix(".2h")))
     req["mods"] = stage_mods((job / "source" / turn.name).read_bytes(), turn.parent.parent.parent,

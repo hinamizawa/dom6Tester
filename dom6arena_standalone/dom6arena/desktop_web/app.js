@@ -685,7 +685,7 @@ async function addPick() {
   id("add").disabled = true;
   status("正在核对部队名单…");
   try {
-    const {units, rosterHash} = await api("roster", null, { id: source.id, side: key, pick });
+    const {units, rosterHash, stale_orders} = await api("roster", null, { id: source.id, side: key, pick });
     if (picks !== selections[key] || !pickInfo(pick)) return;
     if (picks.some(p => p.sourceId === pick.sourceId && p.province === pick.province && p.kind === pick.kind && p.seq === pick.seq)) return;
     if (!units.length) throw new Error("选定来源没有可复制的单位");
@@ -695,7 +695,8 @@ async function addPick() {
     pick.rosterHash = rosterHash;
     pick.excluded = units.filter(u => u.uid != null && excluded.has(u.uid)).map(u => u.key);
     picks.push(pick);
-    status(`${armies[key].label}已加入第 ${pick.turn} 回合省 ${pick.province} 的部队，点击「筛选」可查看施法脚本、移除单位或调整指挥官装备`);
+    status(`${armies[key].label}已加入第 ${pick.turn} 回合省 ${pick.province} 的部队` +
+      (stale_orders ? "。已忽略不匹配或无法核实的 .2h，使用 .trn 回合初命令。" : "，点击「筛选」可查看脚本、伤病、装备或调整出战名单"));
   } finally {
     id("add").disabled = !choices.length;
   }
@@ -1052,7 +1053,7 @@ async function run() {
     const edited = picks.reduce((n, p) => n + (p.adjustments?.length || 0), 0) + (pretender?.items ? 1 : 0);
     return [...sources].join(" + ") + (pretender ? " · 神明参战" : "") + (edited ? ` · 调整 ${edited} 人` : "");
   };
-  const settings = [`我方 ${turnSummary("player")} · 敌方 ${turnSummary("enemy")}`,
+  let settings = [`我方 ${turnSummary("player")} · 敌方 ${turnSummary("enemy")}`,
     dominionLabel(body.dominion),
     body.terrain === "sea" ? "海洋" : `测试省防 ${body.pd}`, id("assumption-summary").textContent,
     mode === "batch" && body.count > 1 ? id("retention").selectedOptions[0].text : ""].filter(Boolean).join(" · ");
@@ -1062,8 +1063,21 @@ async function run() {
   let offset = 0, error = "", done = false, job = "";
   const failures = [];
   try {
-    status("正在启动测试…");
-    await api("run", null, { ...sourceIds(), request: body, output: paths.output });
+    status(body.mode === "auto" ? "正在核对进攻方编队…" : "正在启动测试…");
+    const submission = { ...sourceIds(), request: body, output: paths.output };
+    const snapshot = JSON.stringify(submission);
+    const launch = await api("run", null, submission);
+    if (!launch.started) {
+      // The check may have taken long enough for the user to switch sources.
+      const unchanged = () => {
+        if (JSON.stringify({ ...sourceIds(), request: request(), output: paths.output }) !== snapshot) {
+          throw new Error("测试配置已变化，请重新生成测试");
+        }
+      };
+      unchanged();
+      showAttackIssue(body.attacker, launch.attack, unchanged);
+      return;
+    }
     id("run-settings").textContent = settings;
     id("cancel").disabled = false;
     id("batch-summary").hidden = true;
@@ -1078,6 +1092,10 @@ async function run() {
       let summary;
       for (const event of next.events) {
         if (event.message) status(event.message);
+        if (event.ignored_orders) {
+          settings += " · 已忽略 .2h，使用 .trn 回合初命令";
+          id("run-settings").textContent = settings;
+        }
         if (event.failure) {
           failures.push(event.failure);
           drawFailures(failures);

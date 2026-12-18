@@ -50,11 +50,19 @@ def starting_roster(raw, report, province):
         for uid, unit in units.items():
             if unit["province"] != province:
                 continue
-            unit_type = table[unit["type"]].name
-            com = commander_records.get(uid) if unit["squad"] == 0xffffffff else None
+            kind = unit["type"]
+            unit_type = table[kind].name
+            # Loose troops and mounts can have the same empty squad marker
+            # as leaders. A type total only identifies individuals when the
+            # entire type consists of commanders on this side.
+            eligible = unit["squad"] == 0xffffffff and unit["master"] <= 0
+            com = commander_records.get(uid) if eligible else None
+            leaders = report["start_commanders"][nation].get(kind, 0)
+            commander = eligible and (com is not None or unit["pretender"]
+                                       or leaders > 0 and leaders == report["start"][nation].get(kind))
             yield {"uid": uid, "type": unit_type, "type_id": unit["type"], "nation": nation,
                    "name": f"{com['name']} the {unit_type}" if com else unit_type,
-                   "commander": unit["squad"] == 0xffffffff, "starting": True}, com
+                   "commander": commander, "starting": True}, com
 
 
 class ParticipantIndex:

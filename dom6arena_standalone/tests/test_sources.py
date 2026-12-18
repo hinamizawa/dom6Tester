@@ -13,8 +13,8 @@ from dom6arena import desktop_backend as backend, desktop_web as web, research
 
 
 def header(number, nation=14, order=False, campaign=42):
-    return (research.TURN_MAGIC + bytes(4) + struct.pack('<IIIII', 641, number, int(not order),
-                                                        campaign, nation) + bytes(8) + b'GameO')
+    return backend.savecrc.fix(research.TURN_MAGIC + bytes(4) + struct.pack(
+        '<IIIII', 641, number, int(not order), campaign, nation) + bytes(8) + b'GameO' + bytes(2))
 
 
 def pick(source, nation=14):
@@ -41,6 +41,21 @@ class SourceTests(unittest.TestCase):
                         provinces={'2': {'own_units': 7, 'scout': 30}})
             self.turns[name] = path, info
         self.ids = dict(id='current', enemy_id='previous')
+
+    def test_attack_check_uses_only_active_attacker_sources_and_orders(self):
+        sources = [self.turns['current'], self.turns['previous']]
+        leader = dict(uid=7, key='u7', commander='Iris', equipment={}, leader=None)
+        for side, index, orders in [('player', 0, True), ('enemy', 0, False), ('player', 1, False)]:
+            army = dict(picks=[dict(pick('current'), file_index=index, turn=36)])
+            request = dict(mode='auto', attacker=side, **{side: army})
+            with self.subTest(side=side, index=index), patch.object(
+                    self.handler, 'deployment', return_value={'units': [leader]}) as read:
+                self.assertEqual(self.handler.check_attack(request, sources)['solo'][0]['uid'], 7)
+                read.assert_called_once_with(sources[index], side, army['picks'], side, orders, describe=True)
+                self.assertIsNone(self.handler.check_attack(dict(request, mode='prebattle'), sources))
+                army['pretender'] = dict(uid=1)
+                self.assertIsNone(self.handler.check_attack(request, sources))
+                self.assertEqual(read.call_count, 1)
 
     def test_research_only_turn_cannot_be_used_as_a_battle_source(self):
         for key in ('current', 'previous', 'oldest'):
@@ -130,6 +145,7 @@ class SourceTests(unittest.TestCase):
     def test_order_header_must_match_format_game_turn_and_nation(self):
         self.assertTrue(backend.orders_match(header(36), header(36, order=True)))
         for wrong in (header(36, 15, True), header(35, order=True), header(36, order=True, campaign=7),
+                      header(36, 14 + 65536, True), header(36, order=True) + b'broken',
                       header(36), b'', bytes(28)):
             self.assertFalse(backend.orders_match(header(36), wrong))
 

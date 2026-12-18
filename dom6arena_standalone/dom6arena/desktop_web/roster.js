@@ -114,6 +114,62 @@ function setRosterQuantity(members, count) {
   ordered.forEach((row, i) => { row.group.excluded = i >= count; });
 }
 
+// Both the roster and the bulk confirmation edit the existing observation.
+// Never mutate a saved gear edit while a roster dialog can still be cancelled.
+function soloEdit(unit, current, enabled) {
+  const edit = {key: unit.key, uid: unit.uid, ...current};
+  if (enabled) edit.deploy = true;
+  else delete edit.deploy;
+  return edit.items || edit.deploy ? edit : null;
+}
+
+function showAttackIssue(side, issue, unchanged) {
+  const dialog = id("attack-dialog"), list = id("attack-list"), all = id("attack-all");
+  const label = armies[side].label;
+  const candidates = issue.solo.map(({index, key, uid}) => {
+    const pick = selections[side][index];
+    const unit = pick.units.find(u => u.key === key && u.uid === uid);
+    if (!unit) throw new Error("参战名单已变化，请重新核对");
+    return {pick, unit};
+  });
+  id("attack-title").textContent = label + (candidates.length ? "进攻 · 确认单独出战" : "进攻 · 没有可出战的编队");
+  const note = id("attack-note");
+  if (candidates.length) {
+    note.textContent = `仅选中了 ${candidates.length} 名未带兵的指挥官。要让以下指挥官全部单独进攻吗？也可返回「筛选」逐人指定。`;
+  } else if (!issue.commanders) {
+    note.textContent = "进攻方缺少指挥官。请加入一名带兵的指挥官，或在「筛选」中为指挥官勾选「单独出战」。仅加派未编队士兵无法进攻。";
+  } else if (issue.soldiers) {
+    note.textContent = `已选 ${issue.commanders} 名指挥官和 ${issue.soldiers} 名士兵，没有保留完整编队。请在「筛选」中恢复编队，或勾选「单独出战」。未编队士兵需另行指定。`;
+  } else {
+    note.textContent = "部分指挥官缺少身份或命令记录，无法全部单独出战。请在「筛选」中逐人指定，或换用有完整指挥官记录的回合。";
+  }
+  list.replaceChildren();
+  for (const {pick, unit} of candidates) {
+    const name = unit.commander === unit.name ? unit.name : unit.commander + " · " + unit.name;
+    list.append(element("li", `${name} · ID ${unit.uid} · T${pick.turn} · 省 ${pick.province}`));
+  }
+  list.hidden = all.hidden = !candidates.length;
+  id("attack-back").onclick = () => dialog.close();
+  all.onclick = () => {
+    dialog.close();
+    try {
+      unchanged();
+      for (const {pick, unit} of candidates) {
+        const edits = pick.adjustments ??= [];
+        const i = edits.findIndex(e => e.key === unit.key);
+        edits[i < 0 ? edits.length : i] = soloEdit(unit, edits[i], true);
+      }
+      refreshArmies();
+      id("start").click();
+    } catch (error) {
+      status(error.message);
+    }
+  };
+  dialog.onclose = () => { all.onclick = null; };
+  status("未开始测试，请核对进攻方的出战选择");
+  dialog.showModal();
+}
+
 function editRoster(side, pick) {
   const dialog = id("roster-dialog"), list = id("roster-list");
   const query = id("roster-query"), role = id("roster-role"), type = id("roster-type"), squad = id("roster-squad");
@@ -136,8 +192,25 @@ function editRoster(side, pick) {
     const leader = byKey.get(row.unit.leader)?.unit;
     return !hasRosterLeader(leader, known, pick, god, turns[side]?.id);
   }
+  const hasTroops = row => teams.get(row)?.some(member => member !== row && adopted(member));
   const deploy = id("roster-deploy"), deployed = new Set(pick.deployTroops);
   const adjustments = new Map((pick.adjustments || []).map(edit => [edit.key, edit]));
+  const items = new Map(pickInfo(pick).catalog.map(item => [item.id, item.name]));
+  const gems = ["火宝石", "气宝石", "水宝石", "土宝石", "星钻", "死亡宝石", "自然宝石", "幻术宝石", "血奴"];
+  function carried(unit) {
+    const gear = adjustments.get(unit.key)?.items ?? unit.equipment?.items ?? [];
+    return gear.filter(Boolean).map(key => items.get(key) || "#" + key);
+  }
+  function stats(unit) {
+    const parts = [], health = unit.health;
+    if (health) parts.push(`HP ${health.hp}`, `XP ${health.xp}`, ...health.conditions);
+    if (unit.paths) {
+      const paths = unit.paths.flatMap((level, i) => level ? ["FAWESDNGBH"[i] + level] : []);
+      if (paths.length) parts.push(paths.join(" "));
+    }
+    unit.gems?.forEach((n, i) => { if (n) parts.push(gems[i] + " ×" + n); });
+    return parts.join(" · ");
+  }
   const duplicates = rows.filter(row => row.group.records > 1).length;
   const names = new Map();
   for (const source of selections[side]) {
@@ -189,9 +262,8 @@ function editRoster(side, pick) {
     if (!contributing.length) notes.push("合并后本来源未加入任何单位。");
     else if (side === id("attacker").value && id("mode").value !== "prebattle") {
       if (loose.length > extra) notes.push(`${loose.length - extra} 名未编队士兵将留守。`);
-      if (!god && !leaders.some(r => adjustments.get(r.unit.key)?.deploy ||
-          teams.get(r)?.some(t => t !== r && adopted(t)))) {
-        notes.push("自动进攻需要一名出战指挥官，可从其他来源加入，或在「装备」中指定独自出战。");
+      if (!god && !leaders.some(r => adjustments.get(r.unit.key)?.deploy || hasTroops(r))) {
+        notes.push("本来源没有可自动进攻的指挥官。可勾选「单独出战」，或从其他来源加入带兵的指挥官。");
       }
     }
     id("roster-note").textContent = notes.join(" ");
@@ -206,7 +278,7 @@ function editRoster(side, pick) {
   }
 
   function changed() {
-    if (role.value === "excluded" || role.value === "edited") filter(page, list.scrollTop);
+    if (["excluded", "edited", "standalone"].includes(role.value)) filter(page, list.scrollTop);
     else summary();
   }
 
@@ -226,6 +298,8 @@ function editRoster(side, pick) {
     if (unit.squad != null) info.push(`小队 ${unit.squad}`);
     if (unit.slots?.length) info.push(`统领小队 ${unit.slots.join("、")}`);
     label.append(element("small", info.join(" · ")));
+    const details = !locked && stats(unit);
+    if (details) label.append(element("small", details));
     choice.append(checkbox, label);
     if (unit.commander) {
       // Keep the disclosure outside the checkbox label. Inspecting orders must
@@ -256,11 +330,26 @@ function editRoster(side, pick) {
     }
     if (!locked && unit.commander && group.winner === pick) {
       if (unit.equipment && unit.uid != null) {
+        const solo = element("label"), toggle = element("input");
+        solo.className = "roster-solo";
+        solo.title = "没有带兵时也参加自动进攻。取消勾选不会阻止带兵的指挥官出战。";
+        toggle.type = "checkbox";
+        toggle.setAttribute("aria-label", `${unit.commander} ID ${unit.uid} · 单独出战`);
+        toggle.onchange = () => {
+          const next = soloEdit(unit, adjustments.get(unit.key), toggle.checked);
+          if (next) adjustments.set(unit.key, next);
+          else adjustments.delete(unit.key);
+          changed();
+        };
+        solo.append(toggle, "单独出战");
         const edit = element("button");
         edit.className = "edit-gear";
         updates.push(() => {
           const current = adjustments.get(unit.key);
+          toggle.checked = !group.excluded && Boolean(current?.deploy);
+          toggle.disabled = group.excluded;
           edit.textContent = gearLabel(unit, current);
+          edit.title = carried(unit).join(" · ");
           edit.classList.toggle("changed", Boolean(current));
           edit.disabled = group.excluded;
           edit.setAttribute("aria-label", `${unit.commander} ID ${unit.uid} · ${edit.textContent}`);
@@ -270,7 +359,7 @@ function editRoster(side, pick) {
           else adjustments.delete(unit.key);
           changed();
         });
-        line.append(edit);
+        line.append(solo, edit);
       } else line.append(element("small", "装备未知"));
     }
     return line;
@@ -343,14 +432,20 @@ function editRoster(side, pick) {
       const {unit, group} = row;
       if (detail && !detail.members.has(row)) return false;
       if (role.value === "formed" && !unit.formed) return false;
-      if (role.value === "standalone" && (!unit.commander || unit.formed)) return false;
+      if (role.value === "standalone" && (!unit.commander || hasTroops(row))) return false;
+      if (role.value === "idle" && (!unit.idle || independent(row) || group.winner !== pick)) return false;
+      if (role.value === "conditions" && !unit.health?.conditions.length) return false;
+      if (role.value === "gems" && !unit.gems?.some(Boolean)) return false;
       if (role.value === "loose" && !unassigned(row)) return false;
       if (role.value === "edited" && !adjustments.has(unit.key) && !deployed.has(unit.key)) return false;
       if ((role.value === "commander" && !unit.commander) || (role.value === "troop" && unit.commander)) return false;
       if ((role.value === "duplicate" && group.records < 2) || (role.value === "excluded" && included(row))) return false;
       if ((type.value && String(unit.id) !== type.value) || (squad.value && String(unit.squad) !== squad.value)) return false;
-      return !text || String(unit.id) === text || String(unit.uid ?? "") === text ||
-        (unit.name + " " + unit.commander).toLowerCase().includes(text);
+      if (!text || String(unit.id) === text || String(unit.uid ?? "") === text) return true;
+      if (/^\d+$/.test(text)) return false;
+      const spells = unit.script?.slots.map(slot => slot.name) || [];
+      return [unit.name, unit.commander, stats(unit), ...spells, ...carried(unit)]
+        .some(value => value?.toLowerCase().includes(text));
     });
     lines = grouped && !detail ? rosterLines(matches, pick) : matches.map(row => [row]);
     id("roster-view").textContent = detail ? "返回编队" : grouped ? "逐个显示" : "按编队显示";

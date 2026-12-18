@@ -24,7 +24,7 @@ class HostFailureTests(unittest.TestCase):
         self.assertEqual(runner.host_failure('put turn data\n'), 'missing hostack 1')
         self.assertIsNone(runner.host_failure("name: getfather: bad 4485\n" + ACCEPTED))
 
-    def run_preparation(self, logs):
+    def run_preparation(self, logs, *, staged=False):
         with tempfile.TemporaryDirectory() as folder:
             save = Path(folder)
             path = save / 'arena.json'
@@ -53,7 +53,7 @@ class HostFailureTests(unittest.TestCase):
                     patch.object(arena.newgame, 'host_once', host), \
                     patch.object(arena.assumptions, 'finalize') as finalize, \
                     patch.object(arena.trn_parse, 'province_units', return_value=[]) as read:
-                result = arena.main(path, attempts=len(logs))
+                result = arena.main(path, attempts=len(logs), staged=staged)
             for rejected in builds[:-1]:
                 rejected['patch_turn_files'].assert_not_called()
             self.assertIs(result, builds[-1])
@@ -70,6 +70,21 @@ class HostFailureTests(unittest.TestCase):
     def test_exhausted_retries_retain_diagnostic(self):
         with self.assertRaisesRegex(RuntimeError, 'preparation.*getfather: bad 4485'):
             self.run_preparation([REJECTED, REJECTED])
+
+    def test_random_battle_in_either_staging_province_rebuilds_before_patching(self):
+        for line in ('0 vs 14 in lnr 1 (castlemode 2)', '0 vs 12 in lnr 2 (castlemode 0)'):
+            with self.subTest(line=line):
+                log = '  ' + line + ' lsatt0 lsdef0\n' + ACCEPTED
+                result, _ = self.run_preparation([log, ACCEPTED], staged=True)
+                self.assertIn('准备回合发生额外战斗', result['preparation_retries'][0]['error'])
+                with self.assertRaisesRegex(arena.PreparationFailure, '额外战斗'):
+                    self.run_preparation([log], staged=True)
+
+    def test_unrelated_fights_do_not_trigger_rebuild(self):
+        log = ('0 vs 14 in lnr 2 (castlemode 2)\n0 vs 33 in lnr 1 (castlemode 0)\n'
+               '12 vs 0 in lnr 2 (castlemode 2)\n' + ACCEPTED)
+        self.assertIsNone(arena._staging_battle(log, dict(player_nation=14, player_province=1,
+                                                       enemy_nation=12, enemy_province=2)))
 
     def test_clean_preparation_keeps_original_result_shape(self):
         result, _ = self.run_preparation([ACCEPTED])

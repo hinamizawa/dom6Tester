@@ -38,7 +38,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     __package__ = 'dom6arena'
 
-from . import (assumptions, blesses, combined, config, defense, gamedata, generated, moddata, newgame,
+from . import (assumptions, battlelog, blesses, combined, config, defense, gamedata, generated, moddata, newgame,
                research, runner, savecrc, saveedit, trn_parse, turn_archive, unit_state)
 from .trial_errors import PreparationFailure, TrialError
 
@@ -3421,7 +3421,7 @@ def _scan_vcr_snapshots(raw: bytes, vcr_start: int, bcd_start: int,
     A VCR snapshot is a 173-byte ftherlnd-like unit record written before
     the BCD block.  Field offsets (verified against real saves):
         +0  u32 unit id
-        +28 u32 squad id (0xFFFFFFFF = commander)
+        +28 u32 squad id (0xFFFFFFFF = no squad, including commanders)
         +32 u16 unit type
         +36 u16 province
         +64 u16 owning nation
@@ -7033,15 +7033,28 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     }
 
 
+def _staging_battle(log, result):
+    """Detect an attack on a staged army during the synthetic setup turn."""
+    positions = {(result[f'{side}_nation'], result[f'{side}_province']) for side in ('player', 'enemy')}
+    for battle in battlelog.scan(log).battles:
+        # The host also logs a battle when a staged army takes an empty
+        # neutral province. Only an attack against the army triggers a retry.
+        if (battle.defender_id, battle.province) in positions:
+            return (f'准备回合发生额外战斗 (省 {battle.province}, '
+                    f'{battle.attacker_id} vs {battle.defender_id})')
+    return None
+
+
 def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | None = None,
          staged: bool = False) -> dict:
     """Build and host the arena, recreating it on a retryable failure.
 
-    Two failure modes are fixed by recreation: the engine's game creation
-    is not fully deterministic, so the same config sometimes yields a
+    Game creation is not fully deterministic. The same config can yield a
     ftherlnd the host cannot read back ("getarray: bad fsize", hostack 2),
     and the unit table size varies with the random independent garrisons,
     which can leave too few records for both armies (ArenaCapacityError).
+    In staged tests, a random attack can also deplete a commander's gems
+    or alter an army before the requested battle.
 
     The unit table is sized at creation and most of it is the independent
     garrisons, so a table too small for the armies cannot be fixed by mere
@@ -7152,7 +7165,10 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
                 'configured nations and copied reports')
         # A rejected world can leave missing or stale creation-time turns.
         # Keep the reason before the next engine invocation replaces log.txt.
-        if failure := runner.host_failure(log):
+        failure = runner.host_failure(log)
+        if not failure and staged:
+            failure = _staging_battle(log, result)
+        if failure:
             print(f'  preparation attempt {attempt}/{tries} failed: {failure}')
             if attempt == tries:
                 raise PreparationFailure(f'{result["game"]}: preparation host failed '

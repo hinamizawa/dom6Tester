@@ -9,6 +9,15 @@
 #roster-list .roster-leader { background: #ecead9; border-left: 3px solid var(--gold); }
 #roster-list .roster-leader:hover { background: #e5e3d1; }
 #roster-list .roster-leader label { font-weight: 650; }
+#roster-list .roster-leader .roster-solo {
+  flex: none; gap: 5px; padding: 5px 2px; font-size: 13px; color: var(--accent);
+}
+#roster-list .roster-solo:has(:disabled) { color: var(--muted); cursor: default; }
+#attack-dialog { max-width: 490px; max-height: 90vh; overflow-wrap: anywhere; }
+#attack-dialog h2 { margin: 0; font-size: 18px; }
+#attack-dialog ul { max-height: 32vh; overflow: auto; margin: 12px 0; padding-left: 1.6em; }
+#attack-dialog li { margin-bottom: 4px; }
+#attack-dialog .bar { justify-content: flex-end; }
 #roster-list .roster-identity { flex: 1; min-width: 0; }
 #roster-list .roster-identity > :last-child { margin: 0 0 5px 37px; }
 #roster-list small { font-weight: 400; }

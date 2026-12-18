@@ -119,7 +119,7 @@ async function openFormation() {
     notes.push(dominionLabel(battleOptions.dominion()));
     if (battleOptions.pd()) notes.push("防守方省防 " + battleOptions.pd() + "，仅在结算时生成");
     if (battleOptions.assumptions().extra?.length) notes.push("额外部队由测试局分配，原始布阵未显示");
-    if (data.stale_orders) notes.push("命令与所选游戏、国家或回合不匹配，本预览使用 .trn 的回合初站位。请在游戏中保存本回合命令后再生成测试");
+    if (data.stale_orders) notes.push("已忽略不匹配或无法核实的 .2h，使用 .trn 回合初命令。要使用新命令，请在游戏中保存后重新读取。");
     for (const [i,side] of order.entries()) {
       const label = names[i];
       id(i ? "right-army" : "left-army").textContent = i ? '← 防守 · '+label : label+' · 进攻 →';

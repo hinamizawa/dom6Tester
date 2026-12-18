@@ -30,6 +30,42 @@ def local_server(directory):
 
 
 class WebIntegrationTests(unittest.TestCase):
+    def test_mac_opens_safari_once_and_preserves_manual_fallback(self):
+        url = 'http://127.0.0.1:12345/test/'
+        with patch.object(web.webbrowser, 'open') as browser, patch.object(web.subprocess, 'run') as launch:
+            with patch.object(web.sys, 'platform', 'darwin'):
+                web.open_frontend(url)
+                launch.assert_called_once_with(['/usr/bin/open', '-b', 'com.apple.Safari', url],
+                                               check=True, timeout=15)
+                launch.side_effect = OSError()
+                with patch('builtins.print') as message:
+                    web.open_frontend(url)
+                    message.assert_called_once()
+                browser.assert_not_called()
+            with patch.object(web.sys, 'platform', 'win32'):
+                web.open_frontend(url)
+                browser.assert_called_once_with(url)
+
+    def test_empty_attack_prompts_before_creating_a_job(self):
+        with tempfile.TemporaryDirectory() as folder, local_server(Path(folder)) as (server, url):
+            info = dict(archive=False, turn=8, nation=14, turn_hash='same',
+                        signature=dict(campaign='Demo', maps=[], mods=[]),
+                        planes=[dict(first=1, last=5)], provinces={'4': {'own_units': 3}})
+            server.turns['main'] = Path(folder) / 'source.trn', info
+            pick = dict(kind='own', nation=14, province=4, phase='before', excluded=['u2'])
+            body = dict(mode='auto', attacker='player', player=dict(picks=[pick]), enemy=dict(picks=[]))
+            request = Request(url + 'run', data=json.dumps(dict(id='main', request=body)).encode(),
+                              headers={'Origin': server.origin, 'Content-Type': 'application/json'})
+            rows = [dict(uid=1, key='u1', commander='Iris', equipment={}, leader=None),
+                    dict(uid=2, key='u2', commander='', leader='u1')]
+            with patch.object(web.Handler, 'deployment', return_value={'units': rows}), \
+                    patch.object(web, 'Job') as job, urlopen(request, timeout=5) as reply:
+                result = json.load(reply)
+                self.assertFalse(result['started'])
+                self.assertEqual(result['attack']['solo'], [dict(index=0, key='u1', uid=1)])
+                job.assert_not_called()
+                self.assertIsNone(server.job)
+
     def test_cli_and_module_share_entry_point(self):
         with patch.object(web, 'serve') as start:
             self.assertEqual(cli.main(['web', '--game', 'My Test', '--no-browser']), 0)
@@ -85,12 +121,17 @@ class WebIntegrationTests(unittest.TestCase):
             root = Path(folder)
             turn, orders = root / 'demo.trn', root / 'demo.2h'
             prefix = research.TURN_MAGIC + bytes(8)
-            turn.write_bytes(prefix + b'\x04\0\0\0\x01' + bytes(9))
-            orders.write_bytes(prefix + b'\x05' + bytes(13))
-            with self.assertRaises(ValueError):
-                backend.stage_source(turn, root / 'staged')
-            self.assertFalse((root / 'staged').exists())
-            content = prefix + b'\x04' + bytes(13)
+            turn.write_bytes(prefix + b'\x04\0\0\0\x01' + bytes(16))
+            stale = backend.savecrc.fix(prefix + b'\x05' + bytes(20))
+            orders.write_bytes(stale)
+            settings = {}
+            with patch.object(backend, 'map_assets', return_value=[]):
+                hashes = backend.stage_source(turn, root / 'fallback', settings=settings)
+            self.assertEqual(settings, dict(use_orders=False, ignored_orders=True))
+            self.assertNotIn(str(orders), hashes)
+            self.assertEqual(orders.read_bytes(), stale)
+            self.assertEqual([p.name for p in (root / 'fallback').iterdir()], ['demo.trn'])
+            content = backend.savecrc.fix(prefix + b'\x04' + bytes(20))
             orders.write_bytes(content)
             with patch.object(backend, 'map_assets', return_value=[]):
                 hashes = backend.stage_source(turn, root / 'staged')

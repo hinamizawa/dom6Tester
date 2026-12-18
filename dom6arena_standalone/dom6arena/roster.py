@@ -230,10 +230,21 @@ def describe(raw, pick, orders=None):
     for row in records(raw, pick, orders):
         public = {k: v for k, v in row.items() if k not in ("spec", "com", "mounts", "pos", "real_god")}
         public["spells"] = None
+        state = row.get("spec", {}).get("state")
+        if state is not None:
+            public["health"] = dict(hp=state.hp, xp=state.xp, conditions=[
+                text for bit, text in unit_state.CONDITIONS.items() if state.conditions & (1 << bit)])
         com = row.get("com")
         if row.get("uid") and com:
-            public["equipment"] = equipment.describe(row["id"], com["tail"])
+            tail = com["tail"]
+            public["equipment"] = equipment.describe(row["id"], tail)
+            public["gems"] = list(tail[141:150])
+            public["paths"] = list(tail[build.T_PATHS:build.T_PATHS + 10])
             public["script"] = battle_scripts.describe(com)
+            # Zero and special actions are not blank orders. A commander
+            # with a stance but no named spells still has a battle order.
+            public["idle"] = (tail[build.T_SQUAD_LAYOUT + 22] == 0
+                              and all(slot.get("marker") == 0xffff for slot in public["script"]["slots"]))
             public["spells"] = sum("id" in slot for slot in public["script"]["slots"])
             for slot, squad in enumerate(com["slots"], 1):
                 if squad != 0xffffffff:
@@ -290,6 +301,46 @@ def exclusions(picks, rosters, turns):
             if uid is not None and (uid in removed or winners[uid] != i):
                 blocked[i].add(row["key"])
     return blocked
+
+
+def attack_issue(army, rosters):
+    """Check the merged attacking roster before starting a Web job.
+
+    Squad IDs and leader keys belong to a single observation. An empty squad
+    slot, or a soldier whose commander lost a merge, cannot enable an attack.
+    """
+    picks = army["picks"]
+    omitted = exclusions(picks, rosters, [pick["turn"] for pick in picks])
+    model = army.get("assumptions", {})
+    synthetic = bool(model.get("extra"))
+    commanders, soldiers, solo = 0, 0, []
+    for i, (pick, rows, skip) in enumerate(zip(picks, rosters, omitted, strict=True)):
+        kept = [row for row in rows if row["key"] not in skip]
+        leaders = {row["key"] for row in kept if row["commander"]}
+        volunteers = {(edit["key"], edit["uid"]) for edit in pick.get("adjustments", [])
+                      if edit.get("deploy") is True}
+        for row in kept:
+            if row["commander"]:
+                commanders += 1
+                if row["uid"] and row.get("equipment") is not None:
+                    if (row["key"], row["uid"]) in volunteers:
+                        return None
+                    solo.append(dict(index=i, key=row["key"], uid=row["uid"]))
+            elif row["leader"] in leaders:
+                return None
+            elif pick["kind"] == "scout" and row["uid"] is None:
+                # The builder assigns estimated troops and reinforcements to
+                # available leaders. A manual count of zero removes the type.
+                counts = model.get("counts", {}).get(str(pick["province"]), {})
+                if counts.get(str(row["id"]), 1):
+                    synthetic = True
+            else:
+                soldiers += 1
+    if commanders and synthetic:
+        return None
+    # Offer bulk consent only when every remaining unit can actually opt in.
+    return dict(commanders=commanders, soldiers=soldiers,
+                solo=solo if not soldiers and len(solo) == commanders else [])
 
 
 def prepare(picks, nation, player_orders=None, *, read_turn=None):

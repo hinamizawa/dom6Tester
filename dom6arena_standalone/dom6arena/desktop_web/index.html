@@ -430,11 +430,14 @@
   </header>
   <p id="roster-source"></p>
   <div id="roster-filters">
-    <input id="roster-query" type="search" aria-label="查找参战单位" placeholder="名称、兵种编号或单位 ID" autocomplete="off">
+    <input id="roster-query" type="search" aria-label="查找参战单位" placeholder="名称、ID、法术、装备、伤病" autocomplete="off">
     <select id="roster-role" aria-label="单位类别">
       <option value="">全部单位</option>
       <option value="formed">原有编队</option>
       <option value="standalone">未带兵指挥官</option>
+      <option value="idle">无行动指挥官</option>
+      <option value="conditions">有伤病或诅咒</option>
+      <option value="gems">携带宝石或血奴</option>
       <option value="loose">未编队士兵</option>
       <option value="commander">指挥官</option>
       <option value="edited">已调整装备或出战</option>
@@ -467,6 +470,15 @@
   <div class="bar roster-actions">
     <span id="roster-count" role="status"></span>
     <button type="button" id="roster-apply" class="primary">应用选择</button>
+  </div>
+</dialog>
+<dialog id="attack-dialog" aria-labelledby="attack-title" aria-describedby="attack-note">
+  <h2 id="attack-title"></h2>
+  <p id="attack-note"></p>
+  <ul id="attack-list"></ul>
+  <div class="bar">
+    <button type="button" id="attack-back" autofocus>返回调整</button>
+    <button type="button" id="attack-all" class="primary">全部单独出战并开始测试</button>
   </div>
 </dialog>
 <dialog id="gear-dialog" aria-labelledby="gear-title">

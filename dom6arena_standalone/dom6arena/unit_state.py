@@ -7,6 +7,16 @@ from . import gamedata, personal_effects, research, savecrc, trn_parse
 from .trial_errors import TrialError
 
 
+# Persistent wounds and conditions from Inspector's afflictions table.
+# Keep the full source word in saves. The engine owns transient replay flags.
+CONDITIONS = {
+    0: '疾病', 1: '诅咒', 3: '瘟疫', 12: '失明', 18: '跛足', 19: '独眼', 20: '虚弱',
+    21: '怯战', 22: '失语', 23: '胸伤', 24: '残废', 25: '痴愚', 26: '不愈之伤',
+    30: '断臂', 31: '断首', 32: '萎缩', 33: '食肉癖', 37: '失智', 39: '腐化气息',
+}
+PERSISTENT = sum(1 << bit for bit in CONDITIONS)
+
+
 class State(NamedTuple):
     hp: int
     xp: int
@@ -134,8 +144,12 @@ def restore(buf, expected, *, turn):
         write(buf, off, entry.state)
 
 
-def _check(uid, entry, actual, where):
+def _check(uid, entry, actual, where, *, replay=False):
     for name, got, want in zip(State._fields, actual, entry.state, strict=True):
+        if replay and name in ('kills', 'history'):
+            continue
+        if replay and name == 'conditions':
+            got, want = got & PERSISTENT, want & PERSISTENT
         if got != want:
             delta = f'，差异位 {got ^ want:#x}' if name == 'conditions' else ''
             raise TrialError(f'state.{name}', f'{where} 国家 {entry.nation} 单位 {uid} 的 {name} 不一致'
@@ -167,21 +181,16 @@ def verify_prepared(save, expected, participants):
             raise ValueError(f'{path.name} 校验失败')
         viewer = research.file_nation(raw)
         for uid, off, entry in _visible(raw, expected):
-            _check(uid, entry, read(raw, off), path.name)
             if entry.nation == viewer:
+                # Opponents may receive a partial view of the same unit.
+                _check(uid, entry, read(raw, off), path.name)
                 missing.discard(uid)
     if missing:
         raise TrialError('prepared.missing', f'所属国家的战前回合中缺少单位 {min(missing)}')
 
 
-# Native 6.40 clears bit 11 on commanders when recording battle start.
-# Its meaning is uncertain. Keep the full mask in the world and turn files.
-_COMMANDER_REPLAY_FLAG = 1 << 11
-
-
-def verify_replay(expected, nation, snapshots, province, moved=None, *, commander_ids=()):
-    """Return the verified commanders whose replay lost only bit 11."""
-    cleared = set()
+def verify_replay(expected, nation, snapshots, province, moved=None):
+    """Verify combat state. Only the prepared save must reproduce campaign history."""
     for uid, entry in expected.items():
         if entry.nation != nation or (moved is not None and uid not in moved):
             continue
@@ -198,10 +207,4 @@ def verify_replay(expected, nation, snapshots, province, moved=None, *, commande
         if (actual.effects != entry.state.effects and isinstance(actual.effects, tuple)
                 and sorted(actual.effects) == sorted(entry.state.effects)):
             actual = actual._replace(effects=entry.state.effects)
-        flags = entry.state.conditions
-        if (uid in commander_ids and flags & _COMMANDER_REPLAY_FLAG
-                and actual.conditions == flags & ~_COMMANDER_REPLAY_FLAG):
-            cleared.add(uid)
-            actual = actual._replace(conditions=flags)
-        _check(uid, entry, actual, '战斗回放')
-    return cleared
+        _check(uid, entry, actual, '战斗回放', replay=True)

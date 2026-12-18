@@ -53,7 +53,7 @@ def placements(records, unknown, province, attacking):
 
 
 def preview(turn, query, engine=None):
-    from .desktop_backend import orders_match, turn_mods
+    from .desktop_backend import paired_orders, turn_mods
     from . import equipment, participants
     raw = turn.read_bytes()
     if hashlib.sha256(raw).hexdigest() != query["hash"]:
@@ -65,15 +65,11 @@ def preview(turn, query, engine=None):
     moddata.apply(names, installed)
     equipment.configure(mods)
     build.ITEM_MAX_ID = build._item_max_from_mods(names, installed)
-    orders_path = turn.with_suffix(".2h")
-    orders = orders_path.read_bytes() if query.get("use_orders", True) and orders_path.is_file() else b""
-    stale_orders = bool(orders and not orders_match(raw, orders))
-    if stale_orders:
-        orders = b""
+    orders, stale_orders = paired_orders(turn, raw) if query.get("use_orders", True) else (None, False)
     if "god" in query:
         choice = query["god"]
         if type(choice) is int:
-            return participants.describe_god(raw, choice, orders)
+            return dict(participants.describe_god(raw, choice, orders), stale_orders=stale_orders)
         side = query["side"]
         god = participants.current_god(raw, choice["nation"], orders)
         participants.check_god(god, choice)

@@ -15,7 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from threading import Event, Lock, Thread, Timer
+from threading import Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
@@ -234,7 +234,6 @@ class DesktopServer(ThreadingHTTPServer):
     def __init__(self, default_game, settings_path=SETTINGS_PATH):
         self.token = secrets.token_urlsafe(24)
         self.game = default_game
-        self.visited = Event()
         self.turns = {}
         self.export_preview = None
         self.default_data = config.appdata_dir().absolute()
@@ -487,6 +486,25 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError(child.stderr.splitlines()[-1] if child.stderr else "读取布阵失败")
         return json.loads(child.stdout)
 
+    def check_attack(self, request, sources):
+        if request["mode"] == "prebattle":
+            return None
+        side = request["attacker"]
+        if side not in ("player", "enemy"):
+            raise ValueError("进攻方无效")
+        army = request[side]
+        if army.get("pretender"):
+            return None
+        # Read the same ordered sources as the roster editor. Description
+        # checks the original fingerprint, including pending player orders.
+        rosters = []
+        for pick in army["picks"]:
+            index = pick["file_index"]
+            orders = side == "player" and index == 0 and not sources[0][1]["archive"]
+            result = self.deployment(sources[index], side, [pick], side, orders, describe=True)
+            rosters.append(result["units"])
+        return roster.attack_issue(army, rosters)
+
     def preview(self, data):
         if data["attacker"] not in ("player", "enemy"):
             raise ValueError("进攻方无效")
@@ -589,8 +607,6 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if action in ASSETS:
                 name, kind = ASSETS[action]
-                if not action:
-                    self.server.visited.set()
                 self.reply((STATIC / name).read_bytes(), kind)
             elif action == "settings":
                 paths = self.server.paths
@@ -743,6 +759,10 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "run":
                 request = data["request"]
                 sources = self.selection(data, {side: request[side]["picks"] for side in ("player", "enemy")})
+                issue = self.check_attack(request, sources)
+                if issue:
+                    self.reply({"started": False, "attack": issue})
+                    return
                 (path, info), (enemy, other) = sources[:2]
                 engine = engine_file(entered_path(request["engine"]))
                 output = entered_path(data["output"])
@@ -789,19 +809,24 @@ class Handler(BaseHTTPRequestHandler):
             self.failure(error)
 
 
+def open_frontend(url):
+    if sys.platform != "darwin":
+        webbrowser.open(url)
+        return
+    # A running Chrome can ignore --args. Give the session URL to Safari
+    # once, and keep serving the printed URL even if Launch Services fails.
+    try:
+        subprocess.run(["/usr/bin/open", "-b", "com.apple.Safari", url], check=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        print("无法自动打开 Safari，请在浏览器中打开上面的本机地址。", file=sys.stderr, flush=True)
+
+
 def serve(game="", no_browser=False):
     with DesktopServer(game) as server:
         url = f"{server.origin}/{server.token}/"
         print(f"Dom6Tester  {url}", flush=True)
         if not no_browser:
-            chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-            if sys.platform == "darwin" and chrome.is_file():
-                subprocess.Popen(["/usr/bin/open", "-a", "Google Chrome", "--args", f"--app={url}"])
-                # Chrome may already be running, in which case Launch Services can ignore --args.
-                # Open the page as a regular tab if this instance never gets a request.
-                Timer(2.5, lambda: webbrowser.open(url) if not server.visited.is_set() else None).start()
-            else:
-                Timer(.1, lambda: webbrowser.open(url)).start()
+            Thread(target=open_frontend, args=(url,), daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:

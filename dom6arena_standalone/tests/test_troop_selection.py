@@ -26,6 +26,58 @@ def record(uid, *, squad=None, leader=False, spell=0):
     return dict(row, com=com, mounts=[], spec={"type": row["id"]})
 
 
+class AttackCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.leader = dict(uid=1, key="u1", commander="Iris", equipment={}, leader=None)
+        self.mage = dict(self.leader, uid=2, key="u2")
+        self.troop = dict(uid=3, key="u3", commander="", leader="u1")
+        self.pick = dict(kind="own", province=4, turn=5)
+        self.army = dict(picks=[self.pick])
+        self.rows = [[self.leader, self.mage, self.troop]]
+
+    def test_filtered_and_unfiltered_armies_and_partial_consent(self):
+        self.assertIsNone(roster.attack_issue(self.army, self.rows))
+        self.pick["excluded"] = ["u3"]
+        edit = dict(uid=2, key="u2", items=[1])
+        self.pick["adjustments"] = [edit]
+        issue = roster.attack_issue(self.army, self.rows)
+        self.assertEqual(issue["solo"], [dict(index=0, key="u1", uid=1), dict(index=0, key="u2", uid=2)])
+        self.assertNotIn("deploy", edit)
+        edit["deploy"] = True
+        self.assertIsNone(roster.attack_issue(self.army, self.rows))
+
+    def test_missing_leader_is_not_replaced_by_a_loose_soldier_or_idle_mage(self):
+        self.pick.update(excluded=["u1"], deployTroops=["u3"])
+        self.assertEqual(roster.attack_issue(self.army, self.rows),
+                         dict(commanders=1, soldiers=1, solo=[]))
+        self.pick["excluded"].append("u2")
+        self.assertEqual(roster.attack_issue(self.army, self.rows),
+                         dict(commanders=0, soldiers=1, solo=[]))
+
+    def test_newer_leader_does_not_inherit_an_older_squad(self):
+        other = dict(self.pick, turn=6)
+        self.army["picks"].append(other)
+        self.rows.append([self.leader])
+        self.assertEqual(roster.attack_issue(self.army, self.rows)["soldiers"], 1)
+        self.pick["excluded"] = ["u3", "u2"]
+        self.assertEqual(roster.attack_issue(self.army, self.rows)["solo"],
+                         [dict(index=1, key="u1", uid=1)])
+        other["turn"] = 5
+        self.assertEqual(roster.attack_issue(self.army, self.rows)["solo"],
+                         [dict(index=0, key="u1", uid=1)])
+
+    def test_anonymous_estimates_and_reinforcements_can_form_squads(self):
+        self.pick["kind"] = "scout"
+        scout = dict(self.troop, uid=None, key="s33.0", id=33, leader=None)
+        unknown = dict(self.leader, uid=None, key="s10.0")
+        self.assertIsNone(roster.attack_issue(self.army, [[unknown, scout]]))
+        self.army["assumptions"] = dict(counts={"4": {"33": 0}})
+        self.assertEqual(roster.attack_issue(self.army, [[unknown, scout]])["solo"], [])
+        self.army["assumptions"]["extra"] = [dict(id=33, count=3)]
+        self.assertIsNone(roster.attack_issue(self.army, [[self.mage]]))
+        self.assertEqual(roster.attack_issue(self.army, [[scout]])["commanders"], 0)
+
+
 class TroopSelectionTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -49,7 +101,7 @@ class TroopSelectionTests(unittest.TestCase):
 
     def test_fingerprint_checks_main_orders_but_ignores_them_for_reports_and_archives(self):
         orders = self.turn.with_suffix(".2h")
-        orders.write_bytes(self.raw[:18] + bytes(4) + self.raw[22:])
+        orders.write_bytes(savecrc.fix(self.raw[:18] + bytes(4) + self.raw[22:] + bytes(2)))
         own = dict(self.pick, file_index=0)
         report = dict(self.pick, kind="battle", seq=1, seed=34, copy="attacker")
         own["rosterHash"] = roster.fingerprint(own, self.digest, sha256(orders.read_bytes()).hexdigest())
@@ -97,6 +149,40 @@ class TroopSelectionTests(unittest.TestCase):
         self.assertEqual([u["formed"] for u in units], [True, True, False, False])
         self.assertEqual((units[1]["leader"], units[1]["slot"]), ("u1", 3))
         self.assertEqual([u["spells"] for u in units], [0, None, 1, None])
+
+    def test_idle_filter_requires_five_blanks_no_stance_and_a_known_commander(self):
+        rows = [record(i, leader=True) for i in range(1, 6)]
+        for row, (first, stance) in zip(rows, [(65535, 0), (0, 0), (65532, 0), (65535, 5), (948, 0)]):
+            tail = bytearray(row["com"]["tail"])
+            struct.pack_into("<5H", tail, build.T_SPELL_SCRIPTS, first, *([65535] * 4))
+            tail[build.T_SQUAD_LAYOUT + 22] = stance
+            tail[build.T_PATHS + 3], tail[148] = 3, 5
+            row["com"]["tail"] = bytes(tail)
+        rows.extend([record(6), dict(record(7), commander="Unknown")])
+        with patch.object(roster, "records", return_value=rows):
+            units = roster.describe(self.raw, self.pick)
+        self.assertEqual([u.get("idle") for u in units], [True, False, False, False, False, None, None])
+        self.assertEqual((units[0]["paths"][3], units[0]["gems"][7]), (3, 5))
+        self.assertNotIn("health", units[-1])
+
+    def test_bad_orders_preview_and_staging_agree_without_copying_orders(self):
+        bad = self.raw[:18] + bytes(4) + self.raw[22:] + b"bad crc"
+        path = self.turn.with_suffix(".2h")
+        path.write_bytes(bad)
+        query = dict(hash=self.digest, planes=[(1, 7)], describe=self.pick)
+        with patch.object(backend, "source_mods", return_value=[]), patch.object(backend, "map_assets", return_value=[]), \
+                patch.object(deployment.moddata, "apply"), patch.object(deployment.trn_parse, "set_map_provinces"), \
+                patch.object(roster, "records", return_value=[record(1)]) as records:
+            result = deployment.preview(self.turn, query)
+            self.assertTrue(result["stale_orders"])
+            self.assertIsNone(records.call_args.args[2])
+            req = dict(player=dict(picks=[dict(self.pick, rosterHash=result["rosterHash"])]), enemy={})
+            hashes = backend.stage_inputs(req, self.turn, self.turn, self.root, None)
+            self.assertFalse(req["use_orders"])
+            self.assertTrue(req["ignored_orders"])
+            self.assertNotIn(str(path), hashes)
+            self.assertEqual(path.read_bytes(), bad)
+            self.assertFalse(list((self.root / "source").glob("*.2h")))
 
     def test_preview_distinguishes_held_and_explicitly_deployed_soldiers(self):
         rows = [record(1, leader=True, squad=21), record(2, squad=21), record(3)]
