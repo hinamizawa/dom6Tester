@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -24,15 +25,26 @@ class HostFailureTests(unittest.TestCase):
         self.assertEqual(runner.host_failure('put turn data\n'), 'missing hostack 1')
         self.assertIsNone(runner.host_failure("name: getfather: bad 4485\n" + ACCEPTED))
 
-    def run_preparation(self, logs, *, staged=False):
+    def run_preparation(self, logs, *, staged=False, reinforce=None):
         with tempfile.TemporaryDirectory() as folder:
             save = Path(folder)
             path = save / 'arena.json'
             path.write_text('{"arena": {}}', encoding='utf-8')
-            (save / 'ftherlnd').write_bytes(b'world')
+            def world(nation=None):
+                records = bytearray()
+                for uid, kind in enumerate([1203] * 250 + ([241] + [30] * 50 if nation else []), 1):
+                    unit = bytearray(arena.saveedit.UNIT_TABLE_STRIDE)
+                    owner = 12 if uid <= 250 else nation
+                    struct.pack_into('<I', unit, 0, uid)
+                    struct.pack_into('<HHH', unit, 32, kind, 10, 2 if owner == 12 else 1)
+                    struct.pack_into('<H', unit, 64, owner)
+                    records.extend(unit)
+                (save / 'ftherlnd').write_bytes(records)
+
             builds = []
 
             def build(*args, **kwargs):
+                world()
                 result = dict(game='Arena', mods=[], player_nation=14, enemy_nation=12,
                               player_province=1, enemy_province=2, player_composition=[],
                               enemy_composition=[], patch_turn_files=Mock())
@@ -40,6 +52,8 @@ class HostFailureTests(unittest.TestCase):
                 return result
 
             def host(*args, **kwargs):
+                if reinforce and len(builds) == 1:
+                    world(reinforce)
                 log = logs[len(builds) - 1]
                 if log == ACCEPTED:
                     for nation in (14, 12):
@@ -85,6 +99,19 @@ class HostFailureTests(unittest.TestCase):
                '12 vs 0 in lnr 2 (castlemode 2)\n' + ACCEPTED)
         self.assertIsNone(arena._staging_battle(log, dict(player_nation=14, player_province=1,
                                                        enemy_nation=12, enemy_province=2)))
+
+    def test_friendly_reinforcements_without_a_battle_rebuild_either_side(self):
+        for nation in (12, 14):
+            with self.subTest(nation=nation):
+                result, _ = self.run_preparation([ACCEPTED, ACCEPTED], staged=True, reinforce=nation)
+                retry, = result['preparation_retries']
+                self.assertIn(f'国家 {nation}', retry['error'])
+                self.assertIn('High Priest × 1', retry['error'])
+                self.assertIn('Militia × 50', retry['error'])
+                self.assertEqual(len(result['battle_rosters'][12]), 250)
+                self.assertFalse(result['battle_rosters'][14])
+        with self.assertRaisesRegex(arena.PreparationFailure, '250.*301'):
+            self.run_preparation([ACCEPTED], staged=True, reinforce=12)
 
     def test_clean_preparation_keeps_original_result_shape(self):
         result, _ = self.run_preparation([ACCEPTED])

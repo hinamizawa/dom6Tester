@@ -20,7 +20,7 @@ import tempfile
 import time
 
 from . import arena_build, battlelog, config, gamedata, moddata, newgame, research, runner, savecrc, scenario, trn_parse
-from . import assumptions, battle_details, defense, generated, recruitment_cost, retention, turn_archive
+from . import assumptions, battle_details, battle_roster, defense, generated, recruitment_cost, retention, turn_archive
 from .desktop_process import start_backend
 from .trial_errors import REJECTED_TRIAL, BatchStopped, PreparationFailure, RetryBudget, TrialError
 
@@ -463,7 +463,7 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
 
 def read_result(save, log, attacker, defender, province, moved, leader_count, detail_path=None,
                 *, pd=None, pd_only=False, dominion=None, enemy_defense=None, plans=None, forced_troops=(),
-                expected_units=None, commanders=None):
+                expected_units=None, commanders=None, battle_rosters=None):
     matches = [b for b in battlelog.scan(log).battles
                if (b.attacker_id, b.defender_id, b.province) == (attacker, defender, province)]
     if len(matches) != 1 or matches[0].winner_id not in (attacker, defender):
@@ -488,10 +488,14 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
             actual = {uid for uid, unit in snapshots.items() if unit["province"] == province}
             if actual != moved or sum(report["start_commanders"][attacker].values()) != leader_count:
                 raise TrialError("roster", "回放的进攻名单与编队不一致")
-            if expected_units:
+            if expected_units or battle_rosters is not None:
                 from . import battle_scripts, unit_state
                 defenders = arena_build._scan_vcr_snapshots(raw, report["vcr"], report["bcd"], defender)
                 for nation, units, sent in ((attacker, snapshots, moved), (defender, defenders, None)):
+                    if battle_rosters is not None:
+                        battle_roster.verify_start(report, nation, province, units, battle_rosters[nation], sent)
+                    if not expected_units:
+                        continue
                     scripts = commanders[nation] if commanders else {}
                     battle_scripts.verify_replay(raw, report, scripts, units if sent is None else sent)
                     unit_state.verify_replay(expected_units, nation, units, province, sent)
@@ -619,6 +623,7 @@ def worker(job, attempt):
                                   work / "battle.json.gz", pd=field.get("pd"), plans=plans, forced_troops=forced,
                                   dominion=field["dominion"],
                                   expected_units=prepared.get("expected_units"),
+                                  battle_rosters=prepared["battle_rosters"],
                                   commanders=prepared.get("bound_scripts"),
                                   pd_only=values[other].get("pd_only", False),
                                   enemy_defense=prepared["assumptions"] if other == "enemy" else None))

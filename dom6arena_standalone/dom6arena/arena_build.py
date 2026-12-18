@@ -2726,7 +2726,9 @@ def _ensure_arena(game: str, era: int, player_nation: gamedata.Nation,
                          [(player_nation, _god_file_for(player_nation)),
                           (enemy_nation, _god_file_for(enemy_nation))],
                          mods=mods, indepstr=indepstr,
-                         extra_flags=['--eventrarity', '2', '--research', '0'])
+                         # 6.40 only offers rare/common for ordinary events.
+                         # Story events have a separate switch.
+                         extra_flags=['--eventrarity', '2', '--nostoryevents', '--research', '0'])
     _check_mods(mods, log)
     if mods:
         print(f'  mods loaded as configured: {[Path(m).name for m in mods]}')
@@ -7136,6 +7138,9 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
               f"(copied army excluding pretender: {len(result['enemy_composition'])})")
         print(f"  counts: {sorted(Counter(epgot).items())}")
 
+        if staged:
+            from . import battle_roster
+            result['battle_rosters'] = battle_roster.standing(raw, result)
         log, over = newgame.host_once(result['game'], timeout=180.0,
                                       mods=result['mods'] if profiles else cfg.get('mods') or [])
         print('game_over:', over)
@@ -7168,6 +7173,9 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         failure = runner.host_failure(log)
         if not failure and staged:
             failure = _staging_battle(log, result)
+            if not failure:
+                failure = battle_roster.preparation_error(
+                    (save / 'ftherlnd').read_bytes(), result, result['battle_rosters'])
         if failure:
             print(f'  preparation attempt {attempt}/{tries} failed: {failure}')
             if attempt == tries:
