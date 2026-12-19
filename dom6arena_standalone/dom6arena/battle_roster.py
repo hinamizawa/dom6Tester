@@ -3,8 +3,101 @@
 from collections import Counter
 import struct
 
-from . import gamedata
-from .trial_errors import TrialError
+from . import binary_records, gamedata, generated, savecrc, trn_parse
+from .trial_errors import TrialError, notice
+
+
+def source_reference(side, read_turn, primary, orders=None):
+    """A diagnostic must not turn a usable legacy import into a failed trial."""
+    try:
+        return _source_reference(side, read_turn, primary, orders)
+    except (ValueError, KeyError, IndexError, struct.error) as exc:
+        notice(f'无法独立核对国家 {side.get("nation")} 的原始阵容 ({exc}), 按导入名单继续.')
+        return None
+
+
+def _source_reference(side, read_turn, primary, orders):
+    """Count the requested roles before allocating any synthetic unit slots.
+
+    An opening roster copied incorrectly can still agree with every later
+    host. Keep the BCD counts and the original current-table IDs as separate
+    checks. Estimates have no independent count beyond the scout assumptions.
+    """
+    from pathlib import Path
+    from . import arena_build, participants, roster
+
+    picks = side.get('_battle_report_picks', [])
+    if any(not p.get('_source') or p['kind'] == 'scout' for p in picks):
+        return None
+    nation = 0 if side.get('_independent') else side['nation']
+    lists, turns, sources = [], [], []
+    for pick in picks:
+        raw = read_turn(Path(pick['_source']))
+        sources.append(raw)
+        turns.append(struct.unpack_from('<I', raw, 14)[0])
+        lists.append(roster.records(raw, pick, orders if pick.get('file_index', 0) == 0 else None))
+    omitted = roster.exclusions(picks, lists, turns)
+    types, leaders = Counter(), Counter()
+    god = side.get('_pretender')
+    for pick, raw, rows, skip in zip(picks, sources, lists, omitted, strict=True):
+        province = pick['province']
+        ids = None
+        if pick['kind'] == 'battle':
+            _, report = arena_build._selected_report(raw, pick)
+            phase = 'end' if pick.get('phase') == 'after' else 'start'
+            types.update(report[phase][nation])
+            leaders.update(report[phase + '_commanders'][nation])
+            table = binary_records.replay(raw, report['vcr'], report['bcd'])
+            if table is not None and phase == 'start':
+                ids = {uid for uid, off in table.units.items()
+                       if struct.unpack_from('<H', raw, off + 64)[0] == nation
+                       and struct.unpack_from('<i', raw, off + 81)[0] <= 0}
+        else:
+            table = binary_records.current(raw)
+            if table is None:
+                notice(f'省 {province} 无法定位完整单位表, 已使用兼容读取. 请复核人数和指挥官.')
+                return None
+            ids = set()
+            records = arena_build._without_debug(raw, arena_build._province_records(raw, [province], nation))
+            for unit in records:
+                if struct.unpack_from('<i', raw, unit['pos'] + 85)[0] > 0:
+                    continue
+                ids.add(unit['uid'])
+                types[unit['type']] += 1
+                if unit['uid'] in table.commanders:
+                    leaders[unit['type']] += 1
+        if ids is not None:
+            observed = {row['uid'] for row in rows if row['uid'] is not None}
+            if ids != observed:
+                notice(f'省 {province} 原始记录与导入名单不同, 缺少 {len(ids - observed)} 人, 多出 {len(observed - ids)} 人.')
+        for row in rows:
+            if row['key'] in skip or (god and row['uid'] == god['uid']):
+                types[row['id']] -= 1
+                if row['commander']:
+                    leaders[row['id']] -= 1
+    for extra in side.get('assumptions', {}).get('extra', []):
+        types[extra['id']] += extra['count']
+    if god:
+        kind = participants.current_god(primary, nation, orders)['id']
+        types[kind] += 1
+        leaders[kind] += 1
+    return +types, +leaders
+
+
+def compare_source(reference, army, nation, placeholder=None):
+    if reference is None:
+        return None
+    result = {}
+    for is_leader, expected in enumerate(reference):
+        observed = Counter(kind for uid, (kind, master, leader) in army.items()
+                           if uid != placeholder and not master and (not is_leader or leader))
+        label = '指挥官' if is_leader else '常备军'
+        if observed != expected:
+            notice(f'国家 {nation} 原始选择与测试局{label}不一致, 新增 {_describe(observed - expected) or "无"}, '
+                   f'缺少 {_describe(expected - observed) or "无"}. 按实际阵容继续.')
+        result['commanders' if is_leader else 'units'] = {
+            'selected': sum(expected.values()), 'staged': sum(observed.values()), 'matches': observed == expected}
+    return result
 
 
 def standing(raw, scenario):
@@ -56,6 +149,84 @@ def preparation_error(raw, scenario, expected):
         error = _difference(nation, scenario[f"{side}_province"], expected[nation], current[nation])
         if error:
             return "准备回合" + error
+
+
+def reserve_recruits(save, before, scenario, settings):
+    """Move new preparation-month soldiers out of the two staging provinces.
+
+    A commander such as the False Prophet produces followers on every host.
+    Rerolling the month cannot reliably remove these. Only handle additions
+    to an otherwise intact roster, never substitutions, commanders or mounts.
+    """
+    from . import arena_build
+
+    world = save / "ftherlnd"
+    raw = world.read_bytes()
+    expected = scenario["battle_rosters"]
+    current = standing(raw, scenario)
+    if current == expected:
+        return []
+    old_base, stride, old_count = arena_build._ftherlnd_unit_table(before)
+    base, step, count = arena_build._ftherlnd_unit_table(raw)
+    recruits = {}
+    summary = {}
+    for side in ("player", "enemy"):
+        nation = scenario[f"{side}_nation"]
+        planned, actual = expected[nation], current[nation]
+        if not planned.items() <= actual.items():
+            return []
+        origin = scenario[f"{side}_province"]
+        home = settings.get(side, {}).get("start_province")
+        for uid in actual.keys() - planned.keys():
+            kind, master, leader = actual[uid]
+            unit = gamedata.units().get(kind)
+            if (not home or home == origin or master or leader or not unit or unit.mount
+                    or arena_build._find_com(raw, base, step, count, uid)):
+                return []
+            if uid <= old_count and all(struct.unpack_from("<HH", before, old_base + (uid - 1) * stride + 32)):
+                return []  # An existing unit moved here. Keep the normal retry.
+            recruits[uid] = (nation, kind, origin, home)
+            summary.setdefault((nation, home), Counter())[kind] += 1
+    if not recruits:
+        return []
+    generated.require_save(save)
+
+    def move(buf, offset, uid):
+        struct.pack_into("<I", buf, offset + 28, 0xffffffff)
+        home = recruits[uid][3]
+        struct.pack_into("<HH", buf, offset + 36, home, home)
+
+    updated = bytearray(raw)
+    for uid in recruits:
+        move(updated, base + (uid - 1) * step, uid)
+    if standing(updated, scenario) != expected:
+        return []
+    edits = {world: updated}
+    confirmed = set()
+    for path in save.glob("*.trn"):
+        data = path.read_bytes()
+        if savecrc.fix(data) != data:
+            return []
+        owner, = struct.unpack_from("<I", data, 26)
+        buf = bytearray(data)
+        for row in trn_parse.current_unit_records(data):
+            uid = row["uid"]
+            if uid not in recruits:
+                continue
+            if recruits[uid][:3] != (row["nation"], row["type"], row["province"]):
+                return []
+            if owner == row["nation"]:
+                confirmed.add(uid)
+            move(buf, row["pos"] + 4, uid)
+        if buf != data:
+            edits[path] = savecrc.fix(bytes(buf))
+    if confirmed != recruits.keys():
+        return []
+    for path, data in edits.items():
+        path.write_bytes(data)
+    generated.mark(save)
+    return [f"准备回合新增的 {_describe(units)} 已调回测试局国家 {nation} 的首都 (省 {home})，不参加本场战斗。"
+            for (nation, home), units in summary.items()]
 
 
 def verify_start(report, nation, province, snapshots, army, moved=None):

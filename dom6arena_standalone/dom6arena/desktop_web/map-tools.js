@@ -87,7 +87,7 @@ function provinceAt(x, y) {
 function describeProvince(num) {
   const p = info.provinces[num] ?? {}, types = plane.anchors[num - plane.first][2];
   const terrain = types.map(kind => plane.terrain[kind][0]).join("、");
-  const owner = p.owner ? nationLabel(p.owner) : unknownOwner[0];
+  const owner = p.owner != null ? nationLabel(p.owner) : unknownOwner[0];
   return `${num} ${p.name ?? ""} · ${terrain}` + (types[0] === "wall" ? "" : " · " + owner);
 }
 

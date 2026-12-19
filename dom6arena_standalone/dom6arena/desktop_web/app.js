@@ -189,6 +189,14 @@ function pickInfo(pick) {
   return loadedTurns().find(t => t.id === pick.sourceId);
 }
 
+// Either side can now use the displayed map. Do not keep dangling picks
+// when removing the other side's historical turn or replacing its main file.
+function pruneMissingSources() {
+  for (const key of Object.keys(selections)) {
+    if (selections[key].some(p => !pickInfo(p))) selections[key] = selections[key].filter(pickInfo);
+  }
+}
+
 // The backend reconstructs rosters from verified sources, so submit only the selection.
 function selectedPicks(key) {
   const god = armies[key].pretender.selected;
@@ -208,8 +216,11 @@ function setSource(key, loaded) {
   viewing[key] = loaded;
   historyTurns[key] = [];
   selections[key] = [];
+  pruneMissingSources();
   const panel = armies[key];
-  const nations = Object.entries(loaded?.nations ?? {}).map(([n, name]) => [n, n + " · " + name]);
+  const nations = Object.entries(loaded?.nations ?? {})
+    .filter(([n]) => n !== "0" || key === "enemy")
+    .map(([n, name]) => [n, n === "0" ? "0 · 独立军 (Independents)" : n + " · " + name]);
   options(panel.nation, nations, "选择国家");
   panel.nation.value = loaded && (key === "player" ||
     (!id("linked").checked && loaded.nation !== turns.player?.nation)) ? String(loaded.nation) : "";
@@ -372,7 +383,7 @@ function rgb(color) {
 }
 
 function countryColors(provinces) {
-  const owners = [...new Set(Object.values(provinces).map(p => p.owner).filter(Boolean))]
+  const owners = [...new Set(Object.values(provinces).map(p => p.owner).filter(n => n != null))]
     .sort((a, b) => a - b);
   const used = new Set([...countryPalette, unknownOwner[1], ...Object.values(selectionColors)]);
   let index = 0;
@@ -442,7 +453,7 @@ function refreshLegend() {
     }
     entries = [...ownerColors].filter(([owner]) => owners.has(owner))
       .map(([owner, color]) => [nationLabel(owner), color, owner]);
-    if ([...owners].some(owner => !owner)) entries.push(unknownOwner);
+    if ([...owners].some(owner => owner == null)) entries.push(unknownOwner);
     if (terrainOnPlane.has("wall")) entries.push(plane.terrain.wall);
   } else {
     entries = Object.entries(plane.terrain).filter(([kind]) => terrainOnPlane.has(kind))
@@ -583,6 +594,7 @@ function render() {
 }
 
 function nationLabel(nation) {
+  if (nation === 0) return "独立军";
   return `${nation} · ${info?.nations[nation] ?? "未知"}`;
 }
 
@@ -605,21 +617,38 @@ function refreshProvince() {
       const name = nationLabel(pick.nation), role = pick.copy === "attacker" ? "攻" : "守";
       choices.push({ ...pick, title: `战报 ${pick.seq + 1} · ${name}（${role}，${pick.counts.join(" → ")}）` });
     }
-    const chosen = Number(armies[side()].nation.value) || p.owner;
-    if (p.scout && chosen && chosen !== info.nation) {
+    if (p.scout) {
       const count = typeof p.scout === "number" ? `约 ${p.scout} 单位` : "数量未知";
-      choices.push({ kind: "scout", province, nation: chosen, copy: "scout", title: `侦察估计 · ${count}` });
+      // Scout reports describe troops, not allegiance. Offer independents
+      // even before a nation is selected, without claiming unknown ownership.
+      const candidates = new Set();
+      for (const key of ["enemy", "player"]) {
+        const value = armies[key].nation.value;
+        if (value) candidates.add(Number(value));
+      }
+      candidates.add(p.owner ?? 0);
+      for (const nation of candidates) {
+        if (nation === info.nation) continue;
+        const assumed = nation !== p.owner ? "按" + nationLabel(nation) + "模拟" : nationLabel(nation);
+        choices.push({ kind: "scout", province, nation, copy: "scout", title: `侦察估计 · ${count} · ${assumed}` });
+      }
     }
     options(id("pick"), choices.map((pick, i) => [i, pick.title]), choices.length ? undefined : "没有可用部队记录");
   }
   id("pick").disabled = !choices.length;
-  id("add").disabled = !choices.length || Boolean(turns[side()]?.map_error);
-  id("add").textContent = "加入" + armies[side()].label;
   refreshPhase();
 }
 
+let addingPick = false;
 function refreshPhase() {
-  id("phase").disabled = choices[Number(id("pick").value)]?.kind !== "battle";
+  const choice = choices[Number(id("pick").value)];
+  id("phase").disabled = choice?.kind !== "battle";
+  for (const key of ["player", "enemy"]) {
+    const button = id("add-" + key);
+    const independent = key === "player" && choice?.nation === 0;
+    button.disabled = addingPick || !choice || independent || !turns[key] || Boolean(turns[key].map_error);
+    button.title = independent ? "独立军可加入敌方" : "";
+  }
 }
 
 function refreshArmies() {
@@ -675,11 +704,10 @@ function refreshArmies() {
   render();
 }
 
-async function addPick() {
-  const key = side();
+async function addPick(key) {
   const source = info, picks = selections[key];
   const choice = choices[Number(id("pick").value)];
-  if (!choice) return;
+  if (!choice || addingPick || id("add-" + key).disabled) return;
   if (armies[key].pretender.selected && Number(armies[key].nation.value) !== choice.nation) {
     throw new Error("所选部队与已加入的神明不属于同一国家，请先取消神明参战");
   }
@@ -693,10 +721,12 @@ async function addPick() {
     throw new Error("本方在该战报中没有战后存活部队");
   }
   const pick = { ...choice, phase, sourceId: source.id, turn: source.turn, excluded: [] };
-  id("add").disabled = true;
+  addingPick = true;
+  refreshPhase();
   status("正在核对部队名单…");
   try {
-    const {units, rosterHash, stale_orders} = await api("roster", null, { id: source.id, side: key, pick });
+    const {units, rosterHash, stale_orders} = await api("roster", null,
+      { id: source.id, primaryId: turns[key].id, side: key, pick });
     if (picks !== selections[key] || !pickInfo(pick)) return;
     if (picks.some(p => p.sourceId === pick.sourceId && p.province === pick.province && p.kind === pick.kind && p.seq === pick.seq)) return;
     if (!units.length) throw new Error("选定来源没有可复制的单位");
@@ -709,10 +739,11 @@ async function addPick() {
     status(`${armies[key].label}已加入第 ${pick.turn} 回合省 ${pick.province} 的部队` +
       (stale_orders ? "。已忽略不匹配或无法核实的 .2h，使用 .trn 回合初命令。" : "，点击「筛选」可查看脚本、伤病、装备或调整出战名单"));
   } finally {
-    id("add").disabled = !choices.length;
+    addingPick = false;
+    refreshPhase();
   }
   const panel = armies[key];
-  if (Number(panel.nation.value) !== choice.nation) {
+  if (panel.nation.value !== String(choice.nation)) {
     panel.nation.value = choice.nation;
     fillResearch(panel);
   }
@@ -804,7 +835,8 @@ function drawWarnings(panel, title, messages) {
 function drawResults(rows, nations, itemNames, batch = "") {
   const body = id("results");
   body.replaceChildren();
-  const warnings = [];
+  const warnings = new Map();
+  let warned = 0;
   for (const [index, result] of [...rows].sort((a, b) => a.attempt - b.attempt).entries()) {
     const tr = element("tr");
     const loss = side => {
@@ -826,9 +858,11 @@ function drawResults(rows, nations, itemNames, batch = "") {
     if (result.warnings?.length) {
       const count = result.warnings.length;
       tr.cells[1].append(element("small", `警告 ${count} 条`));
-      const message = hasDetails && count > 1 ?
-        `${result.warnings[0]}，共 ${count} 条，详见战斗详情。` : result.warnings.join(" · ");
-      warnings.push(`第 ${index + 1} 场 · ${message}`);
+      warned++;
+      for (const message of result.warnings) {
+        if (!warnings.has(message)) warnings.set(message, []);
+        warnings.get(message).push(index + 1);
+      }
     }
     const cell = element("td");
     const open = element("button", "在游戏中打开");
@@ -873,8 +907,13 @@ function drawResults(rows, nations, itemNames, batch = "") {
     body.append(tr);
   }
   const title = rows[0]?.mode === "prebattle" ? "战前存档已生成，有警告" :
-    `${warnings.length} 场有警告，已计入统计`;
-  drawWarnings(id("batch-warnings"), title + "。查看原因", warnings);
+    `${warned} 场有警告，已计入统计`;
+  const messages = Array.from(warnings, ([message, trials]) => {
+    const label = trials.length === rows.length && rows.length > 1 ? `全部 ${rows.length} 场` :
+      trials.length <= 6 ? `第 ${trials.join("、")} 场` : `第 ${trials.slice(0, 3).join("、")} 等 ${trials.length} 场`;
+    return label + " · " + message;
+  });
+  drawWarnings(id("batch-warnings"), title + "。查看原因", messages);
 }
 
 function cells(row, values, heading = false) {
@@ -1133,6 +1172,7 @@ async function run() {
         if (event.job) job = event.job;
         if (event.error || event.line) error = event.error || event.line;
         if (event.result) {
+          if (body.enemy.nation === 0) nations[event.result.enemy] = "独立军";
           rows.push(event.result);
           if (event.retention) {
             // A later result can supersede a temporary candidate from any worker.
@@ -1161,7 +1201,7 @@ async function run() {
       }
       if (next.events.some(event => event.result)) drawResults(rows, nations, itemNames);
       if (mode === "batch" && summary?.average_losses) {
-        drawBatchSummary(summary, body, nations, rows.length);
+        drawBatchSummary(summary, { ...body, enemy: {nation: rows[0].enemy} }, nations, rows.length);
         showChart(rows, nations);
       }
       if (!done) await new Promise(resolve => setTimeout(resolve, 500));
@@ -1206,7 +1246,7 @@ on(id("source-view"), "change", () => {
 on(id("drop-turn"), "click", () => {
   const key = side();
   historyTurns[key] = historyTurns[key].filter(t => t !== info);
-  selections[key] = selections[key].filter(p => p.sourceId !== info.id);
+  pruneMissingSources();
   viewing[key] = turns[key];
   refreshArmies();
   return showSource();
@@ -1340,7 +1380,7 @@ id("province-search").addEventListener("submit", async event => {
 id("province-id").addEventListener("input", event => event.target.setCustomValidity(""));
 on(id("pick"), "change", refreshPhase);
 for (const item of document.querySelectorAll('input[name="side"]')) on(item, "change", showSource);
-on(id("add"), "click", addPick);
+for (const key of ["player", "enemy"]) on(id("add-" + key), "click", () => addPick(key));
 function retentionHint() {
   const hints = {
     typical: "从候选战例中找出接近全批胜场、负场各自中位战损的两场，并保留最佳和最差战果。相同场次合并。",

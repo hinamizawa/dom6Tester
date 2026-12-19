@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import struct
 
-from . import arena_build as build, battle_scripts, gamedata, pretenders, research, trn_parse, unit_state
+from . import arena_build as build, battle_scripts, binary_records, gamedata, pretenders, research, trn_parse, unit_state
 
 
 def fingerprint(pick, turn_hash, orders_hash=None):
@@ -77,8 +77,7 @@ def _current(raw, pick, orders):
     current = build._province_records(raw, [pick["province"]], nation)
     units = build._without_debug(raw, current)
     specs = build._army_unitspecs(raw, units)
-    squads = {r["uid"]: struct.unpack_from("<I", orders, r["pos"] + 32)[0]
-              for r in trn_parse.unit_records(orders)} if orders else {}
+    squads = trn_parse.order_squads(raw, orders)
     mounted = defaultdict(list)
     for spec in specs:
         if spec["master"] > 0:
@@ -99,7 +98,8 @@ def _current(raw, pick, orders):
             com = build._source_com(orders, raw, uid)
         if uid in mounted:
             spec.update(master=-2, rider=1)
-        commander = squad == 0xffffffff and gamedata.unit_type_role(kind) == "cmdr"
+        commander = (squad == 0xffffffff and binary_records.current(raw) is None
+                     and gamedata.unit_type_role(kind) == "cmdr")
         row = _row(kind, f"u{uid}", uid, com, squad, commander)
         # Only a primary current unit has a usable offset in the builder's
         # primary turn. Other turns carry their own decoded state in spec.
@@ -160,7 +160,8 @@ def _battle(raw, pick):
     if phase == "after":
         current = {r["uid"]: r for r in trn_parse.current_unit_records(raw)
                    if r["nation"] == nation and snaps.get(r["uid"], {}).get("type") == r["type"]}
-        details = _survivors(raw, report, nation, snaps, kinds, details, current)
+        if not all(r and r.get("historical") for r in details):
+            details = _survivors(raw, report, nation, snaps, kinds, details, current)
     mounted = defaultdict(list)
     for uid, snap in snaps.items():
         if snap["master"] > 0:
@@ -180,26 +181,27 @@ def _battle(raw, pick):
         snap = snaps.get(raw_uid, {})
         # Never infer a persistent identity from an equal name or type. Older
         # reports can fill gaps with anonymous or positional reconstructions.
-        uid = raw_uid if snap.get("type") == kind and raw_uid > 0 else None
-        if not uid:
+        uid = raw_uid if snap.get("type") == kind and raw_uid >= 0 else None
+        if uid is None:
             snap = {}
-        if uid and snap["master"] > 0:
+        if uid is not None and snap["master"] > 0:
             continue
-        com = record.get("com") if uid else None
-        if not com and uid:
+        structured = record.get("historical")
+        com = record.get("com") if uid is not None or structured else None
+        if not com and uid is not None and not structured:
             com = build._checked_trn_com(raw, uid)
-        squad = record.get("report_squad") if uid else None
-        if uid and squad is None and record.get("pos") is not None:
+        squad = record.get("report_squad") if uid is not None else None
+        if uid is not None and squad is None and record.get("pos") is not None:
             squad = struct.unpack_from("<I", raw, record["pos"] + 32)[0]
         if squad is None:
             squad = snap.get("squad")
-        key = f"u{uid}" if uid else f"a{index}"
-        row = _row(kind, key, uid, com, squad, gamedata.unit_type_role(kind) == "cmdr")
+        key = f"u{uid}" if uid is not None else f"a{index}"
+        row = _row(kind, key, uid, com, squad, not structured and gamedata.unit_type_role(kind) == "cmdr")
         if "pretender" in snap:
             row["real_god"] = snap["pretender"]
         elif "real_god" in record:
             row["real_god"] = record["real_god"]
-        source = (snap if phase == "before" else record) if uid else {}
+        source = (snap if phase == "before" else record) if uid is not None else {}
         mounts = mounted[uid]
         unit = gamedata.units().get(kind)
         if uid is None and unit and unit.mount:
@@ -232,10 +234,9 @@ def describe(raw, pick, orders=None):
         public["spells"] = None
         state = row.get("spec", {}).get("state")
         if state is not None:
-            public["health"] = dict(hp=state.hp, xp=state.xp, conditions=[
-                text for bit, text in unit_state.CONDITIONS.items() if state.conditions & (1 << bit)])
+            public["health"] = dict(hp=state.hp, xp=state.xp, conditions=unit_state.condition_labels(state))
         com = row.get("com")
-        if row.get("uid") and com:
+        if row.get("uid") is not None and com:
             tail = com["tail"]
             public["equipment"] = equipment.describe(row["id"], tail)
             public["gems"] = list(tail[141:150])
@@ -268,7 +269,7 @@ def troop_choices(pick, kept):
         raise ValueError("指定参战士兵的名单无效")
     chosen = set(keys)
     if chosen:
-        available = {row["key"] for row in kept if row["uid"] and not row["commander"]}
+        available = {row["key"] for row in kept if row["uid"] is not None and not row["commander"]}
         if chosen - available or len(chosen) != len(keys):
             raise ValueError("指定参战的士兵缺少身份、被排除、合并或重复选择，请重新筛选")
     return chosen
@@ -316,13 +317,18 @@ def attack_issue(army, rosters):
     commanders, soldiers, solo = 0, 0, []
     for i, (pick, rows, skip) in enumerate(zip(picks, rosters, omitted, strict=True)):
         kept = [row for row in rows if row["key"] not in skip]
+        if (army.get("nation") == 0 and pick["kind"] == "scout" and len(kept) > 1
+                and model.get("infer_commanders", True)
+                and all(r["uid"] is None and not r["commander"] for r in rows)):
+            # Anonymous independents are assigned leaders during construction.
+            return None
         leaders = {row["key"] for row in kept if row["commander"]}
         volunteers = {(edit["key"], edit["uid"]) for edit in pick.get("adjustments", [])
                       if edit.get("deploy") is True}
         for row in kept:
             if row["commander"]:
                 commanders += 1
-                if row["uid"] and row.get("equipment") is not None:
+                if row["uid"] is not None and row.get("equipment") is not None:
                     if (row["key"], row["uid"]) in volunteers:
                         return None
                     solo.append(dict(index=i, key=row["key"], uid=row["uid"]))

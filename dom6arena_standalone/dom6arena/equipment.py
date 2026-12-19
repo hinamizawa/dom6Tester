@@ -173,7 +173,7 @@ def describe(kind, tail):
     info = dict(items=[], slots=[], blocked=[])
     if not tail or len(tail) != build.COM_TAIL:
         return dict(info, reason='没有可核实的指挥官装备记录')
-    info['items'] = [0 if v == 0xffff else v for v in build._items_of(tail)]
+    info['items'] = [0 if v == -1 else v for v in build._items_of(tail)]
     body = _changes.get(kind, _bodies().get(kind))
     if not body:
         return dict(info, reason='无法核实该兵种的装备位置')

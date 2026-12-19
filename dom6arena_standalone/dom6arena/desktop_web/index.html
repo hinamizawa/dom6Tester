@@ -26,7 +26,7 @@
   <nav aria-label="工作区"><a href="#workspace">战场配置</a><a href="#reports">战报簿</a>
     <button id="open-research" type="button" aria-haspopup="dialog" disabled>诸国科研</button>
     <button id="open-library" type="button" aria-haspopup="dialog" disabled>存档管理</button>
-    <label class="replay-option" title="仅用于科研对比，可能含未参战国家的科研，请遵守多人局约定"><input type="checkbox" id="replay-research" autocomplete="off">读取回放科研</label>
+    <label class="replay-option" title="用回合内战斗记录补充诸国科研和测试等级，可能含未参战国家的情报，请遵守多人局约定"><input type="checkbox" id="replay-research" autocomplete="off" checked>读取回放科研</label>
   </nav>
 </header>
 <div class="top">
@@ -275,9 +275,9 @@
       <form id="province-search" class="bar"><label class="sr-only" for="province-id">省份编号</label>
         <input id="province-id" type="number" min="1" max="65535" placeholder="省份编号" required disabled><button id="locate" disabled>定位</button>
       </form>
-      <fieldset class="sides" aria-label="省份加入哪一方">
-        <label><input type="radio" name="side" value="player" checked> 选我方</label>
-        <label><input type="radio" name="side" value="enemy"> 选敌方</label>
+      <fieldset class="sides" aria-label="地图显示的回合来源">
+        <label><input type="radio" name="side" value="player" checked> 我方来源</label>
+        <label><input type="radio" name="side" value="enemy"> 敌方来源</label>
       </fieldset>
     </div>
     <div class="bar turn-shelf">
@@ -312,7 +312,8 @@
       <div class="bar action">
         <label class="sr-only" for="phase">战报时间</label>
         <select id="phase"><option value="before">战前</option><option value="after">战后</option></select>
-        <button id="add" type="button" disabled>加入当前一方</button>
+        <button id="add-player" type="button" disabled>加入我方</button>
+        <button id="add-enemy" type="button" disabled>加入敌方</button>
       </div>
     </fieldset>
   </section>
@@ -333,6 +334,10 @@
       <div id="custom-gems" hidden>
         <div id="gem-fields"></div>
         <small id="gem-total" role="status"></small>
+      </div>
+      <div id="independent-leaders" hidden>
+        <label><input type="checkbox" id="infer-commanders" checked> 侦察未发现指挥官时, 从估计兵力中指定领队</label>
+        <small>通常指定 3 名领队。人数少时减少领队，大部队按统率力增派，总人数不变。指挥官已被刺杀时可取消勾选。战报保留原有指挥官。</small>
       </div>
       <div id="scout-counts"></div>
       <div id="reinforcements">

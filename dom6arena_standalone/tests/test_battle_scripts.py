@@ -35,6 +35,15 @@ def world(first, second):
 
 
 class BattleScriptTests(unittest.TestCase):
+    def test_preparation_gem_income_is_undone_without_touching_other_bytes(self):
+        plan = {67: {1: scripts.Script("DDD", None, FULL, tail(FULL))}}
+        expected = bytearray(record("DDD", 1, FULL))
+        expected[-build.COM_TAIL + 150] = 17
+        buf = expected.copy()
+        buf[-build.COM_TAIL + 141:-build.COM_TAIL + 150] = bytes(range(4, 13))
+        scripts.restore(buf, "mid_ind.trn", plan)
+        self.assertEqual(buf, expected)
+
     def test_non_word_names_replay_exclusion_and_only_ten_bytes_restored(self):
         for display in ("DDD", "a", "1234", "神王", "W"):
             with self.subTest(name=display):

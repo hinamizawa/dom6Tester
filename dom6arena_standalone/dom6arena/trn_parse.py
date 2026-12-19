@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from . import gamedata
+from . import binary_records, gamedata
 
 XOR = 0x4F
 VALID_UNITS: set[int] = set(gamedata.units().keys())
@@ -588,7 +588,7 @@ def scout_army(raw: bytes, province_id: int) -> list[tuple[int, int | None]]:
 # side 0/1 = attacker's army, 2/3 = defender's army (0/2 = at battle
 # start, 1/3 = what is left at the end). Sections 4/5 are generated province
 # defense at the start/end. Keep them out of both permanent army copies.
-# Commander entries use the next field after a zero troop count. Battle casualties
+# Troop and commander counts can both be nonzero for one type. Battle casualties
 # are absent from the unit record table (dead units are removed), so these
 # BCD blocks are the only place a wiped-out army (e.g. a relieving nation that
 # left no survivors) can be read from.
@@ -656,7 +656,7 @@ def battle_reports(raw: bytes, province: int) -> list[dict]:
             if entry and entry[0][1] in VALID_UNITS:
                 fields, i = entry
                 typ, troops, leaders = fields[1:4]
-                count, is_cmdr = troops or leaders, not troops
+                count = troops + leaders
                 nation = nat_b if side in (0, 1) else nat_a
                 if count:
                     # 0/2 = army at battle start, 1/3 = what is left at the
@@ -665,15 +665,17 @@ def battle_reports(raw: bytes, province: int) -> list[dict]:
                     if side in (0, 1, 2, 3):
                         table = start if side in (0, 2) else end
                         table[nation][typ] = table[nation].get(typ, 0) + count
-                        if is_cmdr:
+                        if leaders:
                             cmdrs = (start_cmdrs if side in (0, 2)
                                      else end_cmdrs)
                             cmdrs[nation][typ] = (cmdrs[nation].get(typ, 0)
-                                                  + count)
+                                                  + leaders)
                     else:
                         group = pd_start if side == 4 else pd_end
-                        totals = group['commanders' if is_cmdr else 'troops']
-                        totals[typ] = totals.get(typ, 0) + count
+                        for role, number in (('troops', troops), ('commanders', leaders)):
+                            if number:
+                                totals = group[role]
+                                totals[typ] = totals.get(typ, 0) + number
                 last_side = side
             else:
                 i += 1
@@ -690,12 +692,12 @@ def battle_reports(raw: bytes, province: int) -> list[dict]:
 # unit records: the armies a battle report is about are stored here, not in
 # the message block.  A .trn keeps one record per unit instance, stride 173:
 #     +4  u32 unit id (unique, the same unit is stored twice)
-#     +32 u32 per-type constant, 0xffffffff for commanders
+#     +32 u32 squad id, 0xffffffff for unassigned units and commanders
 #     +36 u16 unit type
 #     +38 u16 current hit points
 #     +40 u16 province the unit is in now
-#     +42 u16 province the unit started the turn in (!= +40: it moved)
-#     +44 u16 squad id inside the province (not a count)
+#     +42 u16 origin, including special values such as 0xfffe
+#     +44 u16 experience
 #     +68 u16 nation that owns the unit (0 = independents)
 # --------------------------------------------------------------------------
 TRN_STRIDE = 173
@@ -764,7 +766,7 @@ def province_max() -> int:
     return _province_max
 
 
-def _looks_like_record(raw: bytes, pos: int) -> bool:
+def _looks_like_record(raw: bytes, pos: int, *, paired=False) -> bool:
     if pos < 0 or pos + TRN_STRIDE > len(raw):
         return False
     typ, hp = struct.unpack_from("<HH", raw, pos + 36)
@@ -773,7 +775,7 @@ def _looks_like_record(raw: bytes, pos: int) -> bool:
     # the type/province/origin checks already filter out false matches.
     return (typ in VALID_UNITS and hp > 0
             and 1 <= here <= _province_max
-            and 1 <= origin <= _province_max)
+            and (1 <= origin <= _province_max or (paired and origin == 0xfffe)))
 
 
 def vcr_ranges(raw: bytes) -> list[tuple[int, int]]:
@@ -806,14 +808,24 @@ def current_unit_records(raw: bytes) -> list[dict]:
     :func:`unit_records` when the goal is the battle's start-of-battle
     composition: there the replay snapshots are the wanted records.
     """
+    tables = binary_records.current(raw)
+    if tables is not None:
+        rows = []
+        for uid, off in tables.units.items():
+            kind, hp, province, origin, xp = struct.unpack_from('<5H', raw, off + 32)
+            nation, = struct.unpack_from('<H', raw, off + 64)
+            # Origin is metadata. A hired company can have origin -2.
+            if kind in VALID_UNITS and hp and 1 <= province <= _province_max and nation < 500:
+                rows.append(dict(pos=off - 4, uid=uid, type=kind, hp=hp, province=province,
+                                 origin=origin, xp=xp, nation=nation))
+        return rows
     ranges = vcr_ranges(raw)
     if not ranges:
         return unit_records(raw)
-    return [r for r in unit_records(raw)
-            if not any(lo <= r['pos'] < hi for lo, hi in ranges)]
+    return unit_records(raw, exclude=ranges)
 
 
-def unit_records(raw: bytes) -> list[dict]:
+def unit_records(raw: bytes, *, exclude=(), identities=None) -> list[dict]:
     """Every unit instance of a .trn, de-duplicated by unit id AND by pos.
 
     Records sit back to back at ``TRN_STRIDE``, but "shadow" records
@@ -827,13 +839,16 @@ def unit_records(raw: bytes) -> list[dict]:
     candidates: dict[int, list[dict]] = {}
     alignments: Counter = Counter()
     pos = 0
-    while pos < len(raw) - TRN_STRIDE:
-        if not _looks_like_record(raw, pos):
+    while pos + TRN_STRIDE <= len(raw):
+        if not _looks_like_record(raw, pos, paired=identities is not None):
             pos += 1
             continue
         nation = struct.unpack_from("<H", raw, pos + 68)[0]
         uid = struct.unpack_from("<I", raw, pos + 4)[0]
-        if nation >= 65535 or nation == 2435 or not (1 <= uid < 10_000_000):
+        if (nation >= 500 or uid >= 10_000_000 or (uid == 0 and identities is None)
+                or (identities is not None and identities.get(uid) !=
+                    (nation, struct.unpack_from("<H", raw, pos + 36)[0]))
+                or any(lo <= pos + 4 < hi for lo, hi in exclude)):
             # Shadow or garbage record — skip.
             pos += 1
             continue
@@ -867,6 +882,17 @@ def unit_records(raw: bytes) -> list[dict]:
     return [pick(records) for records in candidates.values()]
 
 
+def order_squads(raw, orders):
+    """Match order records to current individuals before choosing among duplicate hits."""
+    if not orders:
+        return {}
+    identities = None
+    if binary_records.current(raw) is not None:
+        identities = {r['uid']: (r['nation'], r['type']) for r in current_unit_records(raw)}
+    return {r['uid']: struct.unpack_from('<I', orders, r['pos'] + 32)[0]
+            for r in unit_records(orders, identities=identities)}
+
+
 def province_units(raw: bytes, province: int, nation: int | None = None,
                    exclude_nation: int | None = None) -> list[int]:
     """Unit types standing in ``province``, one entry per unit.
@@ -878,7 +904,7 @@ def province_units(raw: bytes, province: int, nation: int | None = None,
     "everything that is not mine").
     """
     out: list[int] = []
-    for rec in unit_records(raw):
+    for rec in current_unit_records(raw):
         if rec["province"] != province:
             continue
         if nation is not None and rec["nation"] != nation:
@@ -924,7 +950,7 @@ def _unit_type_map(raw: bytes, provinces: set[int] | None = None) -> dict[int, i
     ``provinces=None`` maps every record in the file; used to locate the
     pretender, which may stand outside the provinces being copied.
     """
-    return {rec["uid"]: rec["type"] for rec in unit_records(raw)
+    return {rec["uid"]: rec["type"] for rec in current_unit_records(raw)
             if provinces is None or rec["province"] in provinces}
 
 
@@ -956,21 +982,23 @@ def pretender_type(raw: bytes, god_name: str,
     """
     if not god_name:
         return None
-    records = {rec["uid"]: rec for rec in unit_records(raw)}
-    enc = bytes(ord(c) ^ XOR for c in god_name) + b'\x4f'
+    records = {rec["uid"]: rec for rec in current_unit_records(raw)}
+    table = binary_records.current(raw)
     candidates: list[dict] = []
-    pos = 0
-    while True:
-        idx = raw.find(enc, pos)
-        if idx < 0:
-            break
-        pos = idx + 1
-        end = idx + len(enc)
-        if end + 4 > len(raw):
-            continue
-        rec = records.get(struct.unpack_from('<I', raw, end)[0])
-        if rec is not None:
-            candidates.append(rec)
+    if table is not None:
+        candidates = [records[uid] for uid in table.commanders
+                      if uid in records and table.commander(raw, uid)['name'] == god_name]
+    else:
+        enc = bytes(ord(c) ^ XOR for c in god_name) + b'\x4f'
+        pos = 0
+        while (idx := raw.find(enc, pos)) >= 0:
+            pos = idx + 1
+            end = idx + len(enc)
+            if end + 4 > len(raw):
+                continue
+            rec = records.get(struct.unpack_from('<I', raw, end)[0])
+            if rec is not None:
+                candidates.append(rec)
 
     def _flagged(rec: dict) -> bool:
         return struct.unpack_from('<H', raw, rec['pos'] + 46)[0] == 636
@@ -1006,6 +1034,9 @@ def commander_type_counts(raw: bytes, provinces: set[int]) -> dict[int, int]:
     led units in the source provinces" so an arena rebuild can re-arm them.
     """
     unit_type = _unit_type_map(raw, provinces)
+    table = binary_records.current(raw)
+    if table is not None:
+        return dict(Counter(unit_type[j] for j in table.commanders if j in unit_type))
 
     counts: dict[int, int] = {}
     seen_uids: set[int] = set()

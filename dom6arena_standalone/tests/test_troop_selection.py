@@ -231,6 +231,11 @@ class TroopSelectionTests(unittest.TestCase):
                     backend.deploy(self.root, 14, 4, 3, 5, leaders, troops)
                 self.assertEqual(world.read_bytes(), raw)
             self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, [1], [2]), ({1, 2, 3}, 1, 2))
+            world.write_bytes(raw)
+            warnings = []
+            self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, [1, 5], [2, 9], warn=warnings.append),
+                             ({1, 2, 3}, 1, 2))
+            self.assertEqual(len(warnings), 2)
             self.assertEqual([struct.unpack_from("<H", world.read_bytes(), i * build.STRIDE + 36)[0]
                               for i in range(5)], [3, 3, 3, 4, 4])
 

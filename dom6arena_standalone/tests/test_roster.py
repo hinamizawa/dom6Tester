@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from dom6arena import arena_build as build, deployment, research, roster, trn_parse
+from dom6arena import arena_build as build, combined, deployment, research, roster, trn_parse
 
 
 def turn(number):
@@ -28,6 +28,59 @@ def current(raw):
 
 
 class RosterTests(unittest.TestCase):
+    def test_independent_scout_leaders_keep_counts_and_respect_filters(self):
+        pick = dict(kind="scout", nation=0, province=42, turn=2, excluded=["s18.0"])
+        estimate = trn_parse.ScoutReport([(22, 25), (18, 12)], total=40)
+        model = {}
+        with patch.object(trn_parse, "scout_report", return_value=estimate):
+            public = roster.describe(turn(2), pick)
+            kept, excluded = combined._scouts(b"", pick, {}, infer=True, model=model)
+            self.assertEqual((len(kept), excluded), (36, 1))
+            self.assertEqual(model["scout_commanders"], {"42": [18, 18, 18]})
+            self.assertEqual(sum(bool(row["mounts"]) for row in kept), 25)
+            self.assertEqual(sum(row["commander"] for row in kept), 3)
+            army = dict(nation=0, picks=[pick])
+            self.assertIsNone(roster.attack_issue(army, [public]))
+            army["assumptions"] = dict(infer_commanders=False)
+            self.assertEqual(roster.attack_issue(army, [public])["commanders"], 0)
+            kept, _ = combined._scouts(b"", pick, {}, infer=False)
+            self.assertFalse(any(row["commander"] for row in kept))
+
+    def test_scout_estimates_never_replace_a_known_or_excluded_commander(self):
+        pick = dict(kind="scout", nation=0, province=42)
+        estimate = trn_parse.ScoutReport([(426, 1), (18, 30)], total=30)
+        with patch.object(trn_parse, "scout_report", return_value=estimate):
+            for excluded, number in (([], 1), (["s426.0"], 0)):
+                model = {}
+                kept, _ = combined._scouts(b"", dict(pick, excluded=excluded), {}, infer=True, model=model)
+                self.assertEqual(sum(row["commander"] for row in kept), number)
+                self.assertFalse(model)
+
+    def test_estimates_scale_to_large_groups_without_adding_troops(self):
+        for size, leaders in ((1, 1), (4, 2), (37, 3), (190, 4), (290, 6)):
+            with self.subTest(size=size):
+                rows = [dict(id=18, spec=dict(assumed='scout'), mounts=[], commander=False)
+                        for _ in range(size)]
+                self.assertEqual(len(combined._estimate_commanders(rows)), leaders)
+                self.assertEqual(sum('assumed' in r['spec'] for r in rows), size - leaders)
+
+    def test_estimated_leaders_keep_squads_local_to_each_province(self):
+        joined = []
+        for source in (0, 1):
+            rows = [dict(id=18, spec=dict(type=18), mounts=[], commander=False, source_index=source)
+                    for _ in range(37)]
+            combined._estimate_commanders(rows)
+            joined.extend(rows)
+        result = combined._normalize(joined)
+        used = set()
+        for group in (result[:37], result[37:]):
+            leaders = {r['com']['slots'][1] for r in group if r['com']}
+            soldiers = {r['report_squad'] for r in group if not r['com']}
+            self.assertEqual(len(leaders), 3)
+            self.assertEqual(leaders, soldiers)
+            self.assertTrue(used.isdisjoint(leaders))
+            used.update(leaders)
+
     def test_merge_is_by_id_and_exclusions_never_revive_older_copies(self):
         same = dict(key="u7", uid=7, commander="Jozerans")
         second = dict(same, key="u8", uid=8)

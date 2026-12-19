@@ -19,6 +19,9 @@ class HostFailureTests(unittest.TestCase):
     def test_require_success_and_keep_native_reason(self):
         self.assertIsNone(runner.host_failure(ACCEPTED))
         self.assertEqual(runner.host_failure(REJECTED), 'getfather: bad 4485')
+        for code in ('37', 'muh', 'CHECK', 'hde'):
+            message = 'getfather: bad ' + code
+            self.assertEqual(runner.host_failure(ACCEPTED + message + '\r\n'), message)
         self.assertEqual(runner.host_failure(REJECTED + ACCEPTED), 'getfather: bad 4485')
         self.assertEqual(runner.host_failure('hostack 10\n'), 'hostack 10')
         self.assertEqual(runner.host_failure(ACCEPTED + 'hostack 2\n'), 'hostack 2')
@@ -72,7 +75,7 @@ class HostFailureTests(unittest.TestCase):
                 rejected['patch_turn_files'].assert_not_called()
             self.assertIs(result, builds[-1])
             result['patch_turn_files'].assert_called_once()
-            finalize.assert_called_once_with(save, result)
+            finalize.assert_called_once_with(save, result, warn=result['warnings'].append if staged else arena.notice)
             self.assertEqual(read.call_count, 2)
             return result, output.getvalue()
 

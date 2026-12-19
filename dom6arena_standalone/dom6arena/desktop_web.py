@@ -721,8 +721,7 @@ class Handler(BaseHTTPRequestHandler):
                         if "libraryId" in data else entered_path(data["path"]))
                 self.inspect_turn(path, archive=True, keep=data.get("keep"))
             elif action == "research":
-                # Resolve only a previously inspected turn. The checkbox is
-                # opt-in, so ordinary inspect requests never parse replay levels.
+                # Only read a previously inspected turn, with its original hash.
                 with self.server.state_lock:
                     path, info = self.server.turns[data["id"]]
                 child = subprocess.run(command("research", path, info["turn_hash"], *self.server.engine_args()), cwd=PROJECT,
@@ -753,6 +752,9 @@ class Handler(BaseHTTPRequestHandler):
                 source = self.sources({"id": data["id"]})[side]
                 picks = checked_picks(source[1], [data["pick"]])
                 orders = side == "player" and not source[1]["archive"]
+                if orders and data.get("primaryId"):
+                    primary = self.sources({"id": data["primaryId"]})["player"]
+                    orders = source[0] == primary[0] and not primary[1]["archive"]
                 self.reply(self.deployment(source, side, picks, "player", orders, describe=True))
             elif action == "preview":
                 self.reply(self.preview(data))

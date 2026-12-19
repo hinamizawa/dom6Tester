@@ -47,17 +47,25 @@ function setupBattleOptions() {
 
   function refreshDefense() {
     const sea = id("terrain").value === "sea";
-    pdInput.setCustomValidity(sea && pdInput.valueAsNumber > 0 ? "海洋战场暂不支持省防，请设为 0" : "");
     const side = defender(), {label, nation} = armies[side];
+    const independent = armies.enemy.nation.value === "0";
+    const noDefense = independent && side === "enemy";
+    id("dominion-side").querySelector('[value="-1"]').disabled = independent;
+    if (independent && dominion() < 0) setDominion(0);
+    if (noDefense) pdInput.value = 0;
+    pdInput.disabled = noDefense;
+    pdInput.setCustomValidity(sea && pdInput.valueAsNumber > 0 ? "海洋战场暂不支持省防，请设为 0" : "");
     const owner = nation.value ? nation.selectedOptions[0].text : "请选择国家";
     const only = hasForce(side) && !selections[side].length && !armies[side].pretender.selected;
-    const hint = sea ? "海洋不设置省防" : (only ? "仅省防出战" : "测试地图省防");
+    const hint = noDefense ? "独立军不额外生成国家省防" :
+      sea ? "海洋不设置省防" : (only ? "仅省防出战" : "测试地图省防");
     const notice = id("pd-defender");
     notice.textContent = pdInput.validity.valid ? `${label}防守 · ${owner} · ${hint}` :
       pdInput.validity.customError ? pdInput.validationMessage : "省防等级须为 0 到 100 的整数";
     notice.classList.toggle("invalid", !pdInput.validity.valid);
     notice.title = sea ? "" : "省防使用测试地图人口类型 27，实际兵种请查看战斗详情。";
     for (const button of id("pd-presets").children) {
+      button.disabled = noDefense;
       button.setAttribute("aria-pressed", Number(button.textContent) === pdInput.valueAsNumber);
     }
     for (const [key, army] of Object.entries(armies)) {
@@ -157,6 +165,7 @@ function setupBattleOptions() {
     gemHint.classList.toggle("invalid", !(total <= 40) || gemInputs.some(input => !input.validity.valid));
     if (gems.value !== "recorded") notes.push(custom ? "自定义宝石" : gems.selectedOptions[0].text);
     const changes = editedCounts();
+    if (!id("independent-leaders").hidden) notes.push(id("infer-commanders").checked ? "推定领队" : "不推定领队");
     if (changes.length) notes.push(`调整 ${changes.length} 项`);
     const extra = [...extras.querySelectorAll("input")];
     const quantity = extra.reduce((n, input) => n + input.valueAsNumber, 0);
@@ -167,6 +176,7 @@ function setupBattleOptions() {
 
   function reset() {
     gems.value = "recorded";
+    id("infer-commanders").checked = true;
     for (const input of [...gemInputs, ...scoutRows.querySelectorAll("input")]) input.value = input.defaultValue;
     extras.replaceChildren();
     id("troop-search").value = "";
@@ -180,6 +190,7 @@ function setupBattleOptions() {
     refreshDefense();
     panel.hidden = !enemyInfo || !(selections.enemy.length || armies.enemy.pretender.selected);
     id("reinforcements").hidden = !selections.enemy.length;
+    id("independent-leaders").hidden = true;
     if (!selections.enemy.length) extras.replaceChildren();
     if (source !== enemyInfo || nation !== armies.enemy.nation.value || panel.hidden) {
       source = enemyInfo;
@@ -191,6 +202,8 @@ function setupBattleOptions() {
     if (panel.hidden) return;
     const scouts = new Map(selections.enemy.filter(pick => pick.kind === "scout" &&
       pickInfo(pick)?.scout_counts?.[pick.province]?.length).map(pick => [pick.province, pick]));
+    id("independent-leaders").hidden = nation !== "0" || ![...scouts.values()].some(
+      p => p.units.length && p.units.every(u => u.uid == null && !u.commander));
     for (const group of [...scoutRows.children]) {
       const pick = scouts.get(Number(group.dataset.province));
       if (pick && group.dataset.source === pick.sourceId &&
@@ -212,6 +225,7 @@ function setupBattleOptions() {
 
   function assumptions() {
     const result = {gems: gems.value, counts: {}, extra: []};
+    if (!panel.hidden && !id("independent-leaders").hidden) result.infer_commanders = id("infer-commanders").checked;
     if (gems.value === "custom") {
       result.custom = gemInputs.map(checked);
       if (result.custom.reduce((a, b) => a + b) > 40) {
@@ -244,8 +258,9 @@ function setupBattleOptions() {
   id("reset-assumptions").addEventListener("click", reset);
   panel.addEventListener("input", updateSummary);
 
-  function restore({gems: mode, custom, counts, extra}) {
+  function restore({gems: mode, custom, counts, extra, infer_commanders}) {
     reset();
+    id("infer-commanders").checked = infer_commanders !== false;
     gems.value = mode;
     if (mode === "custom") gemInputs.forEach((input, i) => { input.value = custom[i]; });
     for (const group of scoutRows.children) {

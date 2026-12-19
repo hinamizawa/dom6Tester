@@ -29,7 +29,9 @@ function researchRecord(source, nation) {
 // table still shows each original file, including conflicting rehosts.
 function armyResearch(panel, nation = Number(panel.nation.value)) {
   const main = turns[panel.side];
-  if (!main || !nation) return null;
+  if (!main || !panel.nation.value) return null;
+  if (nation === 0) return {source: main, levels: fallbackResearch,
+    row: {independent: true, origin: "独立军", details: "独立军七系默认 8 级，使用测试局占位国家。"}};
   const sources = [main, ...historyTurns[panel.side]];
   if (id("linked").checked && turns.player === turns.enemy) {
     sources.push(...historyTurns[panel.side === "player" ? "enemy" : "player"]);
@@ -44,13 +46,14 @@ function armyResearch(panel, nation = Number(panel.nation.value)) {
         JSON.stringify(other.signature) === JSON.stringify(main.signature)) current.push(other);
   }
   const national = current.filter(t => t.research[nation]?.source === "turn");
-  const source = national[0] ?? current[0];
+  const candidates = national.length ? national :
+    current.filter(t => replayResearch.checked && t.research[nation]?.source === "replay");
+  const source = candidates[0] ?? current[0];
   const levels = source.research[nation]?.levels;
-  const conflict = national.length ? national.some(t =>
-    schoolKeys.some(k => t.research[nation].levels[k] !== levels[k])) :
-    current.some(t => (nationalResearch.get(t) ?? t).research_conflicts.includes(nation));
-  if (national.length && !conflict) return {source, row: researchRecord(source, nation), levels};
-  const origin = conflict ? "国家记录冲突" : "无国家存档";
+  const conflict = candidates.some(t => schoolKeys.some(k => t.research[nation].levels[k] !== levels[k])) ||
+    (!national.length && current.some(t => t.research_conflicts.includes(nation)));
+  if (candidates.length && !conflict) return {source, row: researchRecord(source, nation), levels};
+  const origin = conflict ? "科研记录冲突" : "无可用科研记录";
   return {source, levels: fallbackResearch, row: {conflict, origin,
     details: origin + "。七系按 8 级模拟，可手动调整。"}};
 }
@@ -64,7 +67,7 @@ function researchEvidence(panel, basis = armyResearch(panel)) {
     panel.inputs[k].value !== String(levels[k]) && (profile || panel.inputs[k].value !== ""));
   return {turn: source.turn, nation, source: profile?.source ?? null, file: profile?.file,
     sha256: profile?.sha256, replay: profile?.replay, original: profile?.levels, changed,
-    status: profile ? "known" : conflict ? "conflict" : "missing",
+    status: basis.row.independent ? "independent" : profile ? "known" : conflict ? "conflict" : "missing",
     fallback: profile ? undefined : 8, corrected};
 }
 
@@ -130,7 +133,9 @@ function syncResearch(panel, touched = "all") {
   panel.source.textContent = (row ? `T${source.turn} · ${row.origin}` : "留空用默认值") +
     (changes.length ? ` · 已改 ${changes.length} 项` : "");
   const warnings = [];
-  if (row && !row.profile) {
+  if (row?.independent) {
+    warnings.push("七系默认 8 级，游戏内使用占位国家。独立军没有国家祝福、神明、神域或额外省防。");
+  } else if (row && !row.profile) {
     warnings.push(`${row.origin}，七系默认按 8 级模拟。` +
       (changes.length ? "手动修改的项目按输入值结算。" : "可手动调整。"));
   }
@@ -199,7 +204,7 @@ researchDialog.innerHTML = `
       <label>对照 <select id="research-rival"></select></label>
       <div id="research-comparison"></div>
       <table class="school-table">
-        <thead><tr><th>学派</th><th>等级</th><th>均值</th><th>排名</th><th>对照</th><th>差值</th></tr></thead>
+        <thead><tr><th>学派</th><th>等级</th><th>进度</th><th>均值</th><th>排名</th><th>对照</th><th>差值</th></tr></thead>
         <tbody id="research-bars"></tbody>
       </table>
       <p class="research-note" id="research-basis"></p>
@@ -211,8 +216,8 @@ researchDialog.innerHTML = `
     <p class="research-note">括号内为与上一个已知回合相比的变化。同回合的不同文件分别列出，记录冲突时不推算增量。</p>
   </section>
   <div class="bar research-foot">
-    <label><input id="research-use-replays" type="checkbox" autocomplete="off"> 读取回放科研</label>
-    <small>回放科研仅供对比，可能含未参战国家的情报，请遵守多人局约定。缺少国家存档时，测试局默认七系 8 级。</small>
+    <label><input id="research-use-replays" type="checkbox" autocomplete="off" checked> 读取回放科研</label>
+    <small>优先使用国家存档，其次使用同回合的回放科研。可能含未参战国家的情报，请遵守多人局约定。无可靠记录时测试默认七系 8 级。</small>
     <span id="research-error" role="alert"></span>
   </div>`;
 document.body.append(researchDialog);
@@ -389,11 +394,12 @@ function drawComparison() {
     }
     label.append(track);
     const rank = value == null ? "—" : (stat.tied(value) ? "并列 " : "") + stat.rank(value);
-    line.append(label, element("td", value ?? "—"), element("td", stat.mean?.toFixed(1) ?? "—"),
+    line.append(label, element("td", value ?? "—"), element("td", row.profile?.points?.[key] ?? "—"),
+      element("td", stat.mean?.toFixed(1) ?? "—"),
       element("td", rank), element("td", other?.[key] ?? "—"), deltaCell(value, other?.[key]));
     bars.append(line);
   }
-  id("research-basis").textContent = "均值和排名按所选来源全部有记录的国家计算，搜索不影响排名。差值为所选国家减去对照。";
+  id("research-basis").textContent = "进度为当前等级之后已积累的科研点，未知或有分歧时显示 —。均值、排名与差值只按已完成等级计算。";
 }
 
 function drawResearchHistory(entries, row) {

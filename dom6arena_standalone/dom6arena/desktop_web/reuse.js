@@ -41,7 +41,7 @@ const reuseBatch = (() => {
     }
     requireValue(total <= 5000, "调整后的敌军人数超过 5000");
     requireValue(gems === "recorded" || army.picks.length || army.god, "仅省防时不能设置敌军宝石");
-    return {gems, custom, counts, extra};
+    return {gems, custom, counts, extra, infer_commanders: saved?.infer_commanders};
   }
 
   function equipment(record, edit) {
@@ -91,7 +91,8 @@ const reuseBatch = (() => {
   async function prepareArmy(side, settings, files, preview) {
     const saved = settings[side], primary = side === "player" ? 0 : 1;
     const main = files[primary], sources = [main], picks = [];
-    const {nation, pretender, research = {}} = saved;
+    const {pretender, research = {}} = saved;
+    const nation = saved.source_nation ?? saved.nation;
     requireValue(Number.isInteger(nation) && main.nations[nation] && Array.isArray(saved.picks) &&
       (saved.turn == null || saved.turn === main.turn),
       armies[side].label + "的国家或部队设置无效");

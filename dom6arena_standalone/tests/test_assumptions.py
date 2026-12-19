@@ -83,6 +83,9 @@ class AssumptionTests(unittest.TestCase):
                 [{}, {}, {'type': 33, 'assumed': 'extra'}])
         with self.assertRaisesRegex(ValueError, '指挥官'):
             assumptions.assign(*args, [], [], assumptions.parse({}), True)
+        warnings = []
+        assumptions.assign(*args, [], [], assumptions.parse({}), True, warn=warnings.append)
+        self.assertIn('1 人未编队', warnings[0])
         assumptions.assign(*args, orders, splices, model, True)
         self.assertEqual(model['troop_uids'], {3: 33})
         self.assertEqual(orders[0][3][1:3], [17, 18])
@@ -164,3 +167,14 @@ class AssumptionTests(unittest.TestCase):
                 self.assertEqual(world.read_bytes(), data[:4 * build.STRIDE] + expected)
                 for path in views:
                     self.assertEqual(path.read_bytes(), savecrc.fix(expected))
+            # An unresolved generated order view must not leave a mage with
+            # different inventories in the world and national files.
+            views[1].write_bytes(savecrc.fix(records[1] + bytes(16)))
+            original = {path: path.read_bytes() for path in [world, *views]}
+            model = assumptions.parse({'assumptions': dict(gems='three')})
+            model['leader_uids'] = [1]
+            warnings = []
+            assumptions.finalize(save, dict(result, assumptions=model), warn=warnings.append)
+            self.assertEqual(model['mage_count'], 0)
+            self.assertIn('.2h', warnings[0])
+            self.assertEqual({path: path.read_bytes() for path in original}, original)

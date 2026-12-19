@@ -94,6 +94,21 @@ class ResearchSources(unittest.TestCase):
         self.assertEqual(set(overview["research"]), {88})
         self.assertEqual(overview["research"][88]["levels"]["blood"], 0)
 
+    def test_replay_points_disagreeing_in_one_school_keep_all_levels(self):
+        def evidence(blood):
+            original = record(6, MEKONE)
+            updated = bytearray(original)
+            struct.pack_into("<7i", updated, 10 + 16, 1, 2, 0, 900, 41, 0, blood)
+            return replay().replace(original, updated)
+
+        raw = turn(evidence(1), evidence(2))
+        profiles, conflicts = research.turn_profiles(self.path, raw, replays=True)
+        self.assertFalse(conflicts)
+        self.assertEqual(profiles[6]["levels"], dict(zip(research.ALIASES, MEKONE)))
+        self.assertEqual(profiles[6]["points"], dict(conj=1, alt=2, evo=0, cons=900, enc=41, thau=0))
+        self.assertEqual(profiles[88]["points"], dict.fromkeys(research.ALIASES, 0))
+        self.assertNotIn(0, profiles)
+
     def test_private_record_resolves_replay_conflict(self):
         self.path.with_name("early_mekone.trn").write_bytes(turn(nation=6, levels=(0,) * 7))
         profiles, conflicts = research.turn_profiles(self.path, turn(replay(), replay((6,) * 7)), replays=True)

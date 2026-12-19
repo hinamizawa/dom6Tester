@@ -152,8 +152,20 @@ def restore(buf, expected, *, turn, warn=None):
         write(buf, off, entry.state, warn=warn)
 
 
+def condition_labels(state):
+    labels = [text for bit, text in CONDITIONS.items() if state.conditions & (1 << bit)]
+    # The engine can record the count without the legacy condition bit.
+    for key, count in state.effects:
+        if key == 802 and count > 0 and not (count == 1 and '独眼' in labels):
+            labels.append(f'失眼 × {count}')
+        if key == 800 and count > 0 and not (count == 1 and '断臂' in labels):
+            labels.append(f'断臂 × {count}')
+    return labels
+
+
 def _effect_text(pairs):
-    return ', '.join(f'{key} × {value}' for key, value in pairs) or '无'
+    names = {800: '断臂', 802: '失眼', 261: '恐怖印记', 654: '弑神祝福'}
+    return ', '.join(f'{names.get(key, "效果")} × {value} (#{key})' for key, value in pairs) or '无'
 
 
 def _check(uid, entry, actual, where, *, replay=False, warn=None):
@@ -169,7 +181,9 @@ def _check(uid, entry, actual, where, *, replay=False, warn=None):
                     want, got = _effect_text(want), _effect_text(got)
                     name = '个人效果 (effects)'
                 before, after = ('战前', '回放') if replay else ('预期', where)
-                warn(f'国家 {entry.nation} 单位 {uid} 的 {name} 不一致 ({before} {want}, {after} {got}{delta})')
+                unit = gamedata.units().get(entry.kind)
+                label = unit.name if unit else f'兵种 {entry.kind}'
+                warn(f'国家 {entry.nation} 单位 {uid} ({label}) 的 {name} 不一致 ({before} {want}, {after} {got}{delta})')
             else:
                 raise TrialError(f'state.{name}', f'{where} 国家 {entry.nation} 单位 {uid} 的 {name} 不一致'
                                  f' (应为 {want}, 实为 {got}{delta})')

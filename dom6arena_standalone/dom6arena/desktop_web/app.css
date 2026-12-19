@@ -184,7 +184,14 @@ input[type="radio"],input[type="range"] { accent-color: var(--accent); }
 .map-key { font-size: 12px; }
 .source-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin: 6px 12px 12px; }
 .source-picker #pick { flex: 1 1 240px; min-width: 0; }
-.source-picker .action { margin: 0; }
+.source-picker .action { margin: 0 0 0 auto; gap: 6px; }
+.source-picker .action button { white-space: nowrap; }
+#add-player { color: #205840; border-color: #7d9c85; }
+#add-enemy { color: #8c341e; border-color: #ba8772; }
+@media (max-width: 520px) {
+  .source-picker .action { width: 100%; display: grid; grid-template-columns: auto 1fr 1fr; }
+  .source-picker .action :is(select, button) { min-width: 0; padding-inline: 4px; }
+}
 .configuration { display: block; }
 .configuration > fieldset,.configuration #armies,.run-actions { margin: 11px 13px; }
 fieldset,.loss-table,#batch-summary { background: #f9f6ed; border-radius: 3px; }

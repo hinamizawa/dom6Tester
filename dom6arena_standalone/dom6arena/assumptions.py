@@ -8,9 +8,9 @@ from . import gamedata, moddata, savecrc, trn_parse
 
 EMPTY = 0xFFFFFFFF
 LIMIT = 5000
-# The bundled base export ends at 4134, then two debug monsters and
+# In Windows 6.40 the last ordinary monster is Brine Bull, then two debug monsters and
 # pre-merged mod monsters. moddata tracks monsters defined by active mods.
-LAST_BASE_UNIT = 4134
+LAST_BASE_UNIT = 4135
 GEMS = slice(141, 150)  # F A W E S D N G B
 
 
@@ -36,7 +36,8 @@ def inspect(raw: bytes, provinces: dict) -> dict:
         report = trn_parse.scout_report(raw, province)
         entries = [list(row) for row in report.units]
         build._estimate_scout_counts(entries, report.total)
-        n = visible.get((province, provinces[key].get('owner')), 0)
+        owner = provinces[key].get('owner')
+        n = visible.get((province, owner), 0) if owner else 0
         exact = n and (report.total is None or n >= report.total * 0.9)
         occurrences = Counter(uid for uid, _ in entries)
         counts[str(province)] = [
@@ -114,7 +115,7 @@ def override(entries: list, changes: dict) -> None:
             row[1] = changes[str(row[0])]
 
 
-def assign(raw, table, slots, specs, commanders, splices, model, attacking):
+def assign(raw, table, slots, specs, commanders, splices, model, attacking, *, warn=None):
     """Form squads from synthetic troops before hosting the preparation turn.
 
     Preserve all existing squads. An attacking army needs enough spare leadership
@@ -126,7 +127,9 @@ def assign(raw, table, slots, specs, commanders, splices, model, attacking):
     base, stride, count = table
     model['troop_uids'] = {(off - base) // stride + 1: spec['type']
                            for off, spec in zip(slots, specs, strict=True) if 'assumed' in spec}
-    members = list(model['troop_uids'])
+    # Keep already formed independent squads with their own scout source.
+    members = [uid for uid in model['troop_uids']
+               if struct.unpack_from('<I', raw, base + (uid - 1) * stride + 28)[0] == EMPTY]
     if not members or not attacking:
         return
     sizes = Counter(struct.unpack_from('<I', raw, base + k * stride + 28)[0]
@@ -159,7 +162,10 @@ def assign(raw, table, slots, specs, commanders, splices, model, attacking):
         if not members:
             break
     if members:
-        raise ValueError(f'进攻方缺少能带领新增或侦察部队的指挥官或空闲编队, 尚有 {len(members)} 人未编队')
+        message = f'进攻方缺少能带领新增或侦察部队的指挥官或空闲编队, 尚有 {len(members)} 人未编队'
+        if warn is None:
+            raise ValueError(message)
+        warn(message)
     # Keep the generated orders and the world in sync without re-encoding names.
     for i, (start, end, record) in enumerate(splices):
         uid, = struct.unpack_from('<I', record, -COM_BODY)
@@ -203,7 +209,7 @@ def _set_gems(path: Path, buf, positions, values, *, checksum):
         raise ValueError(f'{path.name} 法师宝石回读校验失败')
 
 
-def finalize(save: Path, result: dict):
+def finalize(save: Path, result: dict, *, warn=None):
     """Apply gem choices after preparation so the synthetic views agree.
 
     Only the newly generated enemy save is edited. Never consult orders in the
@@ -230,19 +236,25 @@ def finalize(save: Path, result: dict):
         if (uid > count or struct.unpack_from('<H', raw, offset + 32)[0] != unit
                 or struct.unpack_from('<H', raw, offset + 36)[0] != province
                 or struct.unpack_from('<H', raw, offset + 64)[0] != nation):
-            raise ValueError(f'准备战斗后未能确认敌军兵种 {unit} 的数量或位置')
+            message = f'准备战斗后未能确认敌军兵种 {unit} 的数量或位置'
+            if warn is None:
+                raise ValueError(message)
+            warn(message)
     if values is None:
         return
     mages = {}
     for uid in leaders:
         record = build._find_com(raw, base, stride, count, uid)
         if not record or struct.unpack_from('<H', raw, base + (uid - 1) * stride + 64)[0] != nation:
-            raise ValueError(f'未能核对敌方指挥官 {uid}')
+            message = f'未能核对敌方指挥官 {uid}, 保留原有宝石'
+            if warn is None:
+                raise ValueError(message)
+            warn(message)
+            continue
         if any(record[-1][build.T_PATHS:build.T_PATHS + 9]):
             mages[uid] = record[2] + 24 + GEMS.start
-    model['mage_count'] = len(mages)
-    model['mage_uids'] = list(mages)
     if not mages:
+        model.update(mage_count=0, mage_uids=[])
         return
     stem = gamedata.nations()[nation].file_name_base
     scripts = result.get('bound_scripts', {}).get(nation, {})
@@ -252,13 +264,23 @@ def finalize(save: Path, result: dict):
         if extension == '.2h' and not path.is_file():
             continue
         view = bytearray(path.read_bytes())
-        positions = []
-        for uid in mages:
-            record = battle_scripts.view_commander(view, uid, path.name, scripts.get(uid))
-            if not record:
-                raise ValueError(f'{path.name} 未能核对敌方法师 {uid}')
-            positions.append(record['end'] - build.COM_TAIL + GEMS.start)
+        positions = {}
+        for uid in list(mages):
+            try:
+                record = battle_scripts.view_commander(view, uid, path.name, scripts.get(uid))
+                if not record:
+                    raise ValueError(f'{path.name} 未能核对敌方法师 {uid}')
+            except ValueError as exc:
+                if warn is None:
+                    raise
+                warn(f'{exc}, 保留原有宝石')
+                del mages[uid]
+                continue
+            positions[uid] = record['end'] - build.COM_TAIL + GEMS.start
         edits.append((path, view, positions))
+    model.update(mage_count=len(mages), mage_uids=list(mages))
+    if not mages:
+        return
     for path, view, positions in edits:
-        _set_gems(path, view, positions, values, checksum=True)
+        _set_gems(path, view, [positions[uid] for uid in mages], values, checksum=True)
     _set_gems(world, raw, mages.values(), values, checksum=False)

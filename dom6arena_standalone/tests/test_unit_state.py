@@ -3,7 +3,6 @@
 from pathlib import Path
 import struct
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -36,6 +35,29 @@ def turn(*units):
 
 
 class UnitStateTests(unittest.TestCase):
+    def test_borrow_from_larger_army_before_growing_the_unit_table(self):
+        # One free slot, one foreign king, one protected slot. The smaller
+        # force needs two borrowed slots, the larger has three to release.
+        owners = [14] * 2 + [50] * 8 + [0, 97, 50]
+        raw = bytearray().join(body(i + 1) for i in range(len(owners)))
+        for i, nation in enumerate(owners):
+            struct.pack_into('<H', raw, i * build.STRIDE + 64, nation)
+        off = 11 * build.STRIDE
+        raw[off + 21] = 4
+        struct.pack_into('<H', raw, off + 42, 636)
+        args = raw, 0, build.STRIDE, len(owners), {12 * build.STRIDE}
+        self.assertEqual(build._army_capacity(*args, 14, 50, 3, 4), (0, True))
+        self.assertEqual(build._army_capacity(*args, 50, 14, 4, 3), (0, False))
+        self.assertEqual(build._army_capacity(*args, 14, 50, 4, 7)[0], 2)
+
+    def test_eye_count_without_legacy_condition_bit(self):
+        state = unit_state.read(injured(4), 0)._replace(conditions=0)
+        self.assertEqual(unit_state.condition_labels(state), ['失眼 × 1'])
+        warnings = []
+        expected = unit_state.Expected(75, 33, state._replace(effects=()))
+        unit_state._check(4, expected, state, '回放', replay=True, warn=warnings.append)
+        self.assertRegex(warnings[0], r'失眼 × 1 .*802')
+
     def test_full_effect_table_preserves_unknown_pairs_and_recovers_other_state(self):
         target = body(4)
         struct.pack_into('<10H', target, 42, *range(100, 110))
@@ -273,7 +295,6 @@ class UnitStateTests(unittest.TestCase):
         counts = {14: {426: 1}, 12: {}}
         report = dict(attacker=14, defender=12, vcr=start, bcd=start + len(block), seed=81,
                       start=counts, end=counts, start_commanders=counts, end_commanders=counts)
-        outcome = SimpleNamespace(attacker_id=14, defender_id=12, province=4, winner_id=14)
 
         def view(nation, flags, *, eye_effect=False):
             data = bytearray(turn() + block + trn_parse.BCD_HEAD + bytes(2))
@@ -285,18 +306,23 @@ class UnitStateTests(unittest.TestCase):
                 struct.pack_into('<q', data, off + 85, 1)
             (save / f'{nation}.trn').write_bytes(savecrc.fix(bytes(data)))
 
-        def score():
-            return desktop_backend.read_result(save, '', 14, 12, 4, {7}, 1,
+        def score(seed=81, copies=1):
+            log = (f'  14 vs 12 in lnr 4 (castlemode 2)\n  createvcr to14 lnr4 seed{seed}\n'
+                   'battle winner 14, afterbatticks 150000\n') * copies
+            return desktop_backend.read_result(save, log, 14, 12, 4, {7}, 1,
                                                expected_units=expected, commanders=scripts)
 
         with tempfile.TemporaryDirectory() as folder, \
-                patch.object(desktop_backend.battlelog, 'scan', return_value=SimpleNamespace(battles=[outcome])), \
                 patch.object(trn_parse, 'battle_reports', return_value=[report]), \
                 patch.object(desktop_backend.recruitment_cost, 'casualties', return_value=[]):
             save = Path(folder)
             view(14, 1)
             view(12, 1)
             self.assertNotIn('warnings', score())
+            for params in [(82, 1), (81, 2)]:
+                with self.assertRaises(desktop_backend.TrialError) as rejected:
+                    score(*params)
+                self.assertEqual(rejected.exception.category, 'result')
             view(12, 2049)
             self.assertNotIn('warnings', score())
             # A spell cleared by the host and an additional personal effect

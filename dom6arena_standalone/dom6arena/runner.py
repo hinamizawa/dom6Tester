@@ -79,7 +79,7 @@ def read_turn(path: Path) -> bytes:
 
 def host_failure(text: str) -> str | None:
     """Keep the engine's world-load diagnostic even if the log also has a hostack."""
-    error = re.search(r"^[ \t]*(getfather: bad \d+)[ \t]*\r?$", text, re.MULTILINE)
+    error = re.search(r"^[ \t]*(getfather: bad (?:\d+|muh|hde|CHECK))[ \t]*\r?$", text, re.MULTILINE)
     if error:
         return error[1]
     codes = re.findall(r"^[ \t]*hostack[ \t]+(\d+)(?=\s|$)", text, re.MULTILINE)

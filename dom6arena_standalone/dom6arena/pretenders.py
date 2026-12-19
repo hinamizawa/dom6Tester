@@ -2,7 +2,7 @@
 
 import struct
 
-from . import arena_build as build, gamedata, research, trn_parse
+from . import arena_build as build, binary_records, gamedata, research, trn_parse
 
 
 def named_commander(raw, name, uid, start=4, end=None, *, replay=False):
@@ -12,6 +12,17 @@ def named_commander(raw, name, uid, start=4, end=None, *, replay=False):
     design blurb. The UID following the encoded name links a commander to its
     actual unit. Ignore replays unless looking inside a particular battle.
     """
+    tables = None
+    if replay and end is not None:
+        tables = binary_records.replay(raw, start - len(trn_parse.VCR_MAGIC), end)
+    elif not replay:
+        tables = binary_records.current(raw)
+    if tables is not None:
+        com = tables.commander(raw, uid)
+        if (com and com['name'] == name and start <= com['start'] + 4
+                and (end is None or com['end'] <= end)):
+            return com
+        return None
     needle = build._enc(name) + b'\x4f' + struct.pack('<I', uid)
     ranges = () if replay else trn_parse.vcr_ranges(raw)
     found = None

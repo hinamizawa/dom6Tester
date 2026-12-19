@@ -213,6 +213,8 @@ def describe(job, *, active=False, details=True):
                  player=player, enemy=enemy, nations={n: names[n].name if n in names else str(n) for n in (player, enemy)},
                  mode=settings["mode"], count=count, completed=len(rows), wins=sum(r.get("winner") == player for r in rows),
                  retained=sum(r["retained"] for r in rows), time=timestamp, size=_bytes(job), status=status, **notes)
+    if settings["enemy"].get("source_nation") == 0:
+        entry["nations"][enemy] = "独立军"
     if details:
         with (config.DATA_DIR / "items.csv").open(encoding="utf-8-sig") as handle:
             items = {r["id"]: r["name"] for r in csv.DictReader(handle, delimiter="\t")}

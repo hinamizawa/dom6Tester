@@ -1,6 +1,33 @@
 """Only explicitly classified failures of a generated world can be replaced."""
 
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+import sys
+
+
+_notices = ContextVar("import_notices", default=None)
+
+
+def notice(message):
+    """Keep import diagnostics across preparation retries and isolate concurrent jobs."""
+    target = _notices.get()
+    if target is None:
+        print(f"WARNING: {message}", file=sys.stderr)
+    else:
+        target.setdefault(message, None)
+
+
+@contextmanager
+def collect_notices():
+    messages = {}
+    token = _notices.set(messages)
+    try:
+        yield messages
+    finally:
+        _notices.reset(token)
+
+
 REJECTED_TRIAL = 3  # Worker exit code with a structured final diagnostic.
 
 

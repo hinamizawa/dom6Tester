@@ -115,6 +115,14 @@ class ParticipantTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mid_ind[.]2h"):
                 participants.finalize(save, result)
             self.assertEqual({p.name: p.read_bytes() for p in save.iterdir()}, stale)
+            trial = dict(result, participants={"player": [dict(player)], "enemy": [dict(enemy)]})
+            warnings = []
+            participants.finalize(save, trial, warn=warnings.append)
+            self.assertIn("mid_ind.2h", warnings[0])
+            self.assertEqual({p.name: p.read_bytes() for p in save.iterdir()}, stale)
+            for rows in trial["participants"].values():
+                self.assertEqual(rows[0]["hp_delta"], 0)
+                self.assertEqual(rows[0]["items"], rows[0]["original"])
 
             (save / "mid_ind.2h").write_bytes(before["mid_ind.2h"])
             participants.finalize(save, result)

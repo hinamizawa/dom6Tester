@@ -8,7 +8,42 @@ from . import assumptions, gamedata, trn_parse
 EMPTY = 0xFFFFFFFF
 
 
-def _scouts(raw, pick, changes):
+def _estimate_commanders(rows):
+    """Give an anonymous independent garrison leaders within its headcount.
+
+    Prefer high leadership and unmounted units. Each inferred commander
+    takes one existing body, so filters, counts and mounts still agree.
+    """
+    units = gamedata.units()
+    candidates = sorted(rows, key=lambda r: (-units[r['id']].leader, bool(r['mounts'])))
+    # Three was the median in 543 fresh 6.40 garrisons. Keep at least
+    # one soldier per leader in small groups, and cover larger armies.
+    target = max(1, min(3, len(rows) // 2))
+    leaders = []
+    capacity = 0
+    for row in candidates:
+        if len(leaders) >= target and len(leaders) + capacity >= len(rows):
+            break
+        row['commander'] = True
+        row['spec'].pop('assumed', None)
+        leaders.append(row['id'])
+        capacity += max(1, units[row['id']].leader)
+    # Build local squads before merging provinces. Fill the least capable
+    # leaders first so a low limit cannot leave a large squad unassigned.
+    first = len(leaders)
+    for group, leader in enumerate(reversed(candidates[:first]), 1):
+        remaining = len(leaders) - group + 1
+        portion = (len(rows) - first + remaining - 1) // remaining
+        stop = first + min(portion, max(1, units[leader['id']].leader))
+        leader['estimated_squad'] = group
+        for row in candidates[first:stop]:
+            row['squad'] = group
+            row['spec']['assumed'] = 'scout'
+        first = stop
+    return leaders
+
+
+def _scouts(raw, pick, changes, *, infer=False, model=None):
     from . import arena_build as build, roster
 
     if pick.get('excluded') and changes:
@@ -38,7 +73,12 @@ def _scouts(raw, pick, changes):
         if assumptions.ordinary(unit.id):
             spec['assumed'] = 'scout'
         kept.append(dict(id=unit.id, spec=spec, mounts=mounts, uid=None,
-                         squad=None, commander=row['commander'], com=None))
+                         squad=None, commander=bool(row['commander']), com=None))
+    # A deliberately removed commander is different from a missing sighting.
+    if infer and kept and not any(r['commander'] for r in rows):
+        leaders = _estimate_commanders(kept)
+        if model is not None:
+            model.setdefault('scout_commanders', {})[str(pick['province'])] = leaders
     return kept, len(excluded)
 
 
@@ -52,7 +92,7 @@ def _normalize(rows):
     # real arena ids after it allocates the unit table.
     start = 10_000_000
     identities = {(r['source_index'], r['uid']): i + start
-                  for i, r in enumerate(rows) if r.get('uid')}
+                  for i, r in enumerate(rows) if r.get('uid') is not None}
     groups = {}
 
     def squad(index, original):
@@ -84,7 +124,11 @@ def _normalize(rows):
             # A nonzero source province directs the existing transplant to
             # replace it with the chosen side's staging province.
             struct.pack_into('<I', tail, build.T_PROV, 1)
-            com = dict(name=unit.name, uid=uid, slots=[EMPTY] * 5, squads=[], tail=bytes(tail),
+            # Slot zero is for bodyguards. Keep estimated squads in slot one.
+            group = squad(source, row.get('estimated_squad'))
+            name = f'Leader {group}' if group != EMPTY else unit.name
+            com = dict(name=name, uid=uid, slots=[EMPTY, group, EMPTY, EMPTY, EMPTY],
+                       squads=[group] if group != EMPTY else [], tail=bytes(tail),
                        synthetic=True)
         if row['mounts']:
             spec.update(master=-2, rider=1)
@@ -126,7 +170,9 @@ def prepare(side, primary, orders=None, model=None, *, read_turn=None):
         raw = (read_turn or Path.read_bytes)(Path(pick['_source']))
         if roster.is_visible_scout(raw, pick):
             continue
-        scout_rows, excluded = _scouts(raw, pick, changes.pop(str(province), {}))
+        infer = side.get('_independent') and side.get('assumptions', {}).get('infer_commanders', True)
+        scout_rows, excluded = _scouts(raw, pick, changes.pop(str(province), {}),
+                                       infer=infer, model=model)
         rows.extend(dict(row, source_index=i) for row in scout_rows)
         stats['excluded'] += excluded
     if changes:
@@ -136,6 +182,9 @@ def prepare(side, primary, orders=None, model=None, *, read_turn=None):
         participants.apply_selection(rows, picks, side, primary, orders, read_turn=read_turn)
     if not rows:
         raise ValueError('排除单位后部队为空, 请调整选择')
+    if side.get('_independent'):
+        for row in rows:
+            row['real_god'] = False
     gods = [r for r in rows if r.get('real_god', r['id'] in gamedata.pretender_chassis())]
     if len(gods) > 1:
         raise ValueError('合并的来源中有多位神明, 请只保留一位')
@@ -163,7 +212,13 @@ def assign_god_squads(raw, base, stride, count, com, rows, slots):
     return build._squad_slots(groups, com['slots']) if groups else []
 
 
-def check_staged(raw, base, stride, slots, specs, selected, splices, god=None):
+def _difference(message, warn):
+    if warn is None:
+        raise ValueError(message)
+    warn(message)
+
+
+def check_staged(raw, base, stride, slots, specs, selected, splices, god=None, *, warn=None):
     """Track squad links for both paths and validate merged records if supplied."""
     from . import arena_build as build
 
@@ -191,24 +246,26 @@ def check_staged(raw, base, stride, slots, specs, selected, splices, god=None):
             continue
         row = by_source.pop(spec['src_uid'], None)
         if not row or struct.unpack_from('<H', raw, off + 32)[0] != row['type']:
-            raise ValueError('合并后的部队与选择的兵种不一致')
+            _difference(f'合并后单位 {uid} 与选择的兵种不一致', warn)
+            continue
         # The host may renumber a squad. Keep its identified commander,
         # ignoring ambiguous squad numbers and reconstructed scout estimates.
         leader = None
-        if row.get('source_uid') and not row['com'] and row.get('report_squad', EMPTY) != EMPTY:
+        if row.get('source_uid') is not None and not row['com'] and row.get('report_squad', EMPTY) != EMPTY:
             leader = owners.get(squad)
         roster[uid] = (row['type'], master, leader, spec.get('deploy_uid'))
         actual = commands.get(uid)
         if bool(row['com']) != bool(actual):
-            raise ValueError(f'合并后的单位 {uid} 的指挥官身份不一致')
+            _difference(f'合并后的单位 {uid} 的指挥官身份不一致', warn)
+            continue
         if actual:
             tail = row['com']['tail']
-            items = [v if 0 < v <= build.ITEM_MAX_ID else 0 for v in build._items_of(tail)]
+            items = [v if v != -1 and build._allowed_item(v) else 0 for v in build._items_of(tail)]
             if (build._items_of(actual) != items or actual[112:122] != tail[112:122]
                     or actual[130:140] != tail[130:140] or actual[141:150] != tail[141:150]):
-                raise ValueError(f'合并后指挥官 {uid} 的装备, 魔法或脚本不一致')
+                _difference(f'合并后指挥官 {uid} 的装备, 魔法或脚本不一致', warn)
     if by_source:
-        raise ValueError('缺少选中的单位, 请重新读取来源')
+        _difference(f'合并后缺少 {len(by_source)} 名选中的单位, 请核对来源', warn)
     return roster
 
 
@@ -240,14 +297,16 @@ def check_prepared(save, result, *, warn=None):
                     or struct.unpack_from('<H', raw, off + 32)[0] != kind
                     or struct.unpack_from('<H', raw, off + 36)[0] != province
                     or struct.unpack_from('<H', raw, off + 64)[0] != nation):
-                raise ValueError(f'准备回合后未找到国家 {nation} 的所选单位 {uid} (兵种 {kind})')
+                _difference(f'准备回合后未找到国家 {nation} 的所选单位 {uid} (兵种 {kind})', warn)
+                continue
             if master > 0 and struct.unpack_from('<i', raw, off + 81)[0] != master:
-                raise ValueError(f'准备回合后坐骑 {uid} 与骑手不匹配')
+                _difference(f'准备回合后坐骑 {uid} 与骑手不匹配', warn)
             if leader is not None:
                 if leader not in led:
                     command = build._find_com(raw, *table, leader)
                     if not command:
-                        raise ValueError(f'准备回合后未找到士兵 {uid} 的指挥官 {leader}')
+                        _difference(f'准备回合后未找到士兵 {uid} 的指挥官 {leader}', warn)
+                        continue
                     name = command[3].encode('latin1').decode('utf8', errors='replace')
                     led[leader] = (name, set(command[4]) - {EMPTY})
                 squad, = struct.unpack_from('<I', raw, off + 28)
@@ -256,9 +315,7 @@ def check_prepared(save, result, *, warn=None):
                     state = '未编队' if squad == EMPTY else '小队归属改变'
                     message = (f'准备回合后士兵 {uid} 已脱离指挥官 {leader} ({name}) 的小队'
                                f'（国家 {nation}，兵种 {kind}，{state}），请检查统率力与编队')
-                    if warn is None:
-                        raise ValueError(message)
-                    warn(message)
+                    _difference(message, warn)
             if source_uid is not None:
                 deployed[side].append(dict(source_uid=source_uid, uid=uid, type=kind))
     return deployed

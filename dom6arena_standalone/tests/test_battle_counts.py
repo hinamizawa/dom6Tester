@@ -15,6 +15,16 @@ def report(*records):
 
 
 class BattleCountTests(unittest.TestCase):
+    def test_soldiers_and_commanders_of_the_same_type_share_one_row(self):
+        result = report(bytes([2, 18, 11, 3, 0, 0, 0, 0]),
+                        bytes([3, 18, 2, 1, 0, 0, 4, 0]),
+                        bytes([4, 18, 6, 1, 0, 0, 0, 0]))
+        self.assertEqual(result["start"][75], {18: 14})
+        self.assertEqual(result["start_commanders"][75], {18: 3})
+        self.assertEqual(result["end"][75], {18: 3})
+        self.assertEqual(result["end_commanders"][75], {18: 1})
+        self.assertEqual(result["pd_start"], {"troops": {18: 6}, "commanders": {18: 1}})
+
     def test_empty_squad_does_not_make_troops_or_mounts_commanders(self):
         battle = dict(attacker=100, defender=75, vcr=0, bcd=1,
                       start={100: {519: 1}, 75: {1200: 2, 1203: 1}},

@@ -84,8 +84,12 @@ const testLibrary = (() => {
       const sources = Array.isArray(army.picks) ? army.picks.map(p => p.title ||
         (p.province != null ? "省份 " + p.province : p.kind)) : [];
       if (army.pretender) sources.push("神明 #" + army.pretender.uid);
+      const evidence = army.researchEvidence;
+      const origin = evidence?.source === "turn" ? "国家存档" : evidence?.source === "replay" ? "战斗回放" :
+        evidence?.fallback === 8 ? "模拟默认" : "";
+      const basis = origin ? `T${evidence.turn} · ${origin} · ` : "";
       lines.push([label, sideName(entry, side)], [label + "来源", sources.join("、")],
-        [label + "科研", levels.join(" ") || "测试局默认"]);
+        [label + "科研", basis + (levels.join(" ") || "测试局默认")]);
     }
     fields(id("test-fields"), lines);
     // Preserve the original case parameters, including less common settings and source hashes.

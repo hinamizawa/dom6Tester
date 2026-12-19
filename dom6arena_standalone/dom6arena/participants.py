@@ -88,7 +88,7 @@ def apply_selection(rows, picks, side, primary, orders, *, read_turn=None):
         for edit in edits:
             key = edit.get("key") if isinstance(edit, dict) else None
             row = selected.get((i, key)) if isinstance(key, str) else None
-            if not row or "intent" in row or not row.get("uid"):
+            if not row or "intent" in row or row.get("uid") is None:
                 raise ValueError("指挥官已被排除、合并或重复调整, 请重新选择")
             row["intent"] = _intent(row, edit)
 
@@ -102,7 +102,7 @@ def bind(rows, god, god_offset, slots, specs, base, stride, *, scripts=None, god
     result = []
     for row in rows:
         com = row.get("com")
-        imported = row.get("source_uid") and com and not com.get("synthetic")
+        imported = row.get("source_uid") is not None and com and not com.get("synthetic")
         if "intent" not in row and not (scripts is not None and imported):
             continue
         off = god_offset if row is god else offsets.get(row["uid"])
@@ -122,7 +122,7 @@ def bind(rows, god, god_offset, slots, specs, base, stride, *, scripts=None, god
 
 
 def _items(tail):
-    return [0 if value == 65535 else value for value in struct.unpack_from("<23H", tail)]
+    return [0 if value == -1 else value for value in struct.unpack_from("<23h", tail)]
 
 
 def _check_artifacts(raw, table, result):
@@ -149,8 +149,29 @@ def _check_artifacts(raw, table, result):
     equipment.check_unique(worn)
 
 
-def finalize(save, result):
-    """Apply gear to generated views after the preparation host. Keep source files immutable."""
+def finalize(save, result, *, warn=None):
+    """Preflight both sides before writing any generated file."""
+    try:
+        files = _gear_changes(save, result)
+    except ValueError as exc:
+        # A failed check before any write can safely leave both armies as
+        # prepared. Never mix a new world loadout with stale national views.
+        if warn is None:
+            raise
+        warn(f"{exc}. 本场未应用双方换装, 使用准备回合后的实际装备.")
+        for rows in result["participants"].values():
+            for entry in rows:
+                if entry["items"] != entry["original"]:
+                    entry.update(requested_items=entry["items"], items=entry["original"], hp_delta=0)
+                    entry.pop("hp", None)
+        return
+    for path, data in files.items():
+        path.write_bytes(data)
+        if path.read_bytes() != data or (path.name != "ftherlnd" and savecrc.fix(data) != data):
+            raise ValueError(f"{path.name} 装备回读校验失败")
+
+
+def _gear_changes(save, result):
     from . import arena_build as build, battle_scripts, pretenders
 
     world = save / "ftherlnd"
@@ -172,6 +193,7 @@ def finalize(save, result):
                     or struct.unpack_from("<H", raw, off + 64)[0] != nation
                     or struct.unpack_from("<H", raw, off + 36)[0] != result[f"{side}_province"]
                     or (entry["pretender"] and struct.unpack_from("<H", raw, off + 42)[0] != 636)):
+                entry["deploy"] = False
                 raise ValueError(f"无法在战前存档中确认指挥官 {uid} ({entry['name']})")
             tail = record[-1]
             if _items(tail) != entry["original"] or list(tail[130:140]) != entry["paths"]:
@@ -182,7 +204,7 @@ def finalize(save, result):
             entry["hp"] = hp
             if entry["items"] == entry["original"]:
                 continue
-            struct.pack_into("<23H", raw, record[2] + 24, *entry["items"])
+            struct.pack_into("<23h", raw, record[2] + 24, *entry["items"])
             struct.pack_into("<H", raw, off + 34, hp)
             for suffix in (".trn", ".2h"):
                 path = save / (stem + suffix)
@@ -198,7 +220,7 @@ def finalize(save, result):
                     com = pretenders.named_commander(buf, name, uid)
                 if not com or _items(com["tail"]) != entry["original"]:
                     raise ValueError(f"{path.name} 无法核对指挥官 {uid} 的原始装备")
-                struct.pack_into("<23H", buf, com["end"] - build.COM_TAIL, *entry["items"])
+                struct.pack_into("<23h", buf, com["end"] - build.COM_TAIL, *entry["items"])
                 if entry["hp_delta"]:
                     unit = units.get(uid)
                     if unit and unit["type"] == kind and unit["nation"] == nation:
@@ -209,10 +231,8 @@ def finalize(save, result):
         _check_artifacts(raw, (base, stride, count), result)
         files = {path: savecrc.fix(bytes(buf)) for path, (buf, _) in edits.items()}
         files[world] = bytes(raw)
-        for path, data in files.items():
-            path.write_bytes(data)
-            if path.read_bytes() != data or (path != world and savecrc.fix(data) != data):
-                raise ValueError(f"{path.name} 装备回读校验失败")
+        return files
+    return {}
 
 
 def verify(raw, report, province, plans, *, warn=None):

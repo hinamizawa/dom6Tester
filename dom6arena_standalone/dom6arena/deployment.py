@@ -121,7 +121,7 @@ def preview(turn, query, engine=None):
                     # A loose soldier has no source position to draw.
                     forced += 1
                     continue
-                if squad is None and row["uid"] and not row["commander"]:
+                if squad is None and row["uid"] is not None and not row["commander"]:
                     squad = 0xffffffff
                 records.append((row["id"], row["com"], squad))
             placement = placements(records, 0, province, attacking)

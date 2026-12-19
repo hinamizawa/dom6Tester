@@ -1,12 +1,55 @@
 """The reference is the staged scenario, including on the first trial."""
 
+from pathlib import Path
+import struct
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from dom6arena import battle_roster
+from dom6arena import arena_build, battle_roster, generated, savecrc, trn_parse
 from dom6arena.trial_errors import TrialError
 
 
 class OpeningRosterTests(unittest.TestCase):
+    def test_new_follower_is_detached_only_in_a_verified_test_save(self):
+        def unit(uid):
+            data = bytearray(arena_build.STRIDE)
+            struct.pack_into("<I", data, 0, uid)
+            struct.pack_into("<I4H", data, 28, 199, 2276, 9, 3, 3)
+            struct.pack_into("<H", data, 64, 50)
+            return data
+
+        before = unit(1)
+        after = before + unit(2)
+        scenario = dict(player_nation=14, player_province=4, enemy_nation=50, enemy_province=3,
+                        battle_rosters={14: {}, 50: {1: (2276, 0, False)}})
+        settings = dict(player=dict(start_province=1), enemy=dict(start_province=2))
+        record = dict(uid=2, pos=40 + len(before) - 4, province=3, type=2276, nation=50)
+        def table(raw):
+            return 0, arena_build.STRIDE, len(raw) // arena_build.STRIDE
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(arena_build, "_ftherlnd_unit_table", table), \
+                patch.object(arena_build, "_find_com", return_value=None), \
+                patch.object(trn_parse, "current_unit_records", return_value=[record]):
+            save = Path(folder)
+            world, turn = save / "ftherlnd", save / "mid_arcoscephale.trn"
+            world.write_bytes(after)
+            turn.write_bytes(savecrc.fix(bytes(26) + struct.pack("<I10x", 50) + after + bytes(2)))
+            with self.assertRaisesRegex(ValueError, "Unrecognized"):
+                battle_roster.reserve_recruits(save, before, scenario, settings)
+            self.assertEqual(world.read_bytes(), after)
+            generated.mark(save)
+            self.assertEqual(battle_roster.reserve_recruits(save, after, scenario, settings), [])
+            self.assertEqual(world.read_bytes(), after)
+            warning, = battle_roster.reserve_recruits(save, before, scenario, settings)
+            self.assertIn("Heretic", warning)
+            updated = world.read_bytes()
+            self.assertEqual(updated[:len(before)], before)
+            self.assertEqual(struct.unpack_from("<I4H", updated, len(before) + 28), (0xffffffff, 2276, 9, 2, 2))
+            self.assertEqual(turn.read_bytes()[40:-2], updated)
+            self.assertEqual(savecrc.fix(turn.read_bytes()), turn.read_bytes())
+            self.assertTrue(generated.matches(save))
+
     def setUp(self):
         self.army = {1: (1200, 0, True), 2: (1203, 0, False), 3: (3517, 1, False)}
         self.units = {uid: dict(type=kind, master=master, province=3)

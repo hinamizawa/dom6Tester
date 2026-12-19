@@ -51,15 +51,16 @@ function setupPretender(side, label, field) {
   }
 
   async function refresh(info, country) {
-    if (source === info && nation === Number(country)) return describe();
+    const selected = country === "" ? null : Number(country);
+    if (source === info && nation === selected) return describe();
     const revision = ++version;
     source = info;
-    nation = Number(country);
+    nation = selected;
     god = changes = null;
     panel.querySelector(".battle-script")?.remove();
     toggle.checked = false;
     toggle.disabled = gear.hidden = true;
-    panel.hidden = !info;
+    panel.hidden = !info || nation === 0;
     if (panel.hidden) return;
     if (!nation) {
       detail.textContent = "选择国家后查看该国神明。";

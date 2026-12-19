@@ -31,15 +31,20 @@ def write(path, report):
 
 def battle_block(text, report, province):
     starts = list(battlelog.BATTLE_STARTED.finditer(text))
+    selected = None
     for index, start in enumerate(starts):
         attacker, defender, place, _ = map(int, start.groups())
         if (attacker, defender, place) != (report["attacker"], report["defender"], province):
             continue
         end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
         block = text[start.start():end]
-        if report["seed"] in map(int, combat.VCR_SEED.findall(block)) and battlelog.WINNER.search(block):
-            return block.split("\n"), text.count("\n", 0, start.start()) + 1
-    return [], 1
+        if set(map(int, combat.VCR_SEED.findall(block))) == {report["seed"]} and battlelog.WINNER.search(block):
+            if selected is not None:
+                return [], 1
+            selected = (block, start.start())
+    if selected is None:
+        return [], 1
+    return selected[0].split("\n"), text.count("\n", 0, selected[1]) + 1
 
 
 def starting_roster(raw, report, province):
@@ -60,8 +65,10 @@ def starting_roster(raw, report, province):
             leaders = report["start_commanders"][nation].get(kind, 0)
             commander = eligible and (com is not None or unit["pretender"]
                                        or leaders > 0 and leaders == report["start"][nation].get(kind))
+            if com:
+                com = dict(com, name=com["name"].encode("latin1").decode("utf8", errors="replace"))
             yield {"uid": uid, "type": unit_type, "type_id": unit["type"], "nation": nation,
-                   "name": f"{com['name']} the {unit_type}" if com else unit_type,
+                   "name": f"{com['name']} the {unit_type}" if com and com['name'] != unit_type else unit_type,
                    "commander": commander, "starting": True}, com
 
 

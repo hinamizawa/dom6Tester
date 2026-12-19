@@ -38,6 +38,7 @@ class ResearchRecord:
     end: int
     levels: tuple[int, ...]
     spells: tuple[int, ...]
+    points: tuple[int, ...]
 
 
 def parse_levels(assignments: str) -> dict[str, int]:
@@ -94,7 +95,10 @@ def _read_record(raw: bytes, start: int, limit: int) -> ResearchRecord | None:
     end = tail + count * 2
     if count > 1000 or end + 4 > limit:
         return None
-    return ResearchRecord(start, cursor, end, levels[:7], tuple(spells))
+    # The seven counters follow the padded eight-school vector. They describe
+    # partial progress, not the total cost of the completed levels.
+    points = struct.unpack_from("<7i", raw, cursor + 16)
+    return ResearchRecord(start, cursor, end, levels[:7], tuple(spells), points)
 
 
 def find_turn_research(raw: bytes) -> ResearchRecord:
@@ -117,7 +121,7 @@ def find_turn_research(raw: bytes) -> ResearchRecord:
     return candidates[0]
 
 
-def _replay_table(raw: bytes, pos: int, limit: int) -> dict[int, tuple[int, ...]]:
+def _replay_table(raw: bytes, pos: int, limit: int) -> dict[int, tuple[tuple[int, ...], tuple[int, ...]]]:
     """A v4 replay carries a single ordered table, including special nations 0–4."""
     levels = {}
     previous = -1
@@ -131,7 +135,7 @@ def _replay_table(raw: bytes, pos: int, limit: int) -> dict[int, tuple[int, ...]
         if record is None:
             break
         if nation >= 5:
-            levels[nation] = record.levels
+            levels[nation] = (record.levels, record.points)
         pos, previous = record.end, nation
     return {}
 
@@ -170,7 +174,8 @@ def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None) -> tupl
     turn_key = raw[14:26]
     game_name = raw[38:name_end + 1]
     profiles, snapshots, conflicts = {}, {}, set()
-    sources = [turn, *(candidate for candidate in sorted(turn.parent.glob("*.trn")) if candidate != turn)]
+    sources = [turn, *(candidate for candidate in sorted(turn.parent.glob("*.trn"))
+                       if candidate != turn and not candidate.is_symlink())]
     for source in sources:
         try:
             data = raw if source == turn else source.read_bytes()
@@ -182,14 +187,15 @@ def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None) -> tupl
             backup(source, hashlib.sha256(data).hexdigest())
         try:
             nation = file_nation(data)
-            levels = find_turn_research(data).levels
+            record = find_turn_research(data)
         except (OSError, ValueError):
             if source == turn:
                 # A damaged primary cannot establish the identity of its neighbours.
                 return {}, set()
             continue
         evidence = {"file": source.name, "sha256": hashlib.sha256(data).hexdigest()}
-        profile = dict(evidence, source="turn", levels=dict(zip(ALIASES, levels)))
+        profile = dict(evidence, source="turn", levels=dict(zip(ALIASES, record.levels)),
+                       points=dict(zip(ALIASES, record.points)))
         # The chosen file is authoritative for its owner. Don't choose another
         # nation's conflicting copies by filename order after a rehost.
         first = profiles.setdefault(nation, profile)
@@ -204,11 +210,15 @@ def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None) -> tupl
     for nation, variants in snapshots.items():
         if nation in profiles:
             continue
-        if len(variants) == 1:
-            levels, evidence = next(iter(variants.items()))
-            profiles[nation] = dict(evidence, source="replay", levels=dict(zip(ALIASES, levels)))
-        else:
+        if len({levels for levels, points in variants}) != 1:
             conflicts.add(nation)
+            continue
+        # Two battle snapshots may agree on the completed levels but differ
+        # in partial progress. Only expose counters confirmed by every view.
+        (levels, points), evidence = next(iter(variants.items()))
+        known = {key: points[i] for i, key in enumerate(ALIASES)
+                 if all(other[i] == points[i] for _, other in variants)}
+        profiles[nation] = dict(evidence, source="replay", levels=dict(zip(ALIASES, levels)), points=known)
     for nation in conflicts:
         profiles.pop(nation, None)
     return profiles, conflicts

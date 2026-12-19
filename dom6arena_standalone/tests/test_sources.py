@@ -42,6 +42,40 @@ class SourceTests(unittest.TestCase):
             self.turns[name] = path, info
         self.ids = dict(id='current', enemy_id='previous')
 
+    def test_independent_scout_identity_is_distinct_from_arena_player(self):
+        for player, slot in ((14, 50), (50, 57)):
+            with self.subTest(player=player):
+                scout = dict(pick('previous', 0), kind='scout', copy='scout', excluded=['s18.1'])
+                req = dict(player=dict(nation=player, picks=[pick('current', player)], research={}),
+                           enemy=dict(nation=0, picks=[scout], research={'blood': 0}),
+                           terrain='plains', attacker='player', turn_name='same.trn', separate_enemy=True,
+                           enemy_turn_name='other.trn', pd=12, dominion=-3)
+                scout['file_index'] = 1
+                normalized = backend.arena_request(req)
+                self.assertIs(backend.arena_request(normalized), normalized)
+                self.assertEqual(normalized['enemy']['source_nation'], 0)
+                cfg = backend.arena_parameters(req, 'Trial', self.root / 'Source', [], self.root)
+                self.assertEqual(cfg['enemy']['nation'], slot)
+                self.assertTrue(cfg['enemy']['_independent'] and cfg['enemy']['_combine'])
+                actual, = cfg['enemy']['_battle_report_picks']
+                self.assertEqual(actual['_source'], str(self.root / 'EnemySource' / 'other.trn'))
+                self.assertEqual((actual['nation'], actual['excluded']), (0, ['s18.1']))
+                self.assertEqual(cfg['arena']['battlefield']['pd'], 0)
+                self.assertEqual(cfg['arena']['battlefield']['dominion']['candles'], 0)
+                self.assertEqual(cfg['research_levels']['enemy'], 'conj=8,alt=8,evo=8,cons=8,enc=8,thau=8,blood=0')
+                self.assertEqual(req['enemy']['nation'], 0)
+                self.assertNotIn('_source', scout)
+
+    def test_independent_report_preserves_zero_owner_and_battle_phase(self):
+        report = dict(pick('current', 0), kind='battle', copy='defender', phase='after')
+        req = dict(player=dict(nation=14, picks=[pick('current')], research={}),
+                   enemy=dict(nation=0, picks=[report]), terrain='plains', attacker='player', turn_name='test.trn')
+        cfg = backend.arena_parameters(req, 'Trial', self.root, [])
+        self.assertEqual(cfg['enemy']['_battle_report_picks'][0]['timing'], {'0': 'after'})
+        self.assertEqual(backend.arena_request(req)['enemy']['research'], dict.fromkeys(research.ALIASES, 8))
+        regular = dict(req, enemy=dict(nation=67))
+        self.assertIs(backend.arena_request(regular), regular)
+
     def test_attack_check_uses_only_active_attacker_sources_and_orders(self):
         sources = [self.turns['current'], self.turns['previous']]
         leader = dict(uid=7, key='u7', commander='Iris', equipment={}, leader=None)
@@ -143,11 +177,21 @@ class SourceTests(unittest.TestCase):
             self.handler.sources(dict(self.ids, enemy_id='changed'))
 
     def test_order_header_must_match_format_game_turn_and_nation(self):
+        turn = self.root / 'primary.trn'
+        raw = header(36)
+        paired = turn.with_suffix('.2h')
+        paired.write_bytes(header(36, order=True))
+        self.assertEqual(backend.arena_build._local_orders(turn, raw), paired.read_bytes())
         self.assertTrue(backend.orders_match(header(36), header(36, order=True)))
         for wrong in (header(36, 15, True), header(35, order=True), header(36, order=True, campaign=7),
                       header(36, 14 + 65536, True), header(36, order=True) + b'broken',
                       header(36), b'', bytes(28)):
             self.assertFalse(backend.orders_match(header(36), wrong))
+            paired.write_bytes(wrong)
+            with backend.collect_notices() as warnings:
+                self.assertIsNone(backend.arena_build._local_orders(turn, raw))
+            self.assertTrue(warnings)
+            self.assertEqual(paired.read_bytes(), wrong)
 
     def test_dominion_defaults_to_neutral_and_tracks_sides_when_attacker_changes(self):
         request = dict(player=dict(nation=14, picks=[pick('current')], research={}),

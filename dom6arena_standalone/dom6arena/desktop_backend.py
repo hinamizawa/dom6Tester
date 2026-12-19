@@ -22,7 +22,9 @@ import time
 from . import arena_build, battlelog, config, gamedata, moddata, newgame, research, runner, savecrc, scenario, trn_parse
 from . import assumptions, battle_details, battle_roster, defense, generated, recruitment_cost, retention, turn_archive
 from .desktop_process import start_backend
-from .trial_errors import REJECTED_TRIAL, BatchStopped, PreparationFailure, RetryBudget, TrialError
+from . import orders as pending
+from .orders import read_orders, orders_match
+from .trial_errors import REJECTED_TRIAL, BatchStopped, PreparationFailure, RetryBudget, TrialError, collect_notices
 
 TERRAINS = ("plains", "forest", "mountains", "swamp", "waste", "farm", "sea")
 EMPTY = 0xFFFFFFFF
@@ -176,7 +178,7 @@ def land_info(raw, provinces):
             decoded = bytes(value ^ 79 for value in name[:-1]).decode("latin1")
             owner, fort = struct.unpack_from("<HH", raw, body + 34)
             if decoded.isprintable() and (owner in (0, 65535) or owner in gamedata.nations()):
-                found[str(province)] = {"name": decoded, "owner": owner if owner not in (0, 65535) else None}
+                found[str(province)] = {"name": decoded, "owner": None if owner == 65535 else owner}
                 break
     return found
 
@@ -246,7 +248,8 @@ def inspect(turn, engine=None, *, backup=None, expected=None):
     trn_parse.set_map_provinces(ids)
     equipment.configure(installed)
     moddata.apply([path.name for path in installed], {path.name: [path] for path in installed})
-    units = Counter(record["province"] for record in trn_parse.current_unit_records(raw) if record["nation"] == own)
+    current = arena_build._without_debug(raw, trn_parse.current_unit_records(raw))
+    units = Counter(record["province"] for record in current if record["nation"] == own)
     provinces = land_info(raw, sorted(ids))
     for province, amount in units.items():
         provinces.setdefault(str(province), {})["own_units"] = amount
@@ -279,29 +282,9 @@ def inspect(turn, engine=None, *, backup=None, expected=None):
             "nations": {str(n): nation.name for n, nation in gamedata.nations().items()}}
 
 
-def read_orders(path):
-    try:
-        return path.read_bytes()
-    except FileNotFoundError:
-        return None
-
-
-def orders_match(raw, orders):
-    return (len(raw) >= 30 and len(orders) >= 32 and raw.startswith(research.TURN_MAGIC)
-            and orders[:6] == raw[:6] and orders[10:18] == raw[10:18]
-            and orders[18:22] == bytes(4) and orders[22:30] == raw[22:30]
-            and savecrc.fix(orders) == orders)
-
-
 def paired_orders(turn, raw):
     """Use the same fallback for the roster, preview and frozen batch."""
-    paired = turn.with_suffix(".2h")
-    if paired.is_symlink():
-        return None, True
-    orders = read_orders(paired)
-    if orders is not None and not orders_match(raw, orders):
-        return None, True
-    return orders, False
+    return pending.paired_orders(turn, raw, read_orders)
 
 
 def stage_source(turn, target, *, use_orders=True, settings=None):
@@ -335,7 +318,33 @@ def native_environment(data, engine, working_dir):
             "DOM6_MODS": str(data / "mods"), "DOM6_DATA": str(assets)}
 
 
+def arena_request(request):
+    """Separate independent source records (0) from the two playable arena slots.
+
+    Keep the actual engine ID in the manifest so both .trn headers, logs,
+    replay seeds, loss tables and saved-game exports remain verifiable.
+    """
+    enemy = request.get("enemy", {})
+    if enemy.get("nation") != 0:
+        return request
+    # Neither nation zero nor a neutral .trn can be registered as a player.
+    # Use a normal land nation distinct from the player, without importing
+    # that nation's campaign design or selecting any of its units.
+    slot = 50 if request["player"]["nation"] != 50 else 57
+    levels = dict.fromkeys(research.ALIASES, 8)
+    levels.update(enemy.get("research", {}))
+    enemy = dict(enemy, nation=slot, source_nation=0, research=levels)
+    enemy.pop("pretender", None)
+    result = dict(request, enemy=enemy)
+    if result["attacker"] == "player":
+        result["pd"] = 0
+    if result.get("dominion", 0) < 0:
+        result["dominion"] = 0
+    return result
+
+
 def arena_parameters(request, game, source, mods, job=None):
+    request = arena_request(request)
     terrain = request["terrain"]
     if terrain not in TERRAINS:
         raise ValueError("战场地形无效")
@@ -364,9 +373,11 @@ def arena_parameters(request, game, source, mods, job=None):
     profiles = {}
     for key, start, place in (("player", start_a, place_a), ("enemy", start_b, place_b)):
         side = request[key]
+        independent = key == "enemy" and side.get("source_nation") == 0
+        source_nation = 0 if independent else side["nation"]
         options = []
         for pick in side["picks"]:
-            if pick["nation"] != side["nation"]:
+            if pick["nation"] != source_nation:
                 raise ValueError("选中的部队与国家不一致")
             item = dict(pick)
             if job is not None:
@@ -380,7 +391,7 @@ def arena_parameters(request, game, source, mods, job=None):
                     path = job / f"turn_{index}" / name
                 item["_source"] = str(path)
             if item["kind"] == "battle":
-                item["timing"] = {str(side["nation"]): item["phase"]}
+                item["timing"] = {str(source_nation): item["phase"]}
             options.append(item)
         god = side.get("pretender")
         if god is not None and (not isinstance(god, dict) or god.get("nation") != side["nation"]
@@ -394,11 +405,15 @@ def arena_parameters(request, game, source, mods, job=None):
                             "battle_trn": name, "start_province": start,
                             "target_province": place, "_picks_ui": True,
                             "_battle_report_picks": options}
+        if independent:
+            config_data[key].update(_combine=True, _independent=True)
+            for item in options:
+                item.setdefault("_source", str(source / name))
         if god is not None:
             config_data[key]["_pretender"] = god
         if not options and god is None:
             config_data[key]["pd_only"] = True
-        elif job is not None:
+        elif job is not None and not independent:
             # Simple current garrisons use the original transplant, including
             # the player's pending orders. Other mixes need per-record identities.
             primary = 1 if separate else 0
@@ -416,7 +431,7 @@ def arena_parameters(request, game, source, mods, job=None):
     return config_data
 
 
-def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced_troops=()):
+def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced_troops=(), *, warn=None):
     world = save / "ftherlnd"
     raw = bytearray(world.read_bytes())
     base, stride, count = arena_build._ftherlnd_unit_table(raw)
@@ -434,14 +449,21 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
                if uid != placeholder and commander
                and (uid in volunteers or occupied.intersection(commander[4]))}
     if not volunteers <= leaders:
-        raise ValueError("未能确认指定出战的神明或指挥官")
+        message = f"未能确认指定出战的神明或指挥官 {sorted(volunteers - leaders)}"
+        if warn is None:
+            raise ValueError(message)
+        warn(message)
     forced = set(forced_troops)
     if forced and not leaders:
         raise ValueError("指定士兵自动进攻时至少需要一名出战指挥官")
-    for uid in forced:
+    for uid in tuple(forced):
         if (uid not in units or uid == placeholder or units[uid][2]
                 or struct.unpack_from("<i", raw, units[uid][0] + 81)[0] > 0):
-            raise ValueError(f"未能确认指定出战的士兵 {uid}")
+            message = f"未能确认指定出战的士兵 {uid}"
+            if warn is None:
+                raise ValueError(message)
+            warn(message)
+            forced.remove(uid)
     active = {squad for uid in leaders for squad in units[uid][2][4] if squad != EMPTY}
     troops = {uid for uid, (_, squad, commander) in units.items() if not commander and squad in active}
     moved = leaders | troops | forced
@@ -464,10 +486,6 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
 def read_result(save, log, attacker, defender, province, moved, leader_count, detail_path=None,
                 *, pd=None, pd_only=False, dominion=None, enemy_defense=None, plans=None, forced_troops=(),
                 expected_units=None, commanders=None, battle_rosters=None):
-    matches = [b for b in battlelog.scan(log).battles
-               if (b.attacker_id, b.defender_id, b.province) == (attacker, defender, province)]
-    if len(matches) != 1 or matches[0].winner_id not in (attacker, defender):
-        raise ValueError("结算结果中缺少指定双方的唯一战报")
     reports = []
     viewers = set()
     replay = None
@@ -486,13 +504,13 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
     for turn in sorted(save.glob("*.trn")):
         raw = turn.read_bytes()
         if savecrc.fix(raw) != raw:
-            raise ValueError(f"{turn.name} 校验失败")
+            raise TrialError("result", f"{turn.name} 校验失败, 保留记录并补跑")
         for report in trn_parse.battle_reports(raw, province):
             if (report["attacker"], report["defender"]) != (attacker, defender):
                 continue
             viewer = research.file_nation(raw)
             if viewer not in (attacker, defender) or viewer in viewers:
-                raise ValueError("必须从攻守双方各核实一份战斗回放")
+                raise TrialError("result", "必须从攻守双方各核实一份战斗回放")
             viewers.add(viewer)
             if dominion is not None:
                 compare(defense.verify_dominion, raw, report, province, defender, dominion, pd=pd)
@@ -523,8 +541,14 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
                 replay = raw
     if len(reports) != 2 or any(reports[0][key] != reports[1][key]
                                for key in ("seed", "start", "end", "start_commanders", "end_commanders")):
-        raise ValueError("双方回放数据不一致")
+        raise TrialError("result", "双方回放数据不一致, 保留记录并补跑")
     report = reports[0]
+    # A host log may include a different battle in the same province.
+    lines, _ = battle_details.battle_block(log, report, province)
+    winners = battlelog.WINNER.findall("\n".join(lines))
+    if len(winners) != 1 or int(winners[0][0]) not in (attacker, defender):
+        raise TrialError("result", f"无法按双方、战场和种子 {report['seed']} 核实胜方, 保留本场并补跑")
+    winner = int(winners[0][0])
     sides = {}
     losses = {}
     for nation in (attacker, defender):
@@ -541,7 +565,7 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
     if detail_path is not None:
         analysis = battle_details.analyze(replay, report, log, province)
         battle_details.write(detail_path, {"losses": losses, **analysis})
-    result = {"seed": report["seed"], "winner": matches[0].winner_id, "province": province, "sides": sides}
+    result = {"seed": report["seed"], "winner": winner, "province": province, "sides": sides}
     if pd is not None:
         defense_report = compare(defense.result, reports, log, province, defender, pd, pd_only)
         if defense_report is not None:
@@ -554,8 +578,11 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
 def research_warnings(nation, side, actual):
     """Report the battle assumptions separately from the levels read back."""
     evidence = side.get("researchEvidence") or {}
-    if evidence.get("fallback") == 8:
-        reason = "国家记录冲突" if evidence.get("status") == "conflict" else "无国家存档"
+    if side.get("source_nation") == 0:
+        yield (f"独立军使用 {gamedata.nations()[nation].name} (#{nation}) 作为游戏内占位国家，"
+               "不复制其战役祝福或神明。七系默认 8 级，手动修改优先。")
+    elif evidence.get("fallback") == 8:
+        reason = "科研记录冲突" if evidence.get("status") == "conflict" else "无国家存档或可用回放科研"
         edited = " 手动修改的项目按输入值结算。" if evidence.get("changed") else ""
         yield f"国家 {nation} T{evidence.get('turn', '?')} {reason}，七系默认按 8 级模拟。{edited}"
     for school, expected in side["research"].items():
@@ -605,9 +632,10 @@ def worker(job, attempt):
     values = arena_parameters(request, name, data / "savedgames" / "Source", request["mods"], job)
     path = work / "arena.json"
     dump(path, values)
-    prepared = arena_build.main(path, player_orders=orders, staged=True)
+    with collect_notices() as notices:
+        prepared = arena_build.main(path, player_orders=orders, staged=True)
     save = config.save_dir(name)
-    warnings = prepared.get("warnings", [])
+    warnings = [*notices, *prepared.get("warnings", [])]
     try:
         levels = research.read_levels(save)
     except ValueError as exc:
@@ -616,9 +644,15 @@ def worker(job, attempt):
     for key in ("player", "enemy"):
         nation = prepared[f"{key}_nation"]
         warnings.extend(research_warnings(nation, request[key], levels.get(nation)))
+    for province, leaders in prepared["assumptions"].get("scout_commanders", {}).items():
+        names = Counter(gamedata.units()[kind].name for kind in leaders)
+        text = "、".join(f"{name} × {count}" for name, count in names.items())
+        warnings.append(f"省 {province} 侦察未识别独立军指挥官，已从估计兵力中指定 {text} 领队，总人数不变。")
     result = {"game": name, "research": levels, "mode": request["mode"],
               "player": prepared["player_nation"], "enemy": prepared["enemy_nation"],
               "turn": struct.unpack_from("<I", (save / "ftherlnd").read_bytes(), 14)[0]}
+    if prepared.get("source_check"):
+        result["source_check"] = prepared["source_check"]
     if "preparation_retries" in prepared:
         result["preparation_retries"] = prepared["preparation_retries"]
         retries = prepared["preparation_retries"]
@@ -636,10 +670,10 @@ def worker(job, attempt):
         origin, province = prepared[f"{side}_province"], prepared[f"{other}_province"]
         forced = prepared["deployed_troops"][side]
         if len(forced) != sum(len(p.get("deployTroops", [])) for p in request[side]["picks"]):
-            raise ValueError("准备回合后缺少指定参战的士兵，请重新筛选")
+            warnings.append("准备回合后缺少指定参战的士兵, 按实际可用名单继续.")
         moved, leader_count, held = deploy(save, attacker, origin, province, prepared["placeholder_gods"][attacker],
                                            [c["uid"] for c in prepared["participants"][side] if c["deploy"]],
-                                           [r["uid"] for r in forced])
+                                           [r["uid"] for r in forced], warn=warnings.append)
         if forced:
             result["deployed_troops"] = forced
         plans = {prepared[f"{key}_nation"]: rows for key, rows in prepared["participants"].items()}
@@ -658,7 +692,7 @@ def worker(job, attempt):
             raise TrialError("host", f"游戏在战斗结算时出错 ({failure}), 本场未计入结果")
         hosted_turn = struct.unpack_from("<I", (save / "ftherlnd").read_bytes(), 14)[0]
         if hosted_turn != result["turn"] + 1:
-            raise ValueError("自动战斗没有推进到下一回合")
+            raise TrialError("host", "自动战斗没有推进到下一回合")
         result.update(read_result(save, log, attacker, defender, province, moved, leader_count,
                                   work / "battle.json.gz", pd=field.get("pd"), plans=plans, forced_troops=forced,
                                   dominion=field["dominion"],
@@ -784,7 +818,7 @@ def stage_inputs(req, turn, enemy, job, engine):
 
 
 def run(request_path, output):
-    req = json.loads(load(request_path))
+    req = arena_request(json.loads(load(request_path)))
     turn = Path(req.pop("turn")).resolve()
     enemy = Path(req.pop("enemy_turn", turn)).resolve()
     req["separate_enemy"] = enemy != turn

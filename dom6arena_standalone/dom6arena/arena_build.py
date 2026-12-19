@@ -40,15 +40,15 @@ if __package__ in (None, ''):
 
 from . import (assumptions, battlelog, blesses, combined, config, defense, gamedata, generated, moddata, newgame,
                research, runner, savecrc, saveedit, trn_parse, turn_archive, unit_state)
-from .trial_errors import PreparationFailure, TrialError
+from . import binary_records, orders as pending, report_army
+from .trial_errors import PreparationFailure, TrialError, notice
 
 XOR = 0x4F
 STRIDE = saveedit.UNIT_TABLE_STRIDE
 CHUNK_TAIL = 175          # name length + 175 == offset of the f4 01 00 00 marker
-# Unit types the debug mod grants every capital at game creation.  The
-# arena's own grant stays (see _keep_offsets); a copied army never brings
-# one along (see _without_debug).
-DEBUG_TYPES = {46, 9001, 9002}
+# Only the generated world is known to have the two type-46 grants.
+DEBUG_TYPES = {9001, 9002}
+ARENA_GRANTS = DEBUG_TYPES | {46}
 # ``_battle_report_picks`` may also carry non-battle choices
 # (``copy`` = "own"/"scout").  Only these values describe a battle report;
 # every consumer of the list that expects attacker/defender/seq filters with
@@ -96,6 +96,11 @@ def _next_indepstr(current: int, count: int, required: int) -> int:
         return min(MAX_INDEPSTR, current + 1)
     step = -(-(required - count) // 60)           # ceil division
     return min(MAX_INDEPSTR, current + step)
+
+
+def _enc_name(text: str) -> str:
+    """Represent a display name using the builder's byte-preserving convention."""
+    return text.encode('utf-8').decode('latin1')
 
 
 def _enc(text: str) -> bytes:
@@ -524,6 +529,10 @@ def _uid_nation_map(buf: bytes) -> dict[int, int]:
     such files should pass the ftherlnd-derived map of the same game
     instead (world unit ids are stable across every file of a game).
     """
+    tables = binary_records.current(buf)
+    if tables is not None:
+        return {uid: struct.unpack_from('<H', buf, off + 64)[0]
+                for uid, off in tables.units.items()}
     table = _ftherlnd_unit_table(buf)
     if table is not None:
         base, stride, count = table
@@ -556,9 +565,19 @@ def _pretender_uid(raw: bytes, name: str, uids: set[int]) -> int | None:
                 return uid
 
 
+def _is_god_record(raw: bytes, off: int) -> bool:
+    """Check the engine's commander type and god flag at the unit's UID.
+
+    Chassis alone cannot identify kings. Debug and nation-specific gods can
+    use types missing from pretenders.csv, and ordinary units can share a
+    god's type and name. Borrowing a king slot can abort the host.
+    """
+    return raw[off + 21] == 4 and struct.unpack_from('<H', raw, off + 42)[0] == 636
+
+
 def _god_marker(raw: bytes, pos: int) -> bool:
-    """An individual turn record can share both name and type with a god."""
-    return raw[pos + 25] == 4 and struct.unpack_from('<H', raw, pos + 46)[0] == 636
+    """Turn records start four bytes before the unit's UID."""
+    return _is_god_record(raw, pos + 4)
 
 
 def _roster_god(records, chassis):
@@ -897,13 +916,19 @@ def _com_name_start(raw: bytes, pos: int) -> int | None:
 def _trn_commander(raw: bytes, uid: int) -> dict | None:
     """The com record of unit ``uid`` in a .trn, or None if it has none.
 
-    Only commanders (and pretenders) carry such a record; an accidental
-    ``0x4f + uid`` elsewhere in the file is rejected by the name check
-    (printable, second letter lowercase) and the squad-slot check.
+    Use the bounded current table when available. Older saves and partial
+    order files still need the name heuristic. Never borrow a replay record.
     """
+    tables = binary_records.current(raw)
+    if tables is not None:
+        return tables.commander(raw, uid)
     pat = b'\x4f' + struct.pack('<I', uid)
+    ranges = trn_parse.vcr_ranges(raw)
     pos = raw.find(pat)
     while pos >= 0:
+        if any(lo <= pos < hi for lo, hi in ranges):
+            pos = raw.find(pat, pos + 1)
+            continue
         name_start = _com_name_start(raw, pos)
         if name_start is not None:
             # latin-1 keeps one char per byte, so _enc() writes the name back
@@ -968,6 +993,8 @@ def _checked_trn_com(trn_raw: bytes, uid: int) -> dict | None:
     com = _trn_commander(trn_raw, uid)
     if com is None:
         return None
+    if binary_records.current(trn_raw) is not None:
+        return com
     if not _com_tail_ok(com.get('tail') or b''):
         print(f'  NOTE: .trn com candidate for uid {uid} is a stale text '
               f'block, not a commander record; name and equipment not copied')
@@ -987,6 +1014,19 @@ def _source_com(h2_raw: bytes | None, trn_raw: bytes, uid: int
     falls back to its own .trn record by uid; that is the same unit (the
     lookup is uid-keyed), not one of the stale-name false positives above.
     """
+    tables = binary_records.current(trn_raw)
+    if tables is not None:
+        source = tables.commander(trn_raw, uid)
+        if source is None or not h2_raw:
+            return source
+        from . import pretenders
+        try:
+            pending_com = pretenders.named_commander(h2_raw, source['name'], uid)
+        except ValueError as exc:
+            notice(f'{exc}, 已改用回合初记录.')
+            return source
+        if pending_com:
+            return dict(pending_com, script_source='orders')
     com = _trn_commander(h2_raw, uid) if h2_raw else None
     if com is not None and _com_tail_ok(com.get('tail') or b''):
         return dict(com, script_source='orders')
@@ -1001,7 +1041,7 @@ def _source_com(h2_raw: bytes | None, trn_raw: bytes, uid: int
 VANILLA_ITEM_MAX = 529   # data/item.trs in a stock Dominions 6 install
 ITEM_MAX_ID = 699        # raised from the loaded mods (#selectitem/#newitem)
 
-# The item slots are u16 LE at the very start of the com tail: 23 slots,
+# The item slots are i16 LE at the very start of the com tail: 23 slots,
 # slot k at tail + 2k (0..44).  Verified against the engine: injecting id 12
 # at +24 reproduces "bad equip", while tail +46/152/162 are not item slots.
 # tail + 141..148 holds the eight carried gem counts (and +149 the ninth).
@@ -1048,11 +1088,15 @@ def _item_max_from_mods(mods, installed=None) -> int:
 
 
 def _items_of(tail: bytes) -> list[int]:
-    """Item ids held in the com tail's 23 equipment slots (u16 LE)."""
+    """Item ids held in the com tail's 23 equipment slots (signed i16 LE)."""
     if len(tail) < T_ITEMS_END:
         return []
-    return [struct.unpack_from('<H', tail, o)[0]
-            for o in range(T_ITEMS, T_ITEMS_END, 2)]
+    return list(struct.unpack_from('<23h', tail))
+
+
+def _allowed_item(iid):
+    # The Windows 6.40 engine range-checks signed words against +/-1999.
+    return -1999 <= iid <= min(1999, ITEM_MAX_ID)
 
 
 T_SPELL_SLOT_MAX = 0x4000   # real spell ids sit far below this
@@ -1075,7 +1119,7 @@ def _com_tail_ok(tail: bytes) -> bool:
         return False
     if any(tail[130 + i] > 15 for i in range(10)):
         return False
-    if any(v and v != 0xFFFF and v > ITEM_MAX_ID for v in _items_of(tail)):
+    if any(not _allowed_item(v) for v in _items_of(tail)):
         return False
     for k in range(5):
         v = struct.unpack_from('<H', tail, T_SPELL_SCRIPTS + 2 * k)[0]
@@ -1099,13 +1143,15 @@ def _sanitize_items(tail: bytearray, who: str) -> bytearray:
         return tail
     cleared = []
     for off in range(T_ITEMS, T_ITEMS_END, 2):
-        iid = struct.unpack_from('<H', tail, off)[0]
-        if iid and (iid > ITEM_MAX_ID or iid == 0xFFFF):
+        iid = struct.unpack_from('<h', tail, off)[0]
+        if iid == -1 or not _allowed_item(iid):
             struct.pack_into('<H', tail, off, 0)
-            cleared.append(iid)
+            if iid != -1:
+                cleared.append(iid)
+        elif iid < 0:
+            notice(f'{who} 装备格 {off // 2 + 1} 保留原始有符号值 {iid}, 未推断其效果.')
     if cleared:
-        print(f'  dropped invalid item id(s) {cleared} on {who} '
-              f'(arena item table ends at {ITEM_MAX_ID})')
+        notice(f'{who} 已清除无法使用的物品 {cleared}, 保留其余装备与命令.')
     return tail
 
 
@@ -1858,14 +1904,29 @@ def _army_unitspecs(raw: bytes, records: list[dict]) -> list[dict]:
 def _without_debug(raw: bytes, records: list[dict]) -> list[dict]:
     """Source records minus the debug mod's pregame grant.
 
-    A copied capital would otherwise bring the debug mod's free commanders
-    (46 Mounted Commander, 9001 Debug Sensei, 9002 mounted tester) into the
-    arena.  A dropped rider (+81 = -2) drags its mount (+81 = rider uid)
+    A vanilla Mounted Commander (46) is not proof of a debug grant.
+    A dropped rider (+81 = -2) drags its mount (+81 = rider uid)
     with it, so mounted commanders are never split apart.
     """
     # A .trn record carries a 4 byte prefix versus the ftherlnd unit table
     # (uid at +4 instead of +0), so the master chain sits at +85, not +81.
+    if not any(_enc(name) + b'\x4f' in raw for name in DEBUG_MODS):
+        return records
     drop = {r['uid'] for r in records if r['type'] in DEBUG_TYPES}
+    tables = binary_records.current(raw)
+    if tables is not None:
+        # The debug event allocates nine Senseis, four mounted testers
+        # and two Mounted Commanders. Require the whole same-owner grant.
+        grants = [(j, 9001) for j in range(9)] + [(j, 9002) for j in (9, 11, 13, 15)]
+        grants += [(17, 46), (19, 46)]
+        for start, off in tables.units.items():
+            if struct.unpack_from('<H', raw, off + 32)[0] != 9001:
+                continue
+            owner = raw[off + 64:off + 66]
+            if all((loc := tables.units.get(start + j)) is not None
+                   and raw[loc + 64:loc + 66] == owner
+                   and struct.unpack_from('<H', raw, loc + 32)[0] == kind for j, kind in grants):
+                drop.update((start + 17, start + 19))
     changed = True
     while changed:
         changed = False
@@ -2792,7 +2853,7 @@ def _player_trn(save_dir: Path, nation: int, read_turn=None) -> tuple[Path, byte
         for trn_path in own_files:
             raw = read_turn(trn_path)
             try:
-                scored.append((sum(1 for r in trn_parse.unit_records(
+                scored.append((sum(1 for r in trn_parse.current_unit_records(
                     raw) if r['nation'] == nation), trn_path))
             except Exception:
                 scored.append((0, trn_path))
@@ -2867,6 +2928,11 @@ def _battle_com_candidates(raw: bytes, rep: dict) -> list[dict]:
     well-formed tail (see :func:`_com_tail_ok`) so unrelated text cannot
     qualify.
     """
+    tables = binary_records.replay(raw, rep['vcr'], rep['bcd'])
+    if tables is not None:
+        return [dict(tables.commander(raw, uid), script_source='report',
+                     type=struct.unpack_from('<H', raw, tables.units[uid] + 32)[0])
+                for uid in tables.commanders]
     start = rep['vcr'] + 7
     end = rep['bcd']
     nations = (rep['attacker'], rep['defender'])
@@ -3127,7 +3193,7 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
         side_nat = rep[copy]
         phase = br.get('timing', 'before')
         if isinstance(phase, dict):        # per nation, as _pick_battle_reports
-            phase = phase.get(side_nat, 'before')
+            phase = phase.get(side_nat, phase.get(str(side_nat), 'before'))
         if phase not in ('before', 'after'):
             raise ValueError(
                 f'battle report at province {prov}: "timing" must be '
@@ -3146,6 +3212,13 @@ def _report_details(raw: bytes, entries, side: str) -> tuple[list[int], list[dic
         # battle start, not the survivors.
         snaps_for_side = _scan_vcr_snapshots(raw, rep['vcr'], rep['bcd'],
                                              side_nat)
+        structured = report_army.reconstruct(raw, rep, side_nat, prov, phase, snaps_for_side, len(units))
+        if structured is not None:
+            units.extend(r['type'] for r in structured)
+            all_details.extend(structured)
+            continue
+        if binary_records.national(raw):
+            notice(f'省 {prov} 战报 {rep["seed"]} 未能完整定位回放表, 使用兼容读取, 请复核名单.')
         if army and phase == 'before' and len(army) == 1 and snaps_for_side:
             only = next(iter(army))
             if not any(s.get('type') == only
@@ -3410,7 +3483,7 @@ def _vcr_unit_offsets(seg: bytes) -> range:
             uid, = struct.unpack_from('<I', seg, pos)
             if uid == 0xffffffff and pos > start:
                 return range(start, pos, STRIDE)
-            if not 1 <= uid < 10_000_000:
+            if not 0 <= uid < 600_000:
                 break
     # Older and partial reports may lack one or both boundaries.
     return range(len(seg) - STRIDE + 1)
@@ -3440,9 +3513,12 @@ def _scan_vcr_snapshots(raw: bytes, vcr_start: int, bcd_start: int,
     """
     out: dict[int, dict] = {}
     seg = raw[vcr_start:bcd_start]
-    for pos in _vcr_unit_offsets(seg):
+    tables = binary_records.replay(raw, vcr_start, bcd_start)
+    offsets = ((off - vcr_start for off in tables.units.values())
+               if tables is not None else _vcr_unit_offsets(seg))
+    for pos in offsets:
         uid = struct.unpack_from('<I', seg, pos)[0]
-        if not (1 <= uid < 10_000_000):
+        if uid >= 10_000_000 or (not uid and tables is None):
             continue
         sq = struct.unpack_from('<I', seg, pos + 28)[0]
         typ = struct.unpack_from('<H', seg, pos + 32)[0]
@@ -3787,7 +3863,7 @@ def _visible_enemy_units(raw: bytes, province: int,
         return [], 0
     units = gamedata.units()
     picked: list[dict] = []
-    for record in trn_parse.current_unit_records(raw):
+    for record in _without_debug(raw, trn_parse.current_unit_records(raw)):
         if record['province'] != province or record['nation'] != nation:
             continue
         if record['type'] not in units:
@@ -3862,8 +3938,7 @@ def _enemy_army(raw: bytes, enemy_cfg: dict,
     # An observer's orders describe a different army.
     if orders and research.file_nation(raw) != enemy_nation:
         orders = None
-    ordered_squads = {r['uid']: struct.unpack_from('<I', orders, r['pos'] + 32)[0]
-                      for r in trn_parse.unit_records(orders)} if orders else {}
+    ordered_squads = trn_parse.order_squads(raw, orders)
     # Synthetic source uids for mounts a scout report only implies.  A report
     # names the rider type, never its mount; ``mountmnr`` in units.csv is the
     # mount type.  The pair needs a link at +81, and _apply_master_chain only
@@ -3919,7 +3994,8 @@ def _enemy_army(raw: bytes, enemy_cfg: dict,
                 role = 'unit'
             else:
                 com = _source_com(orders, raw, uid)
-                role = 'cmdr' if com or gamedata.unit_type_role(unit_type) == 'cmdr' else 'unit'
+                guess = binary_records.current(raw) is None and gamedata.unit_type_role(unit_type) == 'cmdr'
+                role = 'cmdr' if com or guess else 'unit'
         if role == 'pretender':
             if explicit_god or god is not None:
                 # A nation has one god.  Extra sighted chassis are not copied
@@ -4430,6 +4506,30 @@ def _grow_unit_table(raw: bytearray, base: int, stride: int, count: int,
     return count + extra
 
 
+def _army_capacity(raw, base, stride, count, skip, player, enemy, player_size, enemy_size):
+    """Return extra slots and which army can be allocated first.
+
+    The other nation's native slots are protected until it releases its
+    surplus. A smaller army can still need more borrowed slots than a larger
+    one. Count each side's own slots, including its reserved pretender.
+    """
+    need = {player: player_size + 1, enemy: enemy_size + 1}
+    spare = 0
+    for off in range(base, base + count * stride, stride):
+        if off in skip:
+            continue
+        owner, = struct.unpack_from('<H', raw, off + 64)
+        if owner in need:
+            need[owner] -= 1
+        elif not _is_god_record(raw, off):
+            spare += 1
+    extra = max(0, need[player] + need[enemy] - spare)
+    enemy_first = enemy_size <= player_size
+    if need[enemy if enemy_first else player] > spare + extra:
+        enemy_first = not enemy_first
+    return extra, enemy_first
+
+
 def _write_nation_army(raw: bytearray, base: int, stride: int, count: int,
                        nation: int, composition: list[int | dict],
                        province: int,
@@ -4469,26 +4569,10 @@ def _write_nation_army(raw: bytearray, base: int, stride: int, count: int,
     if not records:
         raise ValueError(f'no unit records for nation {nation}')
 
-    def _is_god_record(off: int) -> bool:
-        """True when the engine currently treats this record as a king.
-
-        The king markers are the com type (``+21 == 4``) and the 0x027C god
-        flag (``+42 == 636``) -- in every save checked, the only records that
-        carry them are the nations' gods.  The unit type cannot answer this:
-        a god record is not necessarily a chassis ``pretenders.csv`` knows
-        (the debug mod's god is type 8997, and saves also hold nation-specific
-        gods such as 441 Consort or 1967 Slayer Sanguine), and a slot's type
-        is exactly what gets rewritten.  Type data says what a slot *should*
-        be, the markers say what the engine *thinks* it is; "king is no god"
-        is the mismatch between the two.
-        """
-        return (raw[off + 21] == 4
-                and struct.unpack_from('<H', raw, off + 42)[0] == 636)
-
     # The debug mod's capital god (nation 97/98, neither player) is not
     # protected, so it can end up in the spare pool.  Borrowing it would take
     # that nation's king away, so spare god records are left where they are.
-    spare = [off for off in spare if not _is_god_record(off)]
+    spare = [off for off in spare if not _is_god_record(raw, off)]
     own_records = list(records)   # before borrowing, so the god stays native
     while len(records) < needed and spare:
         off = spare.pop(0)
@@ -4505,7 +4589,7 @@ def _write_nation_army(raw: bytearray, base: int, stride: int, count: int,
     # pretender list), so a chassis-typed marked record wins over one whose
     # type was already zeroed/rewritten.
     chassis = gamedata.pretenders().get(nation, set())
-    marked = [off for off in own_records if _is_god_record(off)]
+    marked = [off for off in own_records if _is_god_record(raw, off)]
     god_off = next(
         (off for off in marked
          if struct.unpack_from('<H', raw, off + 32)[0] in chassis),
@@ -4787,6 +4871,15 @@ def _player_placeholder(uid, source_record, roster_god):
     return uid if source_record is None and roster_god is None else None
 
 
+def _local_orders(turn, raw):
+    if turn_archive.is_archived(turn):
+        return None
+    orders, stale = pending.paired_orders(turn, raw)
+    if stale:
+        notice(f'{turn.name} 的相邻命令不匹配, 已改用回合初记录.')
+    return orders
+
+
 def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
           staged: bool = False) -> dict:
     # Only the Web worker has already archived and frozen its inputs. A legacy
@@ -4887,14 +4980,15 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         print(f'  NOTE: {trn_path.name} is not {own_base}.trn; the .2h '
               f'orders are not read')
         h2_raw = None
-    elif turn_archive.is_archived(trn_path):
+    elif turn_archive.is_archived(trn_path) or (staged and player_orders is None):
         h2_raw = None
     elif player_orders is not None:
         # The Web UI supplies orders read from the original file in memory.
-        h2_raw = player_orders
+        h2_raw = player_orders if pending.orders_match(trn_raw, player_orders) else None
+        if h2_raw is None:
+            notice('命令与当前回合不匹配, 已改用回合初记录.')
     else:
-        h2_path = trn_path.with_suffix('.2h')
-        h2_raw = h2_path.read_bytes() if h2_path.exists() else None
+        h2_raw = _local_orders(trn_path, trn_raw)
     src_raw = trn_raw
 
     # Battle reports are picked interactively ONCE per province, over the
@@ -4918,6 +5012,10 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             own_nation=source_nation,
             timing=(player_cfg.get('timing') or None))
         player_cfg['_battle_report_picks'] = picks
+    references = {}
+    if staged:
+        from . import battle_roster
+        references['player'] = battle_roster.source_reference(player_cfg, read_turn, trn_raw, h2_raw)
     merged = {key: dict(duplicates=0, excluded=0) for key in ('player', 'enemy')}
     selected_player = None
     if player_cfg.get('_combine'):
@@ -4944,8 +5042,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     print(f'  unit source: {trn_path.name} '
           f'({len(src_units)} unit(s) of nation {source_nation} '
           f'in {province_copy})')
-    # Debug mod units are never copied: a copied capital would otherwise
-    # bring the pregame grant (46/9001/9002 and their mounts) along.
+    # Only drop mod-specific grants from identified debug sources.
     n_before = len(src_units)
     src_units = _without_debug(units_raw, src_units)
     if len(src_units) < n_before:
@@ -5101,9 +5198,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                       f'{own_base}.trn; the .2h orders are not read')
                 enemy_h2_raw = None
             else:
-                enemy_h2_path = enemy_trn_path.with_suffix('.2h')
-                enemy_h2_raw = (enemy_h2_path.read_bytes()
-                                if not turn_archive.is_archived(enemy_trn_path) and enemy_h2_path.exists() else None)
+                enemy_h2_raw = None if staged else _local_orders(enemy_trn_path, enemy_trn_raw)
             if not any(r['nation'] == enemy_nation.id
                        for r in trn_parse.current_unit_records(enemy_trn_raw)):
                 print(f'  NOTE: {enemy_trn_path.name} lists no unit of '
@@ -5112,9 +5207,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         else:
             enemy_trn_path, enemy_trn_raw = _player_trn(
                 enemy_dir, enemy_nation.id, read_turn)
-            enemy_h2_path = enemy_trn_path.with_suffix('.2h')
-            enemy_h2_raw = (enemy_h2_path.read_bytes()
-                            if not turn_archive.is_archived(enemy_trn_path) and enemy_h2_path.exists() else None)
+            enemy_h2_raw = None if staged else _local_orders(enemy_trn_path, enemy_trn_raw)
             print(f'enemy source {enemy_dir.name}: {enemy_trn_path.name}')
         if '_battle_report_picks' not in enemy_cfg:
             # Only this save's reports are offered, and only the picks that
@@ -5133,14 +5226,20 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         enemy_trn_raw = trn_raw
         enemy_h2_raw = h2_raw
     enemy_raw = enemy_trn_raw
+    if staged:
+        references['enemy'] = battle_roster.source_reference(enemy_cfg, read_turn, enemy_raw)
 
     enemy_report_records: list[dict] = []
     enemy_extra_specs = _custom_unit_specs(enemy_cfg.get('extra_units'))
     enemy_extra_start_at: list[int] = []
     model = assumptions.parse(enemy_cfg)
     if enemy_cfg.get('_combine'):
+        # Select by the original owner. The host nation only owns the
+        # generated roster. An independent monster is never its pretender.
+        independent = enemy_cfg.get('_independent')
         selected, merged['enemy'] = combined.prepare(
-            enemy_cfg, enemy_trn_path if enemy_dir is not None else trn_path,
+            dict(enemy_cfg, nation=0) if independent else enemy_cfg,
+            enemy_trn_path if enemy_dir is not None else trn_path,
             model=model, read_turn=read_turn)
         enemy_report_records = [dict(row, comp_index=i) for i, row in enumerate(selected)]
         selected_god = _roster_god(selected, gamedata.pretender_chassis())
@@ -5182,7 +5281,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     arena_uid_nation = _uid_nation_map(bytes(raw))
 
     # ---- transplant the player's pretender; give the enemy its bless -----
-    enemy_rec = _design_for_or_none(enemy_raw, enemy_nation.id)
+    enemy_rec = None if enemy_cfg.get('_independent') else _design_for_or_none(enemy_raw, enemy_nation.id)
     if enemy_rec and not all(v < BLESS_COUNT for v in enemy_rec['vals']):
         # Some saves store an extra array before the pretender name, which the
         # record walk cannot tell apart from the bless array; such a record
@@ -5667,7 +5766,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     # automatically.  Restrict the keep set to the two players because type
     # 46 can also occur in independent garrisons.
     keep_offs = {o for o in _keep_offsets(bytes(raw), base, stride, count,
-                                          DEBUG_TYPES)
+                                          ARENA_GRANTS)
                  if struct.unpack_from('<H', raw, o + 64)[0]
                  in (own_nation, enemy_nation.id)}
     if keep_offs:
@@ -5726,7 +5825,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     _copy_report_mounts(trn_raw, player_report_entries, src_specs,
                         player_report_specs)
     def _report_com(view, record):
-        if 'spec' in record:  # combined roster, including known non-commanders
+        if 'spec' in record or record.get('historical'):
             return record['com']
         return record.get('com') or _checked_trn_com(view, record['uid'])
 
@@ -5746,13 +5845,13 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     # garrisons) can be too small, so the table is grown instead of forcing
     # a recreation -- more records can simply be inserted before its
     # 0xFFFFFFFF sentinel (see _grow_unit_table).
-    required = len(src_specs) + 1 + len(enemy_specs) + 1 + len(keep_offs)
-    if count < required:
-        count = _grow_unit_table(raw, base, stride, count, required - count)
-        print(f'  unit table grown to {count} records (armies need '
-              f'{required})')
+    extra, enemy_first = _army_capacity(raw, base, stride, count, keep_offs, own_nation,
+                                        enemy_nation.id, len(src_specs), len(enemy_specs))
+    if extra:
+        count = _grow_unit_table(raw, base, stride, count, extra)
+        print(f'  unit table grown to {count} records')
 
-    # The smaller army goes first: it keeps only the records it needs, and
+    # The first army keeps only the records it needs, and
     # the surplus records it owns are handed over to the other nation (the
     # table's total capacity is fixed).
     #
@@ -5761,8 +5860,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     # Instead they get the province of whichever nation ends up owning them,
     # so the engine never flags them.
     warnings = []
-    warn = warnings.append if staged else None
-    if len(enemy_specs) <= len(src_specs):
+    warn = warnings.append if staged else notice
+    if enemy_first:
         e_god, e_used, e_left = _write_nation_army(
             raw, base, stride, count, enemy_nation.id, enemy_specs,
             enemy_prov, god_type=enemy_god_type, protected=[own_nation],
@@ -5918,7 +6017,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     # A legacy manual selection may lack individual names. Its type counts
     # must never promote a different soldier in a Web roster or enemy army.
     cmdr_counts = {}
-    if not player_cfg.get('_picks_ui') and selected_player is None:
+    if (not player_cfg.get('_picks_ui') and selected_player is None
+            and binary_records.current(src_raw) is None):
         if h2_raw:
             cmdr_counts = trn_parse.commander_type_counts(h2_raw, set(province_copy))
         if not cmdr_counts:
@@ -5975,11 +6075,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         # .2h leaves without a squad are picked up by the rebalance pool
         # below (31 Bird Knights and 36 War Birds of province 67, whose .trn
         # squad is stale).
-        h2_squad: dict[int, int] = {}
-        if h2_raw:
-            for r2 in trn_parse.unit_records(h2_raw):
-                h2_squad[r2['uid']] = struct.unpack_from(
-                    '<I', h2_raw, r2['pos'] + 32)[0]
+        h2_squad = trn_parse.order_squads(src_raw, h2_raw)
         stamped: dict[int, list[int]] = {}
         stamp_of: dict[int, int] = {}
         for r in src_units:
@@ -6243,8 +6339,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             # record (battle-time equipment, gems, paths and script), else the
             # .2h, else the .trn.
             god_com = (player_god_com
-                       or (_trn_commander(h2_raw, god_uid) if god_uid else None))
-            if god_com is None and god_uid:
+                       or (_trn_commander(h2_raw, god_uid) if god_uid is not None else None))
+            if god_com is None and god_uid is not None:
                 # The .2h only lists commanders with orders; a sleeping
                 # pretender has no record there at all.  Without the fallback
                 # the arena .2h got an all-zero tail, and the client draws the
@@ -6807,10 +6903,10 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     if selected_player is not None:
         assumptions.assign(raw, (base, stride, count), p_slots, src_specs,
                            extra_h2['player'], com_splices, player_scouts,
-                           attacking=field.get('defender') == enemy_nation.id)
+                           attacking=field.get('defender') == enemy_nation.id, warn=warn)
     assumptions.assign(raw, (base, stride, count), e_slots, enemy_specs,
                        extra_h2['enemy'], com_splices, model,
-                       attacking=field.get('defender') == own_nation)
+                       attacking=field.get('defender') == own_nation, warn=warn)
     model['leader_uids'] = [row[2] for row in extra_h2['enemy']]
     if enemy_god_index is not None or enemy_scout_god:
         model['leader_uids'].append((e_god - base) // stride + 1)
@@ -6842,7 +6938,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     staged_rosters = {}
     if selected_player is not None:
         staged_rosters['player'] = combined.check_staged(
-            raw, base, stride, p_slots, src_specs, selected_player, com_splices, player_report_god)
+            raw, base, stride, p_slots, src_specs, selected_player, com_splices, player_report_god, warn=warn)
         selections['player'] = participants.bind(
             selected_player, player_report_god, p_god, p_slots, src_specs, base, stride,
             scripts=bound_scripts[own_nation], god_orders_name=god_orders_names.get('player'))
@@ -6857,7 +6953,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                 src_name, god_orders_names.get('player', src_name), battle_scripts.slots(player_god_com['tail']))
     if enemy_cfg.get('_combine'):
         staged_rosters['enemy'] = combined.check_staged(
-            raw, base, stride, e_slots, enemy_specs, enemy_report_records, com_splices, enemy_report_god)
+            raw, base, stride, e_slots, enemy_specs, enemy_report_records, com_splices, enemy_report_god, warn=warn)
         selections['enemy'] = participants.bind(
             enemy_report_records, enemy_report_god, e_god, e_slots, enemy_specs, base, stride,
             scripts=bound_scripts[enemy_nation.id], god_orders_name=god_orders_names.get('enemy'))
@@ -6962,7 +7058,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         elif any(bound_scripts.values()):
             # Design transplantation replaces placeholder god names and
             # moves the unit table, so resolve offsets in the final buffer.
-            battle_scripts.bind_loadouts(buf, _ftherlnd_unit_table(buf), bound_scripts)
+            battle_scripts.bind_loadouts(buf, _ftherlnd_unit_table(buf), bound_scripts, warn=warn)
         if prepared and bound_turns:
             restored += battle_scripts.restore(buf, world.name, bound_scripts, warn=warn)
         if bytes(buf) != data:
@@ -7033,6 +7129,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         'assumptions': model,
         'player_scouts': player_scouts,
         'merged': merged,
+        'source_reference': references,
         # Re-applies designs and personal spell scripts after a host.
         'patch_turn_files': _patch_turn_files,
     }
@@ -7144,6 +7241,13 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         if staged:
             from . import battle_roster
             result['battle_rosters'] = battle_roster.standing(raw, result)
+            result['source_check'] = {}
+            for side, reference in result.pop('source_reference', {}).items():
+                nation = result[f'{side}_nation']
+                check = battle_roster.compare_source(reference, result['battle_rosters'][nation], nation,
+                                                     result.get('placeholder_gods', {}).get(nation))
+                if check is not None:
+                    result['source_check'][side] = check
         log, over = newgame.host_once(result['game'], timeout=180.0,
                                       mods=result['mods'] if profiles else cfg.get('mods') or [])
         print('game_over:', over)
@@ -7179,6 +7283,12 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
             if not failure:
                 failure = battle_roster.preparation_error(
                     (save / 'ftherlnd').read_bytes(), result, result['battle_rosters'])
+                if failure:
+                    corrections = battle_roster.reserve_recruits(save, raw, result, cfg)
+                    if corrections:
+                        result.setdefault('warnings', []).extend(corrections)
+                        failure = battle_roster.preparation_error(
+                            (save / 'ftherlnd').read_bytes(), result, result['battle_rosters'])
         if failure:
             print(f'  preparation attempt {attempt}/{tries} failed: {failure}')
             if attempt == tries:
@@ -7197,12 +7307,12 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
             only = any(cfg.get(side, {}).get('pd_only')
                        for side in ('player', 'enemy'))
             defense.prepare(save, field, only)
-        warn = result.setdefault('warnings', []).append if staged else None
+        warn = result.setdefault('warnings', []).append if staged else notice
         result['deployed_troops'] = combined.check_prepared(save, result, warn=warn)
-        assumptions.finalize(save, result)
+        assumptions.finalize(save, result, warn=warn)
         if any(result.get('participants', {}).values()):
             from . import participants
-            participants.finalize(save, result)
+            participants.finalize(save, result, warn=warn)
         from . import battle_scripts
         plans = result.get('bound_scripts', {})
         battle_scripts.apply_overrides(plans, result.get('participants', {}), result.get('assumptions', {}))
@@ -7210,10 +7320,14 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         unit_state.verify_prepared(save, result.get('expected_units'), result.get('participants', {}), warn=warn)
         # The Web worker records the actual research and any differences.
         if profiles and not staged:
-            actual_research = research.read_levels(save)
-            if any(actual_research[nation] != levels
-                   for nation, levels in expected_research.items()):
-                raise RuntimeError('the preparation turn changed the requested research levels')
+            try:
+                actual_research = research.read_levels(save)
+            except ValueError as exc:
+                notice(f'无法核对战前科研 ({exc}), 按实际等级继续.')
+            else:
+                for nation, levels in expected_research.items():
+                    if actual_research.get(nation) != levels:
+                        notice(f'国家 {nation} 的战前科研与设置不同, 按实际等级继续.')
         print('after host (as seen in each side\'s own .trn):')
         for nat_id, prov in ((result['player_nation'], pp),
                              (result['enemy_nation'], ep)):
