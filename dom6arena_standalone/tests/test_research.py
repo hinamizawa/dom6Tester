@@ -34,6 +34,21 @@ def turn(*replays, nation=88, levels=ATLANTIS, number=37, game=b"Example"):
 
 
 class ResearchSources(unittest.TestCase):
+    def test_battle_assumptions_and_readback_are_warnings(self):
+        side = dict(research=dict.fromkeys(research.ALIASES, 8))
+        levels = dict.fromkeys(research.SCHOOLS, 8)
+        self.assertEqual(list(desktop_backend.research_warnings(6, side, levels)), [])
+        side["researchEvidence"] = dict(turn=39, fallback=8, status="missing", changed=[], corrected=[])
+        missing, = desktop_backend.research_warnings(6, side, levels)
+        self.assertRegex(missing, "国家 6 T39.*无国家存档.*8 级")
+        side["researchEvidence"].update(status="conflict", changed=["enc"], corrected=["blood"])
+        side["research"]["enc"] = 3
+        conflict, mismatch, correction = desktop_backend.research_warnings(6, side, levels)
+        self.assertRegex(conflict, "冲突.*手动")
+        self.assertRegex(mismatch, "enc.*3.*8")
+        self.assertRegex(correction, "blood.*输入无效")
+        self.assertIn("无法核对", list(desktop_backend.research_warnings(6, side, None))[-1])
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

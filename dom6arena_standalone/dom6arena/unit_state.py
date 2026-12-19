@@ -41,10 +41,18 @@ def read(raw, off):
                  personal_effects.read(raw, off))
 
 
-def write(buf, off, state):
+def write(buf, off, state, *, warn=None):
     # Never import nation, location, leadership, rider links or other IDs.
     if state.effects or personal_effects.read(buf, off):
-        personal_effects.write(buf, off, state.effects)
+        try:
+            personal_effects.write(buf, off, state.effects)
+        except ValueError as exc:
+            # The slot writer checks capacity and ambiguity before modifying
+            # anything. Leave unknown pairs intact and still recover HP, XP etc.
+            if warn is None:
+                raise
+            uid, = struct.unpack_from('<I', buf, off)
+            warn(f'单位 {uid} 保留测试局原有效果, 其余状态照常写入 ({exc})')
     struct.pack_into('<Q', buf, off + 4, state.conditions)
     buf[off + 15] = (buf[off + 15] & ~2) | state.prophet
     buf[off + 17] = (buf[off + 17] & ~0x20) | state.veteran
@@ -131,7 +139,7 @@ def _visible(raw, expected):
             yield uid, unit['pos'] + 4, entry
 
 
-def restore(buf, expected, *, turn):
+def restore(buf, expected, *, turn, warn=None):
     """Undo the synthetic month, including healing, aging and new XP."""
     if not expected:
         return
@@ -141,10 +149,14 @@ def restore(buf, expected, *, turn):
         if entry.god and not turn:
             hp, = struct.unpack_from('<H', buf, off + 34)
             entry = expected[uid] = entry._replace(state=entry.state._replace(hp=hp))
-        write(buf, off, entry.state)
+        write(buf, off, entry.state, warn=warn)
 
 
-def _check(uid, entry, actual, where, *, replay=False):
+def _effect_text(pairs):
+    return ', '.join(f'{key} × {value}' for key, value in pairs) or '无'
+
+
+def _check(uid, entry, actual, where, *, replay=False, warn=None):
     for name, got, want in zip(State._fields, actual, entry.state, strict=True):
         if replay and name in ('kills', 'history'):
             continue
@@ -152,11 +164,18 @@ def _check(uid, entry, actual, where, *, replay=False):
             got, want = got & PERSISTENT, want & PERSISTENT
         if got != want:
             delta = f'，差异位 {got ^ want:#x}' if name == 'conditions' else ''
-            raise TrialError(f'state.{name}', f'{where} 国家 {entry.nation} 单位 {uid} 的 {name} 不一致'
-                             f' (应为 {want}, 实为 {got}{delta})')
+            if warn is not None:
+                if name == 'effects':
+                    want, got = _effect_text(want), _effect_text(got)
+                    name = '个人效果 (effects)'
+                before, after = ('战前', '回放') if replay else ('预期', where)
+                warn(f'国家 {entry.nation} 单位 {uid} 的 {name} 不一致 ({before} {want}, {after} {got}{delta})')
+            else:
+                raise TrialError(f'state.{name}', f'{where} 国家 {entry.nation} 单位 {uid} 的 {name} 不一致'
+                                 f' (应为 {want}, 实为 {got}{delta})')
 
 
-def verify_prepared(save, expected, participants):
+def verify_prepared(save, expected, participants, *, warn=None):
     if not expected:
         return
     for rows in participants.values():
@@ -168,9 +187,12 @@ def verify_prepared(save, expected, participants):
                 expected[uid] = entry._replace(state=state)
     raw = (save / 'ftherlnd').read_bytes()
     for uid, off, entry in _world(raw, expected):
-        _check(uid, entry, read(raw, off), '战前存档')
+        _check(uid, entry, read(raw, off), '战前存档', warn=warn)
         if entry.master is not None and struct.unpack_from('<i', raw, off + 81)[0] != entry.master:
-            raise ValueError(f'准备回合后单位 {uid} 的骑乘关系改变')
+            message = f'准备回合后单位 {uid} 的骑乘关系改变'
+            if warn is None:
+                raise ValueError(message)
+            warn(message)
         # The host can renumber squads during setup. Check the leader
         # separately in combined.check_prepared, then bind the final ID.
         expected[uid] = entry._replace(squad=struct.unpack_from('<I', raw, off + 28)[0])
@@ -183,13 +205,16 @@ def verify_prepared(save, expected, participants):
         for uid, off, entry in _visible(raw, expected):
             if entry.nation == viewer:
                 # Opponents may receive a partial view of the same unit.
-                _check(uid, entry, read(raw, off), path.name)
+                _check(uid, entry, read(raw, off), path.name, warn=warn)
                 missing.discard(uid)
     if missing:
-        raise TrialError('prepared.missing', f'所属国家的战前回合中缺少单位 {min(missing)}')
+        message = f'所属国家的战前回合中缺少单位 {min(missing)} 等 {len(missing)} 个单位, 以测试局世界档为准'
+        if warn is None:
+            raise TrialError('prepared.missing', message)
+        warn(message)
 
 
-def verify_replay(expected, nation, snapshots, province, moved=None):
+def verify_replay(expected, nation, snapshots, province, moved=None, *, warn=None):
     """Verify combat state. Only the prepared save must reproduce campaign history."""
     for uid, entry in expected.items():
         if entry.nation != nation or (moved is not None and uid not in moved):
@@ -197,14 +222,21 @@ def verify_replay(expected, nation, snapshots, province, moved=None):
         snap = snapshots.get(uid)
         if (not snap or snap['type'] != entry.kind or snap['province'] != province
                 or snap['pretender'] != entry.god):
-            raise TrialError('replay.identity', f'回放中无法核实国家 {nation} 单位 {uid} 的身份')
+            message = f'回放中无法核实国家 {nation} 单位 {uid} 的身份'
+            if warn is None:
+                raise TrialError('replay.identity', message)
+            warn(message)
+            continue
         if ((entry.squad is not None and snap['squad'] != entry.squad)
                 or (entry.master is not None and snap['master'] != entry.master)):
-            raise TrialError('replay.links', f'回放中单位 {uid} 的编队或骑乘关系改变')
+            message = f'回放中单位 {uid} 的编队或骑乘关系改变'
+            if warn is None:
+                raise TrialError('replay.links', message)
+            warn(message)
         actual = snap['state']
         # The engine may repack the ten parallel ID/value slots. Compare
         # complete pairs (including multiplicity), never IDs alone.
         if (actual.effects != entry.state.effects and isinstance(actual.effects, tuple)
                 and sorted(actual.effects) == sorted(entry.state.effects)):
             actual = actual._replace(effects=entry.state.effects)
-        _check(uid, entry, actual, '战斗回放', replay=True)
+        _check(uid, entry, actual, '战斗回放', replay=True, warn=warn)

@@ -119,9 +119,12 @@ const testLibrary = (() => {
     ].filter(Boolean).join(" · ");
     showSettings(entry);
     const incomplete = entry.rows.filter(r => r.mode === "auto" && (!r.available_detail || !r.available_log));
+    const warned = entry.rows.filter(r => r.warnings?.length).length;
     id("test-warning").textContent = [
       isRunning ? "批次仍在运行，完成后请刷新。" : running ? "当前有测试在运行，完成后再查看历史战报或复制配置。" : "",
       entry.failures?.length ? `已排除 ${entry.failures.length} 次试跑。最近一次：${entry.failures.at(-1).error}` : "",
+      warned ? (entry.mode === "prebattle" ? "战前存档有警告。" : `${warned} 场有警告，已计入统计。`) +
+        "点击「查看战报」了解详情。" : "",
       incomplete.length ? `${incomplete.length} 场缺少战斗详情或日志，可查看现存记录。` : "",
       ...entry.warnings, ...new Set(entry.rows.map(r => r.warning).filter(Boolean))
     ].filter(Boolean).join(" ");

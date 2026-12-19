@@ -18,9 +18,16 @@ def describe(com):
         else dict(marker=value) for value in values])
 
 
-def check_slots(expected, tail, uid, where):
+def check_slots(expected, tail, uid, where, *, warn=None, commander=""):
     for index, (want, got) in enumerate(zip(expected, slots(tail), strict=True), 1):
         if want != got:
+            if warn is not None:
+                name = gamedata.spell_names().get(want)
+                label = f"{want} {name}" if name else str(want)
+                actual = "空 (0)" if got == 0 else str(got)
+                before, after = ("战前", "回放") if "回放" in where else ("预期", where)
+                warn(f"指挥官 {uid} {commander} 施法脚本第 {index} 格 ({before} {label}, {after} {actual})")
+                continue
             raise ValueError(f"{where} 指挥官 {uid} 的施法脚本第 {index} 格不符"
                              f" (应为 {want}, 实为 {got})")
 
@@ -65,26 +72,36 @@ def apply_overrides(plans, participants, model):
             scripts[uid] = replace(script, tail=bytes(tail))
 
 
-def check_commander(script, tail, uid, where):
-    check_slots(script.expected, tail, uid, where)
+def check_commander(script, tail, uid, where, *, warn=None):
+    name = script.name.encode('latin1').decode('utf8', errors='replace') if warn is not None else ''
+    check_slots(script.expected, tail, uid, where, warn=warn, commander=name)
     if script.tail is None:
         return
     for label, field in (('装备', slice(0, 46)), ('英雄能力', HERO),
                          ('魔法路径', slice(130, 140)), ('宝石', slice(141, 150)),
                          ('编队战术', slice(152, 181))):
         if tail[field] != script.tail[field]:
-            raise ValueError(f'{where} 指挥官 {uid} 的{label}与战前配置不一致')
+            message = f'{where} 指挥官 {uid} 的{label}与战前配置不一致'
+            if warn is None:
+                raise ValueError(message)
+            warn(message)
 
 
-def verify_replay(raw, report, scripts, active):
+def verify_replay(raw, report, scripts, active, *, warn=None):
     for uid, script in scripts.items():
         if uid not in active:
             continue
-        command = pretenders.named_commander(raw, script.name, uid, report['vcr'] + 7,
-                                              report['bcd'], replay=True)
-        if not command:
-            raise ValueError(f'回放中未能确认指挥官 {uid} 的身份')
-        check_commander(script, command['tail'], uid, '战斗回放')
+        try:
+            command = pretenders.named_commander(raw, script.name, uid, report['vcr'] + 7,
+                                                  report['bcd'], replay=True)
+            if not command:
+                raise ValueError(f'回放中未能确认指挥官 {uid} 的身份')
+        except ValueError as exc:
+            if warn is None:
+                raise
+            warn(str(exc))
+            continue
+        check_commander(script, command['tail'], uid, '战斗回放', warn=warn)
 
 
 def bind_army(scripts, commanders, *, orders=True):
@@ -104,7 +121,7 @@ def view_commander(raw, uid, filename, script):
     return pretenders.named_commander(raw, name, uid) if name else None
 
 
-def _records(raw, filename, plans):
+def _records(raw, filename, plans, warn=None):
     """Locate only bound records. The world has a chain, turns can contain old replays."""
     world = filename == "ftherlnd"
     if world:
@@ -120,20 +137,30 @@ def _records(raw, filename, plans):
                 if (not record or not 1 <= uid <= count or record[3] != script.name
                         or struct.unpack_from("<H", raw, off + 64)[0] != nation
                         or not build._com_tail_ok(record[-1])):
-                    raise ValueError(f"无法核对国家 {nation} 的指挥官 {uid} 的战前施法脚本")
+                    message = f"无法核对国家 {nation} 的指挥官 {uid} 的战前施法脚本"
+                    if warn is None:
+                        raise ValueError(message)
+                    warn(message)
+                    continue
                 pos = record[2] + 24
             else:
-                com = view_commander(raw, uid, filename, script)
-                if not com:
-                    raise ValueError(f"{filename} 缺少指挥官 {uid} 的施法脚本")
+                try:
+                    com = view_commander(raw, uid, filename, script)
+                    if not com:
+                        raise ValueError(f"{filename} 缺少指挥官 {uid} 的施法脚本")
+                except ValueError as exc:
+                    if warn is None:
+                        raise
+                    warn(str(exc))
+                    continue
                 pos = com["end"] - build.COM_TAIL
             yield uid, script, pos
 
 
-def restore(buf, filename, plans):
+def restore(buf, filename, plans, *, warn=None):
     """Called on generated world/turn buffers only, after the preparation host."""
     changed = 0
-    for _, script, pos in _records(buf, filename, plans):
+    for _, script, pos in _records(buf, filename, plans, warn):
         if script.tail is not None:
             buf[pos + HERO.start:pos + HERO.stop] = script.tail[HERO]
         offset = pos + build.T_SPELL_SCRIPTS
@@ -143,23 +170,26 @@ def restore(buf, filename, plans):
     return changed
 
 
-def verify_prepared(save, plans):
+def verify_prepared(save, plans, *, warn=None):
     """Reopen the actual files after all equipment, research and gem adjustments."""
     if not any(plans.values()):
         return
 
     def verify(path, selected):
         if not path.is_file():
+            if warn is not None and path.suffix == ".2h":
+                warn(f"未生成 {path.name}, 使用战前存档中的施法脚本")
+                return
             raise ValueError(f"缺少 {path.name}, 无法核对施法脚本")
         raw = path.read_bytes()
         if path.suffix in (".trn", ".2h") and savecrc.fix(raw) != raw:
             raise ValueError(f"{path.name} 施法脚本校验时发现文件校验失败")
-        for uid, script, pos in _records(raw, path.name, selected):
+        for uid, script, pos in _records(raw, path.name, selected, warn):
             tail = raw[pos:pos + build.COM_TAIL]
             if path.suffix == ".2h":
-                check_slots(script.expected, tail, uid, path.name)
+                check_slots(script.expected, tail, uid, path.name, warn=warn)
             else:
-                check_commander(script, tail, uid, path.name)
+                check_commander(script, tail, uid, path.name, warn=warn)
 
     verify(save / "ftherlnd", plans)
     for nation, scripts in plans.items():

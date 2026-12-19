@@ -36,6 +36,20 @@ def turn(*units):
 
 
 class UnitStateTests(unittest.TestCase):
+    def test_full_effect_table_preserves_unknown_pairs_and_recovers_other_state(self):
+        target = body(4)
+        struct.pack_into('<10H', target, 42, *range(100, 110))
+        struct.pack_into('<10q', target, 85, *range(10))
+        before = bytes(target)
+        state = unit_state.read(injured(4), 0)._replace(hp=7)
+        warnings = []
+        unit_state.write(target, 0, state, warn=warnings.append)
+        self.assertEqual(unit_state.read(target, 0), state._replace(effects=()))
+        self.assertEqual(target[42:62], before[42:62])
+        self.assertEqual(target[85:165], before[85:165])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('单位 4', warnings[0])
+
     def test_anonymous_replacements_cannot_inherit_injuries_or_preparation_xp(self):
         specs = [dict(type=172), dict(type=172, hp=9, xp=23)]
         world = bytearray().join(injured(i) for i in range(1, 12))
@@ -178,6 +192,9 @@ class UnitStateTests(unittest.TestCase):
             plan = {1: unit_state.Expected(14, 33, original)}
             with self.assertRaisesRegex(ValueError, '缺少单位'):
                 unit_state.verify_prepared(save, plan.copy(), participants)
+            warnings = []
+            unit_state.verify_prepared(save, plan.copy(), participants, warn=warnings.append)
+            self.assertIn('缺少单位', warnings.pop())
             view = save / 'test.trn'
             view.write_bytes(savecrc.fix(turn(world[:173])))
             # A second nation's visible record can be incomplete.
@@ -188,6 +205,9 @@ class UnitStateTests(unittest.TestCase):
             view.write_bytes(savecrc.fix(turn(injured(1))))
             with self.assertRaisesRegex(ValueError, 'hp'):
                 unit_state.verify_prepared(save, plan.copy(), participants)
+            unit_state.verify_prepared(save, plan.copy(), participants, warn=warnings.append)
+            self.assertEqual(len(warnings), 1)
+            self.assertIn('hp', warnings[0])
 
     def test_replay_rejects_combat_changes_but_not_campaign_counters(self):
         original = injured(7)
@@ -242,7 +262,7 @@ class UnitStateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, field):
                 check(2049, 1, **{field: 0})
 
-    def test_both_views_must_preserve_disease_even_when_engine_flags_differ(self):
+    def test_score_keeps_both_views_and_warns_on_persistent_differences(self):
         raw = body(7, hp=8, kind=426)
         struct.pack_into('<I', raw, 28, 0xffffffff)
         struct.pack_into('<Q', raw, 4, 2049)
@@ -255,10 +275,14 @@ class UnitStateTests(unittest.TestCase):
                       start=counts, end=counts, start_commanders=counts, end_commanders=counts)
         outcome = SimpleNamespace(attacker_id=14, defender_id=12, province=4, winner_id=14)
 
-        def view(nation, flags):
+        def view(nation, flags, *, eye_effect=False):
             data = bytearray(turn() + block + trn_parse.BCD_HEAD + bytes(2))
             struct.pack_into('<I', data, 26, nation)
-            struct.pack_into('<Q', data, start + len(trn_parse.VCR_MAGIC) + 4, flags)
+            off = start + len(trn_parse.VCR_MAGIC)
+            struct.pack_into('<Q', data, off + 4, flags)
+            if eye_effect:
+                struct.pack_into('<H', data, off + 42, 802)
+                struct.pack_into('<q', data, off + 85, 1)
             (save / f'{nation}.trn').write_bytes(savecrc.fix(bytes(data)))
 
         def score():
@@ -272,14 +296,26 @@ class UnitStateTests(unittest.TestCase):
             save = Path(folder)
             view(14, 1)
             view(12, 1)
-            self.assertEqual(score()['seed'], 81)
+            self.assertNotIn('warnings', score())
             view(12, 2049)
-            self.assertEqual(score()['seed'], 81)
+            self.assertNotIn('warnings', score())
+            # A spell cleared by the host and an additional personal effect
+            # must both be visible, once each despite two matching views.
+            scripts[14][7] = battle_scripts.Script('Iris', None, (0, 1156, 0, 0, 0))
+            for nation in (14, 12):
+                view(nation, 1, eye_effect=True)
+            result = score()
+            self.assertEqual((result['winner'], result['seed']), (14, 81))
+            self.assertEqual(result['sides'][14]['lost_units'], 0)
+            self.assertEqual(len(result['warnings']), 2)
+            self.assertRegex(result['warnings'][0], 'Iris.*第 2 格.*1156.*空')
+            self.assertRegex(result['warnings'][1], 'effects.*802')
             scripts[14] = {}
+            view(14, 1)
             self.assertEqual(score()['seed'], 81)
             view(12, 2048)
-            with self.assertRaisesRegex(ValueError, 'conditions'):
-                score()
+            warning, = score()['warnings']
+            self.assertIn('conditions', warning)
 
     def test_heroic_ability_restored_without_changing_nearby_reference(self):
         tail = bytearray(build.COM_TAIL)

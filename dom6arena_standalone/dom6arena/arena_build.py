@@ -4435,7 +4435,7 @@ def _write_nation_army(raw: bytearray, base: int, stride: int, count: int,
                        province: int,
                        god_type: int | None = None,
                        protected: list[int] | None = None,
-                       skip: set[int] | None = None
+                       skip: set[int] | None = None, warn=None
                        ) -> tuple[int, list[int], list[int]]:
     """Rewrite ``nation``'s unit records to hold ``composition`` in ``province``.
 
@@ -4548,7 +4548,7 @@ def _write_nation_army(raw: bytearray, base: int, stride: int, count: int,
     # effects or XP. A diseased one-HP soldier must survive the extra month.
     for off, spec in zip(slots, specs):
         struct.pack_into('<H', raw, off + 32, spec['type'])
-        unit_state.write(raw, off, unit_state.initial(spec, preparing=True))
+        unit_state.write(raw, off, unit_state.initial(spec, preparing=True), warn=warn)
     for off in [god_off] + slots:
         struct.pack_into('<HH', raw, off + 36, province, province)
 
@@ -5760,11 +5760,13 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     # the host treats them as "in enemy territory" (lnr 0) and kills them.
     # Instead they get the province of whichever nation ends up owning them,
     # so the engine never flags them.
+    warnings = []
+    warn = warnings.append if staged else None
     if len(enemy_specs) <= len(src_specs):
         e_god, e_used, e_left = _write_nation_army(
             raw, base, stride, count, enemy_nation.id, enemy_specs,
             enemy_prov, god_type=enemy_god_type, protected=[own_nation],
-            skip=keep_offs)
+            skip=keep_offs, warn=warn)
         e_slots = e_used[1:]
         _apply_master_chain(raw, e_slots, enemy_specs)
         for off in e_left:
@@ -5774,7 +5776,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         p_god, p_used, p_left = _write_nation_army(
             raw, base, stride, count, own_nation, src_specs,
             player_prov, god_type=god_type, protected=[enemy_nation.id],
-            skip=keep_offs)
+            skip=keep_offs, warn=warn)
         p_slots = p_used[1:]
         _apply_master_chain(raw, p_slots, src_specs)
         for off in p_left:
@@ -5785,7 +5787,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         p_god, p_used, p_left = _write_nation_army(
             raw, base, stride, count, own_nation, src_specs,
             player_prov, god_type=god_type, protected=[enemy_nation.id],
-            skip=keep_offs)
+            skip=keep_offs, warn=warn)
         p_slots = p_used[1:]
         _apply_master_chain(raw, p_slots, src_specs)
         for off in p_left:
@@ -5795,7 +5797,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         e_god, e_used, e_left = _write_nation_army(
             raw, base, stride, count, enemy_nation.id, enemy_specs,
             enemy_prov, god_type=enemy_god_type, protected=[own_nation],
-            skip=keep_offs)
+            skip=keep_offs, warn=warn)
         e_slots = e_used[1:]
         _apply_master_chain(raw, e_slots, enemy_specs)
         for off in e_left:
@@ -5879,7 +5881,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
          (enemy_nation.id, e_god, enemy_report_god if enemy_god_index is not None else None)))
     for uid, entry in expected_units.items():
         if entry.god:
-            unit_state.write(raw, base + (uid - 1) * stride, entry.state)
+            unit_state.write(raw, base + (uid - 1) * stride, entry.state, warn=warn)
     orphaned = _repair_mount_pairs(raw, base, stride, count, mount_pairs,
                                    touched)
     if orphaned:
@@ -6956,13 +6958,13 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                                              trn=False)
         restored = _restore_spell_scripts(buf, world_spell_scripts)
         if prepared:
-            unit_state.restore(buf, expected_units, turn=False)
+            unit_state.restore(buf, expected_units, turn=False, warn=warn)
         elif any(bound_scripts.values()):
             # Design transplantation replaces placeholder god names and
             # moves the unit table, so resolve offsets in the final buffer.
             battle_scripts.bind_loadouts(buf, _ftherlnd_unit_table(buf), bound_scripts)
         if prepared and bound_turns:
-            restored += battle_scripts.restore(buf, world.name, bound_scripts)
+            restored += battle_scripts.restore(buf, world.name, bound_scripts, warn=warn)
         if bytes(buf) != data:
             world.write_bytes(bytes(buf))
         if design_changed:
@@ -6993,9 +6995,9 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             restored = _restore_spell_scripts(
                 buf, turn_spell_scripts.get(trn.name, {}))
             if prepared:
-                unit_state.restore(buf, expected_units, turn=True)
+                unit_state.restore(buf, expected_units, turn=True, warn=warn)
             if prepared and trn.name in bound_turns:
-                restored += battle_scripts.restore(buf, trn.name, bound_turns[trn.name])
+                restored += battle_scripts.restore(buf, trn.name, bound_turns[trn.name], warn=warn)
             fixed = savecrc.fix(bytes(buf))
             if fixed != data:
                 trn.write_bytes(fixed)
@@ -7017,6 +7019,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         'participants': selections,
         'bound_scripts': bound_scripts,
         'staged_rosters': staged_rosters,
+        'warnings': warnings,
         'expected_units': expected_units,
         'player_province': player_prov,
         'enemy_province': enemy_prov,
@@ -7194,7 +7197,8 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
             only = any(cfg.get(side, {}).get('pd_only')
                        for side in ('player', 'enemy'))
             defense.prepare(save, field, only)
-        result['deployed_troops'] = combined.check_prepared(save, result)
+        warn = result.setdefault('warnings', []).append if staged else None
+        result['deployed_troops'] = combined.check_prepared(save, result, warn=warn)
         assumptions.finalize(save, result)
         if any(result.get('participants', {}).values()):
             from . import participants
@@ -7202,9 +7206,10 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         from . import battle_scripts
         plans = result.get('bound_scripts', {})
         battle_scripts.apply_overrides(plans, result.get('participants', {}), result.get('assumptions', {}))
-        battle_scripts.verify_prepared(save, plans)
-        unit_state.verify_prepared(save, result.get('expected_units'), result.get('participants', {}))
-        if profiles:
+        battle_scripts.verify_prepared(save, plans, warn=warn)
+        unit_state.verify_prepared(save, result.get('expected_units'), result.get('participants', {}), warn=warn)
+        # The Web worker records the actual research and any differences.
+        if profiles and not staged:
             actual_research = research.read_levels(save)
             if any(actual_research[nation] != levels
                    for nation, levels in expected_research.items()):

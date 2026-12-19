@@ -212,7 +212,7 @@ def check_staged(raw, base, stride, slots, specs, selected, splices, god=None):
     return roster
 
 
-def check_prepared(save, result):
+def check_prepared(save, result, *, warn=None):
     """Confirm merged bodies, command links and mounts survived the preparation turn.
 
     Roster rows use arena IDs now. Retain only explicit deployment choices
@@ -254,8 +254,11 @@ def check_prepared(save, result):
                 name, groups = led[leader]
                 if squad not in groups:
                     state = '未编队' if squad == EMPTY else '小队归属改变'
-                    raise ValueError(f'准备回合后士兵 {uid} 已脱离指挥官 {leader} ({name}) 的小队'
-                                     f'（国家 {nation}，兵种 {kind}，{state}），请检查统率力与编队')
+                    message = (f'准备回合后士兵 {uid} 已脱离指挥官 {leader} ({name}) 的小队'
+                               f'（国家 {nation}，兵种 {kind}，{state}），请检查统率力与编队')
+                    if warn is None:
+                        raise ValueError(message)
+                    warn(message)
             if source_uid is not None:
                 deployed[side].append(dict(source_uid=source_uid, uid=uid, type=kind))
     return deployed

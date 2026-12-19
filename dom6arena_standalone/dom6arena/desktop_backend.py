@@ -471,6 +471,18 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
     reports = []
     viewers = set()
     replay = None
+    # The two national views usually describe the same changes. Report each
+    # difference once, without charging it to the failed-host retry budget.
+    warnings = {}
+    warn = warnings.setdefault
+
+    def compare(check, *args, **kwargs):
+        """Only compare requested settings here. Parsing the result stays separate."""
+        try:
+            return check(*args, **kwargs)
+        except ValueError as exc:
+            warn(str(exc))
+
     for turn in sorted(save.glob("*.trn")):
         raw = turn.read_bytes()
         if savecrc.fix(raw) != raw:
@@ -483,30 +495,29 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
                 raise ValueError("必须从攻守双方各核实一份战斗回放")
             viewers.add(viewer)
             if dominion is not None:
-                defense.verify_dominion(raw, report, province, defender, dominion, pd=pd)
+                compare(defense.verify_dominion, raw, report, province, defender, dominion, pd=pd)
             snapshots = arena_build._scan_vcr_snapshots(raw, report["vcr"], report["bcd"], attacker)
             actual = {uid for uid, unit in snapshots.items() if unit["province"] == province}
             if actual != moved or sum(report["start_commanders"][attacker].values()) != leader_count:
-                raise TrialError("roster", "回放的进攻名单与编队不一致")
-            if expected_units or battle_rosters is not None:
+                warn("回放的进攻名单与编队不一致")
+            if expected_units or battle_rosters is not None or commanders:
                 from . import battle_scripts, unit_state
                 defenders = arena_build._scan_vcr_snapshots(raw, report["vcr"], report["bcd"], defender)
                 for nation, units, sent in ((attacker, snapshots, moved), (defender, defenders, None)):
                     if battle_rosters is not None:
-                        battle_roster.verify_start(report, nation, province, units, battle_rosters[nation], sent)
-                    if not expected_units:
-                        continue
-                    scripts = commanders[nation] if commanders else {}
-                    battle_scripts.verify_replay(raw, report, scripts, units if sent is None else sent)
-                    unit_state.verify_replay(expected_units, nation, units, province, sent)
+                        compare(battle_roster.verify_start, report, nation, province, units, battle_rosters[nation], sent)
+                    scripts = commanders.get(nation, {}) if commanders else {}
+                    compare(battle_scripts.verify_replay, raw, report, scripts, units if sent is None else sent, warn=warn)
+                    if expected_units:
+                        compare(unit_state.verify_replay, expected_units, nation, units, province, sent, warn=warn)
             for troop in forced_troops:
                 if troop["uid"] not in actual or snapshots[troop["uid"]]["type"] != troop["type"]:
-                    raise ValueError(f"回放中未找到指定出战的士兵 {troop['source_uid']}")
+                    warn(f"回放中未找到指定出战的士兵 {troop['source_uid']}")
             if enemy_defense:
-                assumptions.verify_defenders(enemy_defense, raw, report, province)
+                compare(assumptions.verify_defenders, enemy_defense, raw, report, province)
             if plans and any(plans.values()):
                 from . import participants
-                participants.verify(raw, report, province, plans)
+                compare(participants.verify, raw, report, province, plans, warn=warn)
             reports.append(report)
             if replay is None:
                 replay = raw
@@ -532,8 +543,30 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
         battle_details.write(detail_path, {"losses": losses, **analysis})
     result = {"seed": report["seed"], "winner": matches[0].winner_id, "province": province, "sides": sides}
     if pd is not None:
-        result["pd"] = defense.result(reports, log, province, defender, pd, pd_only)
+        defense_report = compare(defense.result, reports, log, province, defender, pd, pd_only)
+        if defense_report is not None:
+            result["pd"] = defense_report
+    if warnings:
+        result["warnings"] = list(warnings)
     return result
+
+
+def research_warnings(nation, side, actual):
+    """Report the battle assumptions separately from the levels read back."""
+    evidence = side.get("researchEvidence") or {}
+    if evidence.get("fallback") == 8:
+        reason = "国家记录冲突" if evidence.get("status") == "conflict" else "无国家存档"
+        edited = " 手动修改的项目按输入值结算。" if evidence.get("changed") else ""
+        yield f"国家 {nation} T{evidence.get('turn', '?')} {reason}，七系默认按 8 级模拟。{edited}"
+    for school, expected in side["research"].items():
+        if school in evidence.get("corrected", ()):
+            yield f"国家 {nation} 科研 {school} 输入无效，按 {expected} 级模拟。"
+        if actual is not None:
+            level = actual.get(research.ALIASES.get(school, school))
+            if level != expected:
+                yield f"国家 {nation} 科研 {school} 设置为 {expected}, 战前实际为 {level}"
+    if actual is None:
+        yield f"国家 {nation} 无法核对战前科研等级"
 
 
 def worker(job, attempt):
@@ -574,16 +607,22 @@ def worker(job, attempt):
     dump(path, values)
     prepared = arena_build.main(path, player_orders=orders, staged=True)
     save = config.save_dir(name)
-    levels = research.read_levels(save)
+    warnings = prepared.get("warnings", [])
+    try:
+        levels = research.read_levels(save)
+    except ValueError as exc:
+        levels = {}
+        warnings.append(f"无法读取战前科研 ({exc})")
     for key in ("player", "enemy"):
-        for school, expected in request[key]["research"].items():
-            if levels[prepared[f"{key}_nation"]][research.ALIASES.get(school, school)] != expected:
-                raise ValueError("战前存档未应用指定科研")
+        nation = prepared[f"{key}_nation"]
+        warnings.extend(research_warnings(nation, request[key], levels.get(nation)))
     result = {"game": name, "research": levels, "mode": request["mode"],
               "player": prepared["player_nation"], "enemy": prepared["enemy_nation"],
               "turn": struct.unpack_from("<I", (save / "ftherlnd").read_bytes(), 14)[0]}
     if "preparation_retries" in prepared:
         result["preparation_retries"] = prepared["preparation_retries"]
+        retries = prepared["preparation_retries"]
+        warnings.append(f"已重建测试局 {len(retries)} 次, 上次原因为 {retries[-1]['error']}")
     if any(prepared["participants"].values()):
         result["participants"] = prepared["participants"]
     field = values["arena"]["battlefield"]
@@ -607,15 +646,16 @@ def worker(job, attempt):
         for nation, rows in plans.items():
             for row in rows:
                 row["participated"] = nation == defender or row["uid"] in moved
-        if side == "enemy":
-            assumptions.verify_deployed(prepared["assumptions"], moved)
-        elif prepared.get("player_scouts"):
-            assumptions.verify_deployed(prepared["player_scouts"], moved)
+        try:
+            if side == "enemy":
+                assumptions.verify_deployed(prepared["assumptions"], moved)
+            elif prepared.get("player_scouts"):
+                assumptions.verify_deployed(prepared["player_scouts"], moved)
+        except ValueError as exc:
+            warnings.append(str(exc))
         log, _ = runner.host_turn(name, mods=prepared["mods"])
         if failure := runner.host_failure(log):
             raise TrialError("host", f"游戏在战斗结算时出错 ({failure}), 本场未计入结果")
-        if research.read_levels(save) != levels:
-            raise ValueError("战斗结算后科研发生变化")
         hosted_turn = struct.unpack_from("<I", (save / "ftherlnd").read_bytes(), 14)[0]
         if hosted_turn != result["turn"] + 1:
             raise ValueError("自动战斗没有推进到下一回合")
@@ -627,8 +667,15 @@ def worker(job, attempt):
                                   commanders=prepared.get("bound_scripts"),
                                   pd_only=values[other].get("pd_only", False),
                                   enemy_defense=prepared["assumptions"] if other == "enemy" else None))
+        try:
+            if levels and research.read_levels(save) != levels:
+                warnings.append("战斗结算后科研发生变化")
+        except ValueError as exc:
+            warnings.append(f"无法核对战斗结算后的科研 ({exc})")
         result.update(turn=hosted_turn, held=held)
         (work / "host.log.gz").write_bytes(gzip.compress(log.encode(), compresslevel=5))
+    if warnings:
+        result["warnings"] = list(dict.fromkeys(warnings + result.get("warnings", [])))
     result["assumptions"] = {k: v for k, v in prepared["assumptions"].items() if not k.endswith("_uids")}
     result["merged"] = prepared.get("merged", {})
     (save / "lastnation").write_bytes(struct.pack("<I", prepared["player_nation"]))
@@ -841,12 +888,13 @@ def run(request_path, output):
                         if row["seed"] in seeds:
                             raise TrialError("duplicate_seed", "本批回放种子重复")
                         composition = {n: (s["starting_units"], s["starting_commanders"]) for n, s in row["sides"].items()}
-                        if row.get("pd"):
+                        if "troops" in row.get("pd", {}):
                             composition["pd"] = [(kind, u["id"], u["start"]) for kind in ("troops", "commanders")
                                                  for u in row["pd"][kind] if u["start"]]
-                        if signature is not None and composition != signature:
-                            raise TrialError("composition", "回放起始阵容和本批其它场次不一致")
-                        signature = composition
+                        if signature is None:
+                            signature = composition
+                        elif composition != signature:
+                            row.setdefault("warnings", []).append("开战人数或省防与本批首个完成的战报不同")
                         seeds.add(row["seed"])
                 except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
                     retryable = isinstance(error, TrialError)

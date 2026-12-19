@@ -137,7 +137,15 @@ function restoreTurnResearch() {
 async function loadReplayResearch(sources = [...loadedTurns(), ...libraryResearch]) {
   for (const source of sources) {
     if (!id("replay-research").checked || nationalResearch.has(source)) continue;
-    const result = await api("research", null, {id: source.id});
+    let result;
+    try {
+      result = await api("research", null, {id: source.id});
+      delete source.researchWarning;
+    } catch (error) {
+      // An optional lookup must not discard a usable national file.
+      source.researchWarning = `T${source.turn} 回放科研读取失败，继续使用国家记录。 ${error.message}`;
+      continue;
+    }
     if (!id("replay-research").checked || nationalResearch.has(source)) continue;
     const {research, participants, research_conflicts} = source;
     nationalResearch.set(source, {research, participants, research_conflicts});
@@ -203,7 +211,8 @@ function setSource(key, loaded) {
   const panel = armies[key];
   const nations = Object.entries(loaded?.nations ?? {}).map(([n, name]) => [n, n + " · " + name]);
   options(panel.nation, nations, "选择国家");
-  panel.nation.value = loaded && key === "player" ? String(loaded.nation) : "";
+  panel.nation.value = loaded && (key === "player" ||
+    (!id("linked").checked && loaded.nation !== turns.player?.nation)) ? String(loaded.nation) : "";
   fillResearch(panel);
 }
 
@@ -218,6 +227,7 @@ async function showSource({prepared} = {}) {
   id("drop-turn").hidden = !active || active === turns[key];
   id("view-turn").textContent = active ?
     [armies[key].label, "第 " + active.turn + " 回合", archiveStatus(active)].filter(Boolean).join(" · ") : "";
+  for (const panel of Object.values(armies)) updateResearch(panel);
   refreshResearch();
   if (info === active && plane) {
     refreshProvince();
@@ -309,7 +319,8 @@ async function readTurn(key, inspected = null) {
     if (request === turnLoad[key]) {
       status(`${armies[key].label} · ${game || loaded.filename} · 第 ${loaded.turn} 回合 · ${loaded.nations[loaded.nation] ?? loaded.nation}` +
         (archiveStatus(loaded) ? " · " + archiveStatus(loaded) : "") +
-        (loaded.map_error ? " · 仅可查看科研" : ""));
+        (loaded.map_error ? " · 仅可查看科研" : "") +
+        (loaded.researchWarning ? " · " + loaded.researchWarning : ""));
     }
   } catch (error) {
     if (request === turnLoad[key]) {
@@ -751,7 +762,6 @@ canvas.addEventListener("wheel", event => {
 }, { passive: false });
 
 function request() {
-  if (id("replay-research").disabled) throw new Error("正在核对科研记录，请稍候");
   const mode = id("mode").value;
   const body = { engine: paths.engine, terrain: id("terrain").value,
     attacker: id("attacker").value, mode: mode === "prebattle" ? mode : "auto",
@@ -764,19 +774,17 @@ function request() {
     if (!battleOptions.hasForce(side) || selections[side].some(pick => pick.nation !== nation)) {
       throw new Error(`${panel.label}缺少与所选国家一致的部队`);
     }
-    const research = {};
+    const research = {}, evidence = researchEvidence(panel);
     for (const [school, input] of Object.entries(panel.inputs)) {
-      if (input.validity.badInput) throw new Error("科研等级须为 0–9");
-      if (!input.value) continue;
-      const level = Number(input.value);
-      if (!Number.isInteger(level) || level < 0 || level > 9) throw new Error("科研等级须为 0–9");
-      research[school] = level;
+      if (evidence.corrected.includes(school) || (!input.value && evidence.fallback)) {
+        research[school] = evidence.original?.[school] ?? evidence.fallback;
+      } else if (input.value) research[school] = Number(input.value);
     }
     const pretender = panel.pretender.request();
     if (!pretender && selections[side].length && !selections[side].some(pick => pick.excluded.length < pick.units.length)) {
       throw new Error(panel.label + "已移除全部单位，请重新筛选或移除部队来源");
     }
-    body[side] = { nation, picks: selectedPicks(side), research, researchEvidence: researchEvidence(panel) };
+    body[side] = { nation, picks: selectedPicks(side), research, researchEvidence: evidence };
     if (pretender) body[side].pretender = pretender;
   }
   if (body.player.nation === body.enemy.nation) throw new Error("双方须选择不同的国家");
@@ -786,9 +794,17 @@ function request() {
   return body;
 }
 
+function drawWarnings(panel, title, messages) {
+  panel.hidden = !messages.length;
+  if (panel.hidden) panel.open = false;
+  panel.querySelector("summary").textContent = title;
+  panel.querySelector("ul").replaceChildren(...messages.map(text => element("li", text)));
+}
+
 function drawResults(rows, nations, itemNames, batch = "") {
   const body = id("results");
   body.replaceChildren();
+  const warnings = [];
   for (const [index, result] of [...rows].sort((a, b) => a.attempt - b.attempt).entries()) {
     const tr = element("tr");
     const loss = side => {
@@ -806,6 +822,14 @@ function drawResults(rows, nations, itemNames, batch = "") {
       result.seed ?? "—"]) {
       tr.append(element("td", value));
     }
+    const hasDetails = result.sides && result.available_detail !== false;
+    if (result.warnings?.length) {
+      const count = result.warnings.length;
+      tr.cells[1].append(element("small", `警告 ${count} 条`));
+      const message = hasDetails && count > 1 ?
+        `${result.warnings[0]}，共 ${count} 条，详见战斗详情。` : result.warnings.join(" · ");
+      warnings.push(`第 ${index + 1} 场 · ${message}`);
+    }
     const cell = element("td");
     const open = element("button", "在游戏中打开");
     on(open, "click", async () => {
@@ -815,7 +839,7 @@ function drawResults(rows, nations, itemNames, batch = "") {
     });
     const actions = element("div");
     actions.className = "result-actions";
-    if (result.sides && result.available_detail !== false) {
+    if (hasDetails) {
       const details = element("button", "战斗详情");
       on(details, "click", () => showBattle(result, nations, index + 1, itemNames, batch));
       actions.append(details);
@@ -848,6 +872,9 @@ function drawResults(rows, nations, itemNames, batch = "") {
     tr.append(cell);
     body.append(tr);
   }
+  const title = rows[0]?.mode === "prebattle" ? "战前存档已生成，有警告" :
+    `${warnings.length} 场有警告，已计入统计`;
+  drawWarnings(id("batch-warnings"), title + "。查看原因", warnings);
 }
 
 function cells(row, values, heading = false) {
@@ -909,7 +936,7 @@ function showLossTables(battle) {
     container.append(wrapper);
   }
   const pd = battle.result.pd;
-  if (pd?.level) {
+  if (pd?.level && pd.troops && pd.commanders) {
     const table = element("table");
     table.createCaption().textContent = `${battle.nations[pd.defender]} · 测试地图省防 ${pd.level}（单独统计）`;
     cells(table.createTHead().insertRow(), ["省防单位", "战前", "战后", "损失"], true);
@@ -946,6 +973,9 @@ async function showBattle(result, nations, index, itemNames, batch = "") {
   const battle = { result, nations, itemNames, batch, data: null };
   activeBattle = battle;
   id("battle-title").textContent = `第 ${index} 场 · ${nations[result.winner] ?? result.winner} 胜`;
+  const warnings = result.warnings || [];
+  drawWarnings(id("battle-warnings"), `回放警告 ${warnings.length} 条 · 本场已计入统计`, warnings);
+  id("battle-warnings").open = Boolean(warnings.length);
   id("download-log").hidden = result.available_log === false;
   id("download-log").href = battleLogURL(result, batch);
   id("loss-tables").replaceChildren(element("p", "正在读取战斗详情…"));
@@ -1251,7 +1281,8 @@ async function appendHistory(key, files, progress) {
   historyTurns[key].push(...added);
   viewing[key] = added[0];
   await showSource();
-  status(`${armies[key].label}追加了 ${added.length} 个回合，缺少地图或 Mod 的回合仅可查看科研`);
+  status([`${armies[key].label}追加了 ${added.length} 个回合，已更新科研。缺少地图或 Mod 的回合仅可查看科研`,
+    ...added.map(t => t.researchWarning).filter(Boolean)].join(" · "));
 }
 on(id("linked"), "change", async () => {
   const linked = id("linked").checked;

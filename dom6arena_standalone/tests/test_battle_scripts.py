@@ -56,6 +56,15 @@ class BattleScriptTests(unittest.TestCase):
             with self.subTest(size=len(source)), self.assertRaises(ValueError):
                 scripts.restore(bytearray(source), "mid_ind.trn", plan)
 
+    def test_ambiguous_script_is_left_intact_and_next_commander_restored(self):
+        plan = {67: {uid: scripts.Script("DDD", "Askanios", FULL) for uid in (1, 2)}}
+        ambiguous = record("DDD", 1, CLEARED) * 2
+        buf = bytearray(ambiguous + record("DDD", 2, CLEARED))
+        warnings = []
+        self.assertEqual(scripts.restore(buf, "mid_ind.trn", plan, warn=warnings.append), 1)
+        self.assertEqual(buf, ambiguous + record("DDD", 2, FULL))
+        self.assertEqual(len(warnings), 1)
+
     @patch.object(build, "_ftherlnd_unit_table", return_value=(0, 173, 2))
     def test_both_sides_same_name_world_turn_and_orders_readback(self, _):
         plans = {67: {1: scripts.Script("DDD", "Askanios", FULL)},
@@ -142,7 +151,7 @@ class BattleScriptTests(unittest.TestCase):
             dict(id=16000, name=None), dict(id=245, name="Air Shield")]))
         self.assertNotIn("com", unit)
 
-    def test_selected_god_replay_mismatch_is_rejected(self):
+    def test_selected_god_replay_checks_warn_on_all_cleared_slots(self):
         entry = dict(uid=1, name="DDD", type=251, items=[0] * 23, participated=True,
                      pretender=True, hp_delta=0, script_slots=list(FULL))
         raw = trn_parse.VCR_MAGIC + record("DDD", 1, CLEARED)
@@ -154,3 +163,9 @@ class BattleScriptTests(unittest.TestCase):
             snap["pretender"] = True
             with self.assertRaisesRegex(ValueError, "回放.*第 2 格"):
                 participants.verify(raw, report, 3, {67: [entry]})
+            warnings = []
+            participants.verify(raw, report, 3, {67: [entry]}, warn=warnings.append)
+            self.assertEqual(len(warnings), 4)
+            for index, warning in enumerate(warnings, 2):
+                self.assertIn(f"第 {index} 格", warning)
+                self.assertIn("DDD", warning)

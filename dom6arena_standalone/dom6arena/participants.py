@@ -215,7 +215,7 @@ def finalize(save, result):
                 raise ValueError(f"{path.name} 装备回读校验失败")
 
 
-def verify(raw, report, province, plans):
+def verify(raw, report, province, plans, *, warn=None):
     """Require selected individuals, starting gear and spell slots in each replay."""
     from . import arena_build as build, battle_scripts, pretenders
 
@@ -240,7 +240,8 @@ def verify(raw, report, province, plans):
             if entry.get("pretender") and not unit.get("pretender"):
                 raise ValueError(f"回放中未能确认指挥官 {uid} 的神明身份")
             if "script_slots" in entry:
-                battle_scripts.check_slots(entry["script_slots"], com["tail"], uid, "回放")
+                battle_scripts.check_slots(entry["script_slots"], com["tail"], uid, "回放",
+                                           warn=warn, commander=entry["name"])
             if _items(com["tail"]) != entry["items"]:
                 raise ValueError(f"回放中指挥官 {uid} 的装备与指定装备不一致")
             if entry["hp_delta"] and unit["hp"] != entry["hp"]:

@@ -77,3 +77,7 @@ class SquadExperienceTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, '脱离.*Iris.*未编队'):
                         combined.check_prepared(save, result.copy())
+                    warnings = []
+                    combined.check_prepared(save, result.copy(), warn=warnings.append)
+                    self.assertEqual(len(warnings), 1)
+                    self.assertRegex(warnings[0], '脱离.*Iris.*未编队')

@@ -158,7 +158,7 @@ class BatchTests(unittest.TestCase):
             self.assertTrue((save / "left.trn").is_file())
             self.assertTrue((work / "battle.json.gz").is_file())
 
-    def run_batch(self, name, count, *, interrupt=False, fault=None, stop=None):
+    def run_batch(self, name, count, *, interrupt=False, fault=None, stop=None, adjust=None):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name).resolve()
@@ -194,6 +194,8 @@ class BatchTests(unittest.TestCase):
             staged.mkdir()
             (staged / "turn.trn").write_bytes(b"source")
             row = battle(number, number % 2 == 0, number % 100, 100 - number % 100)
+            if adjust:
+                adjust(row)
             backend.dump(work / "result.json", dict(row, game=work.name))
             (work / "host.log.gz").write_bytes(gzip.compress(b"log"))
             (work / "battle.json.gz").write_bytes(gzip.compress(b"{}"))
@@ -245,14 +247,27 @@ class BatchTests(unittest.TestCase):
             self.assertEqual((job / "savedgames" / game / "ftherlnd").exists(), row["retained"])
         return [row for row in rows if row["retained"]]
 
-    def test_late_replay_failure_is_replaced_and_excluded_from_all_totals(self):
+    def test_replay_warnings_count_even_when_the_entire_batch_is_affected(self):
+        def adjusted(row):
+            row['warnings'] = ['effects 802', 'Spell Ward']
+            row['sides']['12']['starting_units'] += row['attempt'] % 2
+
+        self.run_batch('reports_only', 30, adjust=adjusted)
+        rows = self.report['battles']['Demo']
+        self.assertEqual(self.report['failures'], [])
+        self.assertEqual(self.events[-1]['attempts'], 30)
+        self.assertEqual(self.report['summary']['wins'], {'14': 15, '12': 15})
+        self.assertTrue(all(r['warnings'][:2] == ['effects 802', 'Spell Ward'] for r in rows))
+        self.assertEqual(sum(len(r['warnings']) == 3 for r in rows), 15)
+
+    def test_late_preparation_failure_is_replaced_and_excluded_from_all_totals(self):
         def fail_last(number):
             if number == 30:
-                return backend.REJECTED_TRIAL, json.dumps(dict(category="state.conditions", error="状态变化"))
+                return backend.REJECTED_TRIAL, json.dumps(dict(category="prepared.missing", error="缺少单位"))
 
         self.assertEqual(len(self.run_batch("typical", 30, fault=fail_last)), 4)
         self.assertEqual(self.report["failures"], [
-            dict(attempt=30, category="state.conditions", error="状态变化", retry=True)])
+            dict(attempt=30, category="prepared.missing", error="缺少单位", retry=True)])
         rows = self.report["battles"]["Demo"]
         self.assertEqual([r["attempt"] for r in rows], [*range(1, 30), 31])
         self.assertEqual(self.report["summary"]["wins"], {"14": 14, "12": 16})

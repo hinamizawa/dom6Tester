@@ -4,6 +4,7 @@
 // one side, main turn and nation, even when both sides share the same file.
 const schoolKeys = Object.keys(schools);
 const replayResearch = id("replay-research");
+const fallbackResearch = Object.fromEntries(schoolKeys.map(key => [key, 8]));
 
 function researchRecord(source, nation) {
   const name = source.nations[nation] ?? "国家 " + nation;
@@ -24,19 +25,52 @@ function researchRecord(source, nation) {
   return {nation, name, origin, details: origin, conflict, sum: null};
 }
 
-function researchEvidence(panel) {
-  const source = turns[panel.side], nation = Number(panel.nation.value);
-  if (!source || !nation) return null;
-  const {profile, conflict} = researchRecord(source, nation);
-  const changed = schoolKeys.filter(k => panel.inputs[k].validity.badInput ||
-    panel.inputs[k].value !== String(profile?.levels[k] ?? ""));
+// Use a single dated observation for all seven schools. The comparison
+// table still shows each original file, including conflicting rehosts.
+function armyResearch(panel, nation = Number(panel.nation.value)) {
+  const main = turns[panel.side];
+  if (!main || !nation) return null;
+  const sources = [main, ...historyTurns[panel.side]];
+  if (id("linked").checked && turns.player === turns.enemy) {
+    sources.push(...historyTurns[panel.side === "player" ? "enemy" : "player"]);
+  }
+  const latest = Math.max(...sources.map(t => t.turn));
+  const current = sources.filter(t => t.turn === latest);
+  // A separately loaded national file can fill the same turn. A different
+  // opponent turn must never move this side's research timeline.
+  for (const other of loadedTurns()) {
+    if (other.turn === latest && !current.includes(other) &&
+        other.signature.campaign === main.signature.campaign &&
+        JSON.stringify(other.signature) === JSON.stringify(main.signature)) current.push(other);
+  }
+  const national = current.filter(t => t.research[nation]?.source === "turn");
+  const source = national[0] ?? current[0];
+  const levels = source.research[nation]?.levels;
+  const conflict = national.length ? national.some(t =>
+    schoolKeys.some(k => t.research[nation].levels[k] !== levels[k])) :
+    current.some(t => (nationalResearch.get(t) ?? t).research_conflicts.includes(nation));
+  if (national.length && !conflict) return {source, row: researchRecord(source, nation), levels};
+  const origin = conflict ? "国家记录冲突" : "无国家存档";
+  return {source, levels: fallbackResearch, row: {conflict, origin,
+    details: origin + "。七系按 8 级模拟，可手动调整。"}};
+}
+
+function researchEvidence(panel, basis = armyResearch(panel)) {
+  if (!basis) return null;
+  const {source, row: {profile, conflict}, levels} = basis;
+  const nation = Number(panel.nation.value);
+  const corrected = schoolKeys.filter(k => !panel.inputs[k].validity.valid);
+  const changed = schoolKeys.filter(k => !corrected.includes(k) &&
+    panel.inputs[k].value !== String(levels[k]) && (profile || panel.inputs[k].value !== ""));
   return {turn: source.turn, nation, source: profile?.source ?? null, file: profile?.file,
     sha256: profile?.sha256, replay: profile?.replay, original: profile?.levels, changed,
-    status: profile ? "known" : conflict ? "conflict" : replayResearch.checked ? "unknown" : "disabled"};
+    status: profile ? "known" : conflict ? "conflict" : "missing",
+    fallback: profile ? undefined : 8, corrected};
 }
 
 function setupResearch(panel) {
   panel.drafts = new Map();
+  panel.warning = panel.source.closest("fieldset").querySelector(".research-warning");
   const title = panel.source.parentElement;
   panel.restore = element("button", "还原");
   panel.restore.className = "restore-research";
@@ -48,7 +82,7 @@ function setupResearch(panel) {
     panel.drafts.delete(panel.nation.value);
     updateResearch(panel);
   };
-  panel.compare.onclick = () => openResearch(Number(panel.nation.value), turns[panel.side]);
+  panel.compare.onclick = () => openResearch(Number(panel.nation.value), armyResearch(panel)?.source);
   title.closest("fieldset").querySelector(".research").addEventListener("input", event => syncResearch(panel, event.target));
   updateResearch(panel);
 }
@@ -59,19 +93,21 @@ function updateResearch(panel) {
     panel.drafts.clear();
     panel.draftSource = source?.id;
   }
-  const levels = source && nation ? researchRecord(source, Number(nation)).profile?.levels : null;
+  const basis = armyResearch(panel);
+  const levels = basis?.levels;
   const draft = panel.drafts.get(nation);
   for (const [key, input] of Object.entries(panel.inputs)) {
     input.value = draft?.[key] ?? levels?.[key] ?? "";
   }
-  panel.compare.disabled = !source?.participants.includes(Number(nation));
+  panel.compare.disabled = !basis?.source.participants.includes(Number(nation));
   syncResearch(panel, null);
 }
 
 function syncResearch(panel, touched = "all") {
-  const source = turns[panel.side], nation = panel.nation.value;
-  const row = source && nation ? researchRecord(source, Number(nation)) : null;
-  const changes = researchEvidence(panel)?.changed ?? [];
+  const nation = panel.nation.value;
+  const basis = armyResearch(panel);
+  const {source, row} = basis ?? {};
+  const {changed: changes = [], corrected = []} = researchEvidence(panel, basis) ?? {};
   const draft = panel.drafts.get(nation) ?? {};
   for (const [key, input] of Object.entries(panel.inputs)) {
     const changed = changes.includes(key);
@@ -82,16 +118,26 @@ function syncResearch(panel, touched = "all") {
       if (changed) draft[key] = input.value;
       else delete draft[key];
     }
-    const base = row?.profile ? `${row.origin} · ${schools[key]} ${row[key]} 级。` : "";
-    input.title = base + "可输入 0–9，留空使用测试局默认值";
+    const base = row ? `${row.origin} · ${schools[key]} ${row[key] ?? 8} 级。` : "";
+    input.title = base + "可输入 0–9，留空使用" + (row?.profile ? "测试局默认值" : "8 级");
   }
   if (Object.keys(draft).length) panel.drafts.set(nation, draft);
   else panel.drafts.delete(nation);
   panel.restore.disabled = !panel.drafts.has(nation);
-  panel.restore.textContent = row?.profile ? "还原" : "清空";
-  panel.restore.title = row?.profile ? "恢复原始科研等级" : "清空手动设置";
+  panel.restore.textContent = "还原";
+  panel.restore.title = row?.profile ? "恢复原始科研等级" : "恢复七系 8 级";
   panel.source.title = row ? `T${source.turn} · ${row.details}` : "";
-  panel.source.textContent = (row?.origin ?? "留空用默认值") + (changes.length ? ` · 已改 ${changes.length} 项` : "");
+  panel.source.textContent = (row ? `T${source.turn} · ${row.origin}` : "留空用默认值") +
+    (changes.length ? ` · 已改 ${changes.length} 项` : "");
+  const warnings = [];
+  if (row && !row.profile) {
+    warnings.push(`${row.origin}，七系默认按 8 级模拟。` +
+      (changes.length ? "手动修改的项目按输入值结算。" : "可手动调整。"));
+  }
+  for (const key of corrected) warnings.push(`${schools[key]}输入无效，按 ${basis.levels[key]} 级模拟。`);
+  panel.warning.hidden = !warnings.length;
+  panel.warning.textContent = warnings.length ?
+    `警告：${source.nations[nation] ?? nation} T${source.turn} ${warnings.join(" ")}` : "";
 }
 
 // An archive comparison is temporary and leaves both armies and their drafts intact.
@@ -166,7 +212,7 @@ researchDialog.innerHTML = `
   </section>
   <div class="bar research-foot">
     <label><input id="research-use-replays" type="checkbox" autocomplete="off"> 读取回放科研</label>
-    <small>回放是战斗时的快照，可能含未参战国家的情报，请遵守多人局约定。这里不计入测试局的手动改动。</small>
+    <small>回放科研仅供对比，可能含未参战国家的情报，请遵守多人局约定。缺少国家存档时，测试局默认七系 8 级。</small>
     <span id="research-error" role="alert"></span>
   </div>`;
 document.body.append(researchDialog);
@@ -181,17 +227,17 @@ function openResearch(nation, source = info) {
   options(id("research-turn"), sources.map(t => [t.source.id, t.label]));
   id("research-turn").value = researchSource.id;
   id("research-search").value = "";
-  id("research-error").textContent = "";
+  id("research-error").textContent = replayResearch.checked ? researchSource.researchWarning ?? "" : "";
   researchRows = researchSource.participants.map(n => researchRecord(researchSource, n));
   schoolStats = Object.fromEntries(schoolKeys.map(key => [key, researchStats(researchRows, key)]));
   const known = researchRows.filter(r => r.profile).length;
   id("research-coverage").textContent = `${known} / ${researchRows.length} 国有记录`;
   id("research-shortcuts").replaceChildren();
   if (!libraryResearch.length) for (const [key, panel] of Object.entries(armies)) {
-    const n = Number(panel.nation.value), t = turns[key];
+    const n = Number(panel.nation.value), t = armyResearch(panel)?.source;
     if (!t?.participants.includes(n)) continue;
     const shortcut = element("button", panel.label + " · " + (t.nations[n] ?? n));
-    shortcut.title = `转到${panel.label}主回合 T${t.turn}`;
+    shortcut.title = `转到${panel.label}科研来源 T${t.turn}`;
     shortcut.onclick = () => openResearch(n, t);
     id("research-shortcuts").append(shortcut);
   }
@@ -303,7 +349,7 @@ function selectResearch(nation, reset = false) {
   const rival = id("research-rival"), previous = rival.value;
   const opposite = nation === Number(armies.player.nation.value) ? armies.enemy : armies.player;
   const other = libraryResearch.find(source => source !== researchSource);
-  const defaultChoice = other ? other.id + ":" + other.nation : turns[opposite.side]?.id + ":" + opposite.nation.value;
+  const defaultChoice = other ? other.id + ":" + other.nation : armyResearch(opposite)?.source.id + ":" + opposite.nation.value;
   options(rival, [], "仅查看排名");
   for (const {source, label} of entries) {
     const group = element("optgroup");
@@ -400,7 +446,11 @@ async function toggleResearch(event) {
   inside.disabled = replayResearch.disabled = true;
   let error = "";
   try {
-    if (replayResearch.checked) await loadReplayResearch();
+    if (replayResearch.checked) {
+      await loadReplayResearch();
+      error = researchSources().map(t => t.source.researchWarning).filter(Boolean).join(" · ");
+      if (error) status(error);
+    }
   } catch (failure) {
     inside.checked = replayResearch.checked = false;
     error = failure.message;

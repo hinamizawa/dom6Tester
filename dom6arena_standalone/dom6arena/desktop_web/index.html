@@ -26,7 +26,7 @@
   <nav aria-label="工作区"><a href="#workspace">战场配置</a><a href="#reports">战报簿</a>
     <button id="open-research" type="button" aria-haspopup="dialog" disabled>诸国科研</button>
     <button id="open-library" type="button" aria-haspopup="dialog" disabled>存档管理</button>
-    <label class="replay-option" title="可能含未参战国家的科研，请遵守多人局约定"><input type="checkbox" id="replay-research" autocomplete="off">读取回放科研</label>
+    <label class="replay-option" title="仅用于科研对比，可能含未参战国家的科研，请遵守多人局约定"><input type="checkbox" id="replay-research" autocomplete="off">读取回放科研</label>
   </nav>
 </header>
 <div class="top">
@@ -397,6 +397,10 @@
     <summary></summary>
     <ul></ul>
   </details>
+  <details id="batch-warnings" class="replay-warnings" hidden>
+    <summary></summary>
+    <ul></ul>
+  </details>
   <div id="batch-summary" hidden>
     <table>
       <caption id="batch-summary-title">批量汇总</caption>
@@ -525,6 +529,10 @@
     <a id="download-log" download>下载原始日志</a>
     <button id="close-battle" type="button">关闭</button>
   </header>
+  <details id="battle-warnings" class="replay-warnings" hidden>
+    <summary></summary>
+    <ul></ul>
+  </details>
   <div class="battle-views bar" aria-label="详情视图">
     <button id="view-losses" type="button" aria-pressed="true">战损</button>
     <button id="view-timeline" type="button" aria-pressed="false">单位日志</button>
@@ -605,6 +613,7 @@
     </div>
     <div class="bar research-title"><span>科研等级</span><small class="research-source">留空用测试局默认值</small><button class="all-six" type="button">全 6</button></div>
     <div class="research"></div>
+    <p class="research-warning" role="status" hidden></p>
   </fieldset>
 </template>
 </body>
