@@ -201,6 +201,9 @@ def prepare(side, primary, orders=None, model=None, *, read_turn=None, allow_emp
                                  com=None, real_god=False, spec=dict(type=unit.id, assumed="extra"),
                                  mounts=[dict(type=unit.mount)] if unit.mount else []))
     if not rows:
+        if side.get('extra_units'):
+            notice('所选来源没有保留单位, 继续使用手动添加的部队.')
+            return [], stats
         if not allow_empty:
             raise ValueError('排除单位后部队为空, 请调整选择')
         notice('筛选后守方没有常备军, 仅使用指定的省防.')
@@ -208,9 +211,19 @@ def prepare(side, primary, orders=None, model=None, *, read_turn=None, allow_emp
     if side.get('_independent'):
         for row in rows:
             row['real_god'] = False
-    gods = [r for r in rows if r.get('real_god', r['id'] in gamedata.pretender_chassis())]
+    gods = [r for r in rows if r.get('real_god')]
     if len(gods) > 1:
-        raise ValueError('合并的来源中有多位神明, 请只保留一位')
+        raise ValueError('来源中有不同编号的神明, 同一国家只能有一个神明位置')
+    # A scout's type estimate cannot displace a marked individual or
+    # identify which of several similar bodies is a nation's pretender.
+    candidates = [r for r in rows if 'real_god' not in r and r['id'] in gamedata.pretender_chassis()]
+    if candidates and (gods or len(candidates) > 1):
+        for row in candidates:
+            row['real_god'] = False
+        notice('部队中有仅凭形态无法确认身份的单位, 已保留这些单位, 未将其设为神明.')
+    elif candidates:
+        gods = candidates
+        notice('未找到神明标记, 仅按唯一候选形态估计神明, 请核对实际参战身份.')
     if gods and gods[0]["mounts"]:
         notice("神明的独立坐骑随本体迁移, 请核对回放中的配对.")
     reconstructed = {r["source_index"] for r in rows if r["commander"] and r.get("uid") is None}

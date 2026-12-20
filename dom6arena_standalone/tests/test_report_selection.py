@@ -81,14 +81,44 @@ class ReportSelectionTests(unittest.TestCase):
                          (0, self.reports[0]))
 
     def test_legacy_index_is_not_a_second_list_of_units(self):
-        with patch.object(build, '_report_details', return_value=([101], [])) as read:
-            for index in (0, 1, '2'):
-                self.assertEqual(build._report_units(b'turn', index, 'own'), [])
-            read.assert_not_called()
-            legacy = dict(province=7, seq=2, copy='attacker')
-            for entries in (legacy, [legacy]):
-                self.assertEqual(build._report_units(b'turn', entries, 'own'), [101])
-                read.assert_called_with(b'turn', entries, 'own')
+        for index in (0, 1, '2'):
+            self.assertEqual(build._manual_reports(index), [])
+        legacy = dict(province=7, seq=2, copy='attacker', timing={'3': 'after'})
+        for value in (legacy, [legacy]):
+            config = build._saved_roster({}, Path('test.trn'), b'turn', 3,
+                                         build._manual_reports(value), [], player=True)
+            pick, = config['_battle_report_picks']
+            self.assertEqual((pick['seq'], pick['seed'], pick['phase']), (2, 2, 'after'))
+            self.assertEqual(pick['kind'], 'battle')
+            self.assertNotIn('_source', legacy)
+
+    def test_single_report_does_not_overwrite_other_army(self):
+        for key, other in [('player', 'enemy'), ('enemy', 'player')]:
+            cfg = dict(arena=dict(path='Source'))
+            cfg[key] = dict(battle_province=7, battle_report=2, trn='demo.trn')
+            untouched = dict(nation=6, provinces=[5], extra_units=[dict(id=33)])
+            cfg[other] = dict(untouched)
+            with patch.object(build, '_battle_observer_trn', return_value=Path('Source/demo.trn')):
+                self.assertTrue(build._apply_side_battles(cfg, lambda path: b'turn'))
+            self.assertEqual(cfg[key]['nation'], 3)
+            self.assertEqual(cfg[key]['_battle_report_picks'][0]['seq'], 2)
+            self.assertEqual(cfg[other], untouched)
+
+    def test_saved_pick_keeps_its_phase_and_exclusion(self):
+        pick = dict(kind='battle', province=7, seq=2, copy='defender',
+                    timing={'4': 'after'}, excluded=['u12'])
+        cfg = dict(arena=dict(path='Source'), player=dict(nation=3),
+                   enemy=dict(_picks_ui=True, _battle_report_picks=[pick], trn='demo.trn'))
+        source = Path('Source/demo.trn')
+        with patch.object(build, '_battle_observer_trn', return_value=source):
+            self.assertTrue(build._apply_side_picks(cfg, lambda path: b'turn'))
+        side = build._saved_roster(cfg['enemy'], source, b'turn', 4, [], [], player=False)
+        entry, = side['_battle_report_picks']
+        self.assertTrue(side['_combine'])
+        self.assertEqual((entry['nation'], entry['seed'], entry['phase']), (4, 2, 'after'))
+        self.assertEqual(entry['excluded'], ['u12'])
+        self.assertEqual(entry['_source'], str(source.resolve()))
+        self.assertEqual(side['provinces'], [])
 
     def test_enemy_snapshot_beats_same_type_from_another_battle(self):
         # The number 770 occurs in the report bytes, but the second soldier

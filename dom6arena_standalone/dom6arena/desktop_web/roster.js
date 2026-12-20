@@ -4,7 +4,7 @@
 // archer must stay independent of every other archer of the same type.
 function rosterSelection(picks, pick) {
   const known = new Map(), rows = [];
-  const priority = source => ({own:3, observed:2, scout:1})[source.kind] ?? 0;
+  const priority = source => ({own:4, observed:3, scout:2})[source.kind] ?? Number(source.phase === "after");
   for (const source of picks) {
     const excluded = new Set(source.excluded);
     for (const unit of source.units) {

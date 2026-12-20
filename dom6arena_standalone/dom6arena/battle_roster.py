@@ -92,6 +92,10 @@ def _source_reference(side, read_turn, primary, orders):
                 types[row['id']] -= 1
                 if row['commander']:
                     leaders[row['id']] -= 1
+    if side.get('extra_units'):
+        additions = arena_build._custom_unit_specs(side['extra_units'])
+        types.update(unit['id'] for unit in additions)
+        leaders.update(unit['id'] for unit in arena_build._custom_commanders(additions))
     for extra in side.get('assumptions', {}).get('extra', []):
         types[extra['id']] += extra['count']
     if god:

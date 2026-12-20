@@ -3,7 +3,8 @@
 // Codes from the strategic command byte. The province argument is interpreted
 // only by the paired-order reader, never for a turn-start or replay record.
 const Strategy = (() => {
-  const identity = u => u?.uid == null ? null : [u.uid, u.id, Boolean(u.commander), Boolean(u.pretender)].join("/");
+  const identity = u => u?.uid == null ? null :
+    [u.uid, u.pretender && u.commander ? null : u.id, Boolean(u.commander), Boolean(u.pretender)].join("/");
   const sameGod = (u, god) => Boolean(god && u?.uid === god.uid && u.commander && (u.pretender ?? u.id === god.id));
   const names = {
     0:"防守 / 围城", 1:"移动", 2:"隐匿", 3:"巡逻", 4:"研究", 5:"提升道系", 6:"传教",

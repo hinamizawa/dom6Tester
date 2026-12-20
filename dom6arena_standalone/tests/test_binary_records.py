@@ -1,5 +1,6 @@
 """Small, independently packed 641 tables. No game files required."""
 
+import json
 from pathlib import Path
 import struct
 import unittest
@@ -141,6 +142,58 @@ class BinaryTests(unittest.TestCase):
             with collect_notices() as warnings:
                 self.assertEqual(build.incarnate_bless_mode(side, current, rec), 'inactive')
             self.assertTrue(any('已死亡' in s for s in warnings))
+
+    def test_custom_reinforcements_add_only_the_requested_roles(self):
+        side = dict(nation=67, extra_units=[dict(id=33, count=30, as_commander=False),
+                                          dict(id=33, count=1, as_commander=True)])
+        types, leaders = battle_roster.source_reference(side, None, b'')
+        self.assertEqual(types, {33: 31})
+        self.assertEqual(leaders, {33: 1})
+
+    def test_cli_default_uses_source_even_with_legacy_flags(self):
+        cfg = json.loads((Path(__file__).resolve().parents[1] / 'arena_config.json').read_bytes())
+        for name in ('player', 'enemy'):
+            side = dict(cfg[name], force_incarnate_bless=True)
+            self.assertEqual(side['incarnate_bless'], 'source')
+            with collect_notices() as warnings:
+                mode = build.incarnate_bless_mode(side, struct.pack('<i', 2),
+                                                  dict(vals=[88], title_end=0, nation=67))
+            self.assertEqual(mode, 'inactive')
+            self.assertTrue(any('囚禁' in message for message in warnings))
+
+    def test_saved_and_plain_provinces_keep_guard_company_and_unassigned_troops(self):
+        god = bytearray(body(1, 158))
+        god[21] = 4
+        struct.pack_into('<H', god, 42, 636)
+        struct.pack_into('<q', god, 85, 158)
+        units = [god, body(2, 748, origin=65534), body(3, 426), body(4, 33)]
+        units += [body(i, 533, squad=92) for i in range(10, 15)]
+        units += [body(i, 749, origin=65534, squad=93) for i in range(20, 50)]
+        cmd = bytearray(command(1, 'Oracle', groups=[92], item=318))
+        cmd[-181 + 136] = 6
+        raw = turn(units, [cmd, command(2, 'Mason', groups=[93]), command(3, 'Scout')])
+        for excluded in (None, [], ['u10', 'u20']):
+            side = {} if excluded is None else dict(_picks_ui=True, _battle_report_picks=[
+                dict(kind='own', province=3, excluded=excluded)])
+            side = build._saved_roster(side, SOURCE, raw, 67, [], [3], player=True)
+            self.assertTrue(side['_combine'])
+            rows, _ = combined.prepare(side, SOURCE, read_turn=lambda p: raw)
+            by_id = {r['source_uid']: r for r in rows}
+            self.assertEqual(by_id[4]['report_squad'], EMPTY)
+            self.assertEqual(by_id[3]['com']['squads'], [])
+            for uid, kind, size in [(1, 533, 5), (2, 749, 30)]:
+                leader = by_id[uid]
+                members = [r for r in rows if r['type'] == kind]
+                self.assertEqual(len(members), size - bool(excluded))
+                self.assertTrue(all(r['original_leader'] == leader['uid'] and
+                                    r['report_squad'] == leader['com']['slots'][0] for r in members))
+            original = by_id[1]['com']
+            self.assertEqual(build._god_loadout(original, None)['tail'][136], 6)
+            changed = build._god_loadout(original, [0] * 6 + [5, 0, 0, 0])
+            self.assertEqual(changed['tail'][136], 5)
+            self.assertEqual(original['tail'][136], 6)
+            self.assertEqual(build._items_of(changed['tail'])[16], 318)
+            self.assertEqual(changed['slots'], original['slots'])
 
     def test_activation_and_merged_design_follow_retained_records(self):
         def source(turn_no, state):

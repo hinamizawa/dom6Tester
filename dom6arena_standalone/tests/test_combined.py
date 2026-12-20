@@ -25,6 +25,45 @@ def _row(uid, source, *, commander=False, riding=False):
 
 
 class CombinedTests(unittest.TestCase):
+    def test_only_marked_god_can_merge_across_forms(self):
+        first = dict(_row(70, 0, commander=True), id=158, real_god=True)
+        last = dict(_row(70, 1, commander=True), id=251, real_god=True)
+        self.assertEqual(roster.identity(first), roster.identity(last))
+        self.assertNotEqual(roster.identity(first), roster.identity(dict(last, real_god=False)))
+        self.assertNotEqual(roster.identity(dict(first, real_god=False)),
+                            roster.identity(dict(last, real_god=False)))
+        for phases in [('before', 'after'), ('after', 'before')]:
+            picks = [dict(kind='battle', phase=p, province=3, nation=6,
+                          _source=str(Path(p + '.trn').resolve())) for p in phases]
+            records = [[first] if p == 'before' else [last] for p in phases]
+            with patch.object(roster, 'records', side_effect=records):
+                rows, stats = combined.prepare(dict(nation=6, _battle_report_picks=picks),
+                                               None, read_turn=lambda p: bytes(30))
+            self.assertEqual([r['type'] for r in rows], [251])
+            self.assertEqual(stats, dict(excluded=0, duplicates=1))
+
+    def test_scout_estimate_cannot_displace_recorded_pretender(self):
+        from dom6arena.trial_errors import collect_notices
+        actual = dict(_row(51, 0, commander=True), id=158, real_god=True)
+        guess = dict(_row(None, 1), id=158, squad=None, commander=True)
+        picks = [dict(kind='own', province=i, nation=6, _source=str(Path('test.trn').resolve()))
+                 for i in [1, 2]]
+        with collect_notices() as warnings, patch.object(roster, 'prepare', return_value=([guess, actual], {})):
+            rows, _ = combined.prepare(dict(nation=6, _battle_report_picks=picks), None)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(build._roster_god(rows, {158})['source_uid'], 51)
+        self.assertTrue(any('形态' in w for w in warnings))
+
+    def test_start_terrain_is_advisory(self):
+        from dom6arena.trial_errors import collect_notices
+        with tempfile.TemporaryDirectory() as folder, collect_notices() as warnings:
+            path = Path(folder) / 'example.map'
+            path.write_text('#terrain 1 4\n#terrain 2 0\n', encoding='utf8')
+            nation = build.gamedata.nations()[67]
+            build._check_start_terrain(path, [(nation, 1, 'player'), (nation, 2, 'enemy')])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('player', next(iter(warnings)))
+
     def test_namespace_squads_mounts_and_command_links(self):
         rows = [_row(70, 0, commander=True), _row(71, 0, riding=True),
                 _row(20, 1, commander=True), _row(21, 1), _row(None, 1), _row(None, 1)]

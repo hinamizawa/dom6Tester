@@ -46,7 +46,10 @@ def _intent(row, edit, god=False):
     if "items" in edit:
         if edit.get("original") != original:
             raise ValueError("指挥官装备已经改变, 请重新读取部队")
-        delta = equipment.validate(kind, tail, items)
+        # A client can echo the entire recorded loadout just to request
+        # deployment. Special slots and signed markers need no replacement.
+        if items != original or not all(type(i) is int for i in items):
+            delta = equipment.validate(kind, tail, items)
     return dict(source_uid=row["uid"], name=row["commander"], type=kind,
                 pretender=god, deploy=god or edit.get("deploy", False),
                 original=original, items=items, hp_delta=delta)

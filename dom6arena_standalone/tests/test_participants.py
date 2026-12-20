@@ -94,6 +94,18 @@ class ParticipantTests(unittest.TestCase):
         self.assertIs(rows[0], ordinary)
         self.assertEqual(rows[1]['source_index'], -1)
 
+    def test_unchanged_signed_equipment_does_not_require_an_editable_slot(self):
+        row = leader()
+        tail = bytearray(row['com']['tail'])
+        struct.pack_into('<h', tail, 34, -297)
+        row['com']['tail'] = bytes(tail)
+        items = gear(17, -297)
+        edit = dict(key='u31', uid=31, items=list(items), original=items, deploy=True)
+        participants.apply_selection([row], [dict(adjustments=[edit])], {}, None, None)
+        self.assertTrue(row['intent']['deploy'])
+        self.assertEqual(row['intent']['items'], items)
+        self.assertEqual(row['intent']['hp_delta'], 0)
+
     def test_excluded_merged_or_stale_edits_are_rejected(self):
         edit = dict(uid=31, key="u31", items=gear(), original=[0] * 23)
         for rows, changes in (([], [edit]), ([leader()], [dict(edit, uid=32)]),

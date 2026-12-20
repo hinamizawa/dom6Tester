@@ -157,7 +157,7 @@ def prepare(save: Path, field: dict, pd_only: bool) -> None:
     for path, data in edits.items():
         path.write_bytes(data)
         if path.read_bytes() != data:
-            raise ValueError(f"{path.name} 的战场设置写入失败")
+            raise OSError(f"{path.name} 的战场设置写入失败")
 
 
 def result(reports: list[dict], log: str, province: int, defender: int, pd: int,

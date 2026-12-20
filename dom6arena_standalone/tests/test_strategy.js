@@ -10,6 +10,9 @@ test("a recorded ordinary commander keeps its identity on a pretender chassis", 
   assert.notEqual(Strategy.identity(unit), Strategy.identity(god));
   assert.equal(Strategy.sameGod(unit, god), false);
   assert.equal(Strategy.sameGod(god, god), true);
+  assert.equal(Strategy.identity(god), Strategy.identity({...god, id:251}));
+  assert.notEqual(Strategy.identity(unit), Strategy.identity({...unit, id:251}));
+  assert.notEqual(Strategy.identity(god), Strategy.identity({...god, uid:1}));
   const pick = {units:[unit], province:3, excluded:[]};
   assert.throws(() => Strategy.reconcile(pick, {...pick, units:[god]}, false), /身份/);
 });

@@ -333,8 +333,11 @@ def identity(row):
     """A recycled UID must not transfer a filter between incompatible observations."""
     if row.get("uid") is None:
         return None
-    return (row["uid"], row.get("id"), bool(row.get("commander")),
-            bool(row.get("real_god", row.get("pretender"))))
+    # Within one nation the same marked pretender can change form. Keep
+    # ordinary troops and commanders distinct even when a UID is recycled.
+    god = bool(row.get("real_god", row.get("pretender")))
+    commander = bool(row.get("commander"))
+    return (row["uid"], None if god and commander else row.get("id"), commander, god)
 
 
 def report_key(pick, turn):
@@ -356,8 +359,9 @@ def exclusions(picks, rosters, turns):
                 views[key] = rank, i
     # Select one snapshot per individual. At equal turn prefer current
     # records over earlier observations, regardless of selection order.
-    priority = {"own": 3, "observed": 2, "scout": 1}
-    ranks = [(turn, priority.get(p.get("kind"), 0)) for p, turn in zip(picks, turns, strict=True)]
+    priority = {"own": 4, "observed": 3, "scout": 2}
+    ranks = [(turn, priority.get(p.get("kind"), int(p.get("phase") == "after")))
+             for p, turn in zip(picks, turns, strict=True)]
     blocked, removed, winners, seen = [], set(), {}, {}
     for i, (pick, rows, turn) in enumerate(zip(picks, rosters, turns, strict=True)):
         keys = pick.get("excluded", [])

@@ -1,5 +1,6 @@
 {
-  "_说明": "游戏界面读的是 .trn 而不是 ftherlnd，只有 host 一回合引擎才会用改好的 ftherlnd 重新生成 .trn，复制的军队/指挥官/squad/脚本才能在游戏里看到。host 后存档在第 2 回合，兵力不变（双方不下令，只结算收入）",
+  "_说明": "下方为命令行示例. 请先选择自己的来源和测试目录. 测试局需要结算一个准备回合, 请核对原始选择、准备回合和实际出战名单.",
+  "_incarnate_bless说明": "双方默认 source, 按所选战报开战时或来源回合的神明状态处理需要神明降临的祝福. 仅做假设时改为 active 或 inactive, 不改变指挥官实际路径.",
   "web_defaults": {
     "battlefield": "auto",
     "retention": "reports_only",
@@ -10,8 +11,7 @@
   "arena": {
     "_说明": "save 填要拷贝文档的名字；测试存档名固定为 save + \"Arena\"",
     "map": "ww21duel",
-    "_own_nation说明": "这个填要测的己方国家，己方国家直接拷贝当前bless，测试存档中敌我都可以控制",
-    "_enemy_nation说明": "敌方国家不能为空，可以随便填，比如测试开荒的时候。但是敌人填错了bless就拷贝错",
+    "_nation说明": "player.nation 和 enemy.nation 对应要测试的国家. 观察者可以是其他国家, 请核对战报中的攻守双方.",
     "era": 2,
     "_era说明": "工具始终加载内置 OneAge_EAMALA（全时代合并到 MA），所以固定填 2；填错引擎会报 no players"
   },
@@ -19,7 +19,7 @@
   "_game_dir说明": "不要改，除非工具没有放在dom6游戏目录下面",
   "player": {
     "pretender": {},
-    "_pretender说明": "己方伪神通常不用配，会自动拷贝到首都，但有时后神没醒拷贝不了，就按照模板手动指定一下",
+    "_pretender说明": "默认留空. 以所选单位和指挥官记录为准, 不用设计等级填补死亡后损失的路径. 同一形态只填 id 时仍继承记录, 明确设置 magic_paths 才替换路径.",
     "provinces": [
       197,
       168,
@@ -28,13 +28,13 @@
       161,
       182
     ],
-    "_provinces说明": "这个是完全拷贝己方xx省的全部单位，装备，脚本。可以多省份，包括被压的城",
+    "_provinces说明": "按原有指挥官、小队和位置复制. 不按估计统率拆分佣兵或给散兵改派指挥官. _picks_ui 为 true 时以选择列表为准.",
     "start_province": 1,
-    "_start_province说明": "测试地图上1 2 3 4 陆省，5，6，7海省 8，9 10地下，水国海陆搞错会创建不了。",
+    "_start_province说明": "ww21duel 的 1-4 为陆地, 5-7 为水域, 8-10 为地下. 水陆条件与原版不符时仍会尝试建局.",
     "target_province": 1,
     "_target_province说明": "target_province 默认与 start_province 相同，不同则复制的单位放在 target_province。有时候要测试水国的陆上部队，放首都会死。",
     "extra_units": [],
-    "_extra_units说明": "这个是配地图上不存在的单位，就按照模板配，不填path就用原生的path。因为有gor的情况，as_commander还是要配",
+    "_extra_units说明": "手动增援可以用 as_commander 指定身份. 未给 magic_paths 的新增指挥官使用兵种默认路径.",
     "save": "Bananas",
     "nation": 70,
     "_battle_report_picks": [
@@ -79,7 +79,7 @@
     "battle_province": 197,
     "battle_timing": "after",
     "battle_trn": "mid_bakemono.trn",
-    "incarnate_bless": "active",
+    "incarnate_bless": "source",
     "path": "",
     "trn": "mid_bakemono.trn",
     "timing": "after",
@@ -88,9 +88,9 @@
   },
   "enemy": {
     "pretender": {},
-    "_pretender说明": "敌方伪神建议手动指定一下，因为当前回合不一定拷贝的到。而且因为手上没有找到相关存档，我还没有测试从战报拷贝伪神",
+    "_pretender说明": "默认留空. 以所选单位和指挥官记录为准, 不用设计等级填补死亡后损失的路径. 同一形态只填 id 时仍继承记录, 明确设置 magic_paths 才替换路径.",
     "start_province": 5,
-    "_start_province说明": "测试地图上1 2 3 4 陆省，5，6，7海省 8，9 10地下，水国海陆搞错会创建不了。",
+    "_start_province说明": "ww21duel 的 1-4 为陆地, 5-7 为水域, 8-10 为地下. 水陆条件与原版不符时仍会尝试建局.",
     "target_province": 2,
     "_target_province说明": "target_province 默认与 start_province 相同，不同则复制的单位放在 target_province。有时候要测试水国的陆上部队，放首都会死。",
     "provinces": [
@@ -98,7 +98,7 @@
       189,
       188
     ],
-    "_provinces说明": "敌人省份可以填多个省的，如果省份中有战报需要在互动中选择拷贝哪个。战报里若出现伪神单位（包括中立泰坦）就会按照原生模板设为敌方伪神。测试过了压城的侦察报告没有问题。",
+    "_provinces说明": "可选当前驻军、可见部队、侦察或战报. 优先保留可识别的个人记录, 只用估计补足侦察缺口. 仅凭形态无法确认神明身份.",
     "extra_units": [],
     "_extra_units说明": "填magic_paths就强制为将领。注意因为测试存档必须host一回合，配置horror有概率跑掉",
     "nation": 88,
@@ -131,7 +131,7 @@
     "battle_province": 167,
     "battle_timing": "before",
     "battle_trn": "mid_bakemono.trn",
-    "incarnate_bless": "active",
+    "incarnate_bless": "source",
     "save": "Bananas",
     "path": "",
     "trn": "mid_bakemono.trn",
