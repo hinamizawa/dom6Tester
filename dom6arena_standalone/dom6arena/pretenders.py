@@ -54,6 +54,9 @@ def current_commander(raw, unit, design, orders=None):
     com = named_commander(raw, name, uid, unit["pos"] + trn_parse.TRN_STRIDE, design["pos"])
     # The caller checks order freshness. An observer cannot supply a foreign god's orders.
     if com and orders and research.file_nation(raw) == unit["nation"]:
+        if binary_records.current(raw) is not None:
+            from .orders import commander_update
+            return commander_update(orders, com)
         if pending := named_commander(orders, name, uid):
             return dict(pending, script_source="orders")
     return com

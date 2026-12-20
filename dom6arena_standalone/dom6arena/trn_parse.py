@@ -613,6 +613,56 @@ def _bcd_entry(raw, pos, limit):
     return fields, pos
 
 
+def _summary_counts(raw, pos, limit):
+    """Count all types, including unavailable mods, without guessing row boundaries."""
+    counts = [0] * 6
+    leaders = [0] * 6
+    last = 0
+    while pos + 2 <= limit:
+        if raw[pos:pos + 2] == b'\xff\x2c':
+            return [dict(before=counts[i], after=counts[i + 1],
+                         commanders_before=leaders[i], commanders_after=leaders[i + 1])
+                    if counts[i] else None for i in (0, 2, 4)]
+        entry = _bcd_entry(raw, pos, limit)
+        if not entry:
+            break
+        fields, pos = entry
+        side, kind, troops, commanders = fields[:4]
+        if not last <= side <= 5 or not kind:
+            break
+        counts[side] += troops + commanders
+        leaders[side] += commanders
+        last = side
+    return None
+
+
+def archived_battles(raw):
+    """Read map-independent summaries only. Never use these totals to build an army."""
+    reports, skipped = [], 0
+    position = raw.find(VCR_MAGIC)
+    while position >= 0:
+        start = position + len(VCR_MAGIC)
+        position = raw.find(VCR_MAGIC, start)
+        limit = position if position >= 0 else len(raw)
+        bcd = raw.find(BCD_HEAD, start, limit)
+        if bcd < start + 36:
+            skipped += 1
+            continue
+        version, province, defender, attacker, _, seed, special, _, followup = struct.unpack_from('<9I', raw, start)
+        province = province or followup
+        if version != 4 or not 0 < province <= 65535:
+            skipped += 1
+            continue
+        counts = _summary_counts(raw, bcd + len(BCD_HEAD), limit)
+        if counts is None:
+            skipped += 1
+            continue
+        reports.append(dict(province=province, seed=seed, assassination=bool(special),
+                            attacker=attacker, defender=defender, attack=counts[0],
+                            defense=counts[1], pd=counts[2]))
+    return reports, skipped
+
+
 def battle_reports(raw: bytes, province: int) -> list[dict]:
     """Every battle report at ``province``, in file order (= resolution order).
 
@@ -879,7 +929,16 @@ def unit_records(raw: bytes, *, exclude=(), identities=None) -> list[dict]:
         pool = owned or records
         return next((r for r in pool
                      if alignments[r["pos"] % TRN_STRIDE] > 1), pool[0])
-    return [pick(records) for records in candidates.values()]
+    results = []
+    for uid, records in candidates.items():
+        if identities is not None and len(records) > 1:
+            squads = {struct.unpack_from("<I", raw, r["pos"] + 32)[0] for r in records}
+            if len(squads) > 1:
+                from .trial_errors import notice
+                notice(f"单位 {uid} 的命令中有冲突编队, 已保留回合初编队.")
+                continue
+        results.append(pick(records))
+    return results
 
 
 def order_squads(raw, orders):

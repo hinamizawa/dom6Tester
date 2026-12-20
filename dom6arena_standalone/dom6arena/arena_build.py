@@ -1007,26 +1007,15 @@ def _source_com(h2_raw: bytes | None, trn_raw: bytes, uid: int
     """A source commander's com record, orders file first.
 
     ``.2h`` holds the player's current state (items, carried gems, magic
-    paths, squads, battle script); the ``.trn`` is the turn-start snapshot and
-    one turn older -- the source pretender carries five 1321 items in the .2h
-    and none at all in the .trn.  Every copied com record therefore comes from
-    the orders file whenever it has one.  A commander the .2h does not list
-    falls back to its own .trn record by uid; that is the same unit (the
-    lookup is uid-keyed), not one of the stale-name false positives above.
+    paths, squads, battle script). The processed ``.trn`` provides the same
+    turn's starting snapshot and determines which units are commanders.
     """
     tables = binary_records.current(trn_raw)
     if tables is not None:
         source = tables.commander(trn_raw, uid)
         if source is None or not h2_raw:
             return source
-        from . import pretenders
-        try:
-            pending_com = pretenders.named_commander(h2_raw, source['name'], uid)
-        except ValueError as exc:
-            notice(f'{exc}, 已改用回合初记录.')
-            return source
-        if pending_com:
-            return dict(pending_com, script_source='orders')
+        return pending.commander_update(h2_raw, source)
     com = _trn_commander(h2_raw, uid) if h2_raw else None
     if com is not None and _com_tail_ok(com.get('tail') or b''):
         return dict(com, script_source='orders')
@@ -4630,11 +4619,13 @@ def _write_nation_army(raw: bytearray, base: int, stride: int, count: int,
 
     # Borrow identity and location slots, never the old garrison's wounds,
     # effects or XP. A diseased one-HP soldier must survive the extra month.
+    # Clear both donor locations first. The source may then restore a
+    # non-geographic mercenary marker at +38, including on the commander.
+    for off in [god_off] + slots:
+        struct.pack_into('<HH', raw, off + 36, province, province)
     for off, spec in zip(slots, specs):
         struct.pack_into('<H', raw, off + 32, spec['type'])
         unit_state.write(raw, off, unit_state.initial(spec, preparing=True), warn=warn)
-    for off in [god_off] + slots:
-        struct.pack_into('<HH', raw, off + 36, province, province)
 
     # Squad attachment (+28).  A slot is usually borrowed from the arena's old
     # garrison and keeps that garrison's squad id: the squad belongs to another
@@ -4976,9 +4967,9 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     else:
         trn_path, trn_raw = _player_trn(save_dir, source_nation, read_turn)
         own_base = None
-    if own_base and trn_path.stem != own_base:
-        print(f'  NOTE: {trn_path.name} is not {own_base}.trn; the .2h '
-              f'orders are not read')
+    if not pending.owns_turn(trn_raw, source_nation, trn_path, own_base):
+        print(f'  NOTE: cannot verify {trn_path.name} as the turn '
+              f'for nation {source_nation}. Skipping pending orders.')
         h2_raw = None
     elif turn_archive.is_archived(trn_path) or (staged and player_orders is None):
         h2_raw = None
@@ -5190,12 +5181,12 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                         if enemy_nation.id in gamedata.nations() else None)
             print(f'enemy source {enemy_dir.name}: {enemy_trn_path.name} '
                   f'(enemy.trn)')
-            if own_base and enemy_trn_path.stem != own_base:
+            if not pending.owns_turn(enemy_trn_raw, enemy_nation.id, enemy_trn_path, own_base):
                 # The .2h beside another nation's .trn holds *its* orders, not
                 # the enemy's.  Using it could attach the wrong squads; the
                 # .trn records remain the authoritative fallback.
-                print(f'  NOTE: {enemy_trn_path.name} is not '
-                      f'{own_base}.trn; the .2h orders are not read')
+                print(f'  NOTE: cannot verify {enemy_trn_path.name} as the turn '
+                      f'for nation {enemy_nation.id}. Skipping pending orders.')
                 enemy_h2_raw = None
             else:
                 enemy_h2_raw = None if staged else _local_orders(enemy_trn_path, enemy_trn_raw)
@@ -5224,7 +5215,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             enemy_cfg['_battle_report_picks'] = kept
     else:
         enemy_trn_raw = trn_raw
-        enemy_h2_raw = h2_raw
+        enemy_h2_raw = None
     enemy_raw = enemy_trn_raw
     if staged:
         references['enemy'] = battle_roster.source_reference(enemy_cfg, read_turn, enemy_raw)
@@ -5988,13 +5979,9 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     keep = {(e_god - base) // stride + 1, (p_god - base) // stride + 1}
     # Commander identity = has a com record (NOT master field — master==-2
     # means "rider", i.e. a unit that rides a mount, not a commander).
-    # The orders file is the proof of which commanders are alive: it carries
-    # a com record for every live commander (even marching ones — what it can
-    # lack is their *unit* record).  The .trn additionally holds stale text
-    # records — dead mercenary companies ("Rozul's Red Raptors"), province
-    # names ("Emerald Lake") — whose bytes false-positive the com record
-    # match; transplanted, those abort the host ("bad gems"/"twin
-    # commanders").  Only a save without any orders file falls back to .trn.
+    # Count commanders in the selected current table. Pending orders are
+    # optional updates and may omit individuals. Never promote a soldier
+    # because a similarly named record exists in the orders file.
     expected_cmdrs = 0
     for r in src_units:
         if r['uid'] == src_god_uid:
@@ -6091,7 +6078,6 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             if v != 0xFFFFFFFF:
                 max_squad = max(max_squad, v)
         taken: set[int] = set()   # arena uids already assigned to a squad
-        undead_src_squads: set[int] = set()  # ... led by undead leadership
         # Every live source commander must receive a record.  Slots scrubbed
         # from replaced arena commanders are used first; _scrub_commanders
         # extends the chain when the preserved Debug grants leave too few.
@@ -6112,25 +6098,12 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         #        Part A — consume valid_slots from stamped (most certain)
         #        Part B — (pri 0 & 1 only) pick up remaining stamped squads
         #                from the same province, smallest first
-        #        Part C — pri 2 only gets squads if literally none were taken
-        #                by pri 0/1 (shouldn't happen for a healthy army)
-        def _try_assign_squad(sq_id: int, cmdr_prov: int,
-                              budget: int | None = None
-                              ) -> tuple[int, list[int]]:
-            """Try to assign a stamped squad to this commander's province.
-
-            Returns ``(squad id, arena uids)``, or ``(0, [])`` when nothing
-            was assigned.  ``budget`` caps how many members are taken, so a
-            commander never ends up over its leadership (see the rebalance
-            pass below).  Updates ``taken``, increments ``max_squad`` and
-            patches ``raw``.
-            """
+        def _try_assign_squad(sq_id: int, cmdr_prov: int) -> tuple[int, list[int]]:
+            """Keep all selected members of a source squad together."""
             members = [m for m in stamped.get(sq_id, [])
                        if m in arena_uid
                        and arena_uid[m] not in taken
                        and uid_at[m]['province'] == cmdr_prov]
-            if budget is not None:
-                members = members[:max(0, budget)]
             if not members:
                 return 0, []
             # The .2h squad is copied as it is, mixed unit types included:
@@ -6139,9 +6112,6 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             # from the formation.
             nonlocal max_squad
             max_squad += 1
-            donor = gamedata.units().get(cmdr_type)
-            if donor is not None and donor.undeadleader > donor.leader:
-                undead_src_squads.add(sq_id)
             chosen_auids = []
             for u in members:
                 a = arena_uid[u]
@@ -6159,8 +6129,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                 continue
             # Commander identity = has a com record (NOT master field —
             # master==-2 means "rider", a unit that rides a mount).  The
-            # orders file proves the commander is alive (see the matching
-            # note above); the .trn alone only proves the name was mentioned.
+            # current table supplies the role even in a turn without orders.
             com = _source_com(h2_raw, src_raw, r['uid'])
             if com is None:
                 continue
@@ -6174,14 +6143,16 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                 pri = 2
             cmdr_queue.append((pri, r, com, valid, r['province']))
         cmdr_queue.sort(key=lambda x: (x[0], -len(x[3])))
+        claimed = {(prov, sq) for _, _, _, valid, prov in cmdr_queue for sq in valid}
 
         # --- Phase 2: process each commander in priority order ---
-        def _capacity(unit_type: int) -> int:
-            """Units one commander may lead; the host enforces this at init."""
+        def _capacity(unit_type: int, auid: int) -> int:
+            """Legacy rebalance estimate. The host enforces each pool separately."""
             unit = gamedata.units().get(unit_type)
             if unit is None:
                 return 0
-            return max(unit.leader, unit.undeadleader, unit.magicleader)
+            xp, = struct.unpack_from('<H', raw, base + (auid - 1) * stride + 40)
+            return max(unit_state.leadership_limits(unit, xp))
 
         plans: list[dict] = []
         for pri, r, com, valid_slots, cmdr_prov in cmdr_queue:
@@ -6195,15 +6166,12 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             cmdr_type = r['type']
             groups: list[tuple[int, list[int], int | None]] = []
             preserve = bool(arena.get('preserve_formations'))
-            budget = None if preserve else _capacity(cmdr_type)
-
-            # --- Part A: consume valid_slots (most certain) ---
+            # A known command relationship is authoritative, even above the
+            # apparent leadership of this chassis. Never split or reassign it.
             for sq in valid_slots:
-                sid, assigned = _try_assign_squad(sq, cmdr_prov, budget)
+                sid, assigned = _try_assign_squad(sq, cmdr_prov)
                 if assigned:
                     groups.append((sid, assigned, sq))
-                    if budget is not None:
-                        budget -= len(assigned)
 
             # --- Part B (pri 0 & 1 only): leftover stamped squads same prov ---
             # Only take enough to reach the com record's original slot count.
@@ -6216,20 +6184,19 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                 if need > 0:
                     leftover = sorted(
                         (sq for sq, members in stamped.items()
-                         if any(m in arena_uid and arena_uid[m] not in taken
+                         if (cmdr_prov, sq) not in claimed
+                         and any(m in arena_uid and arena_uid[m] not in taken
                                 and uid_at[m]['province'] == cmdr_prov
                                 for m in members)),
                         key=lambda sq: len(stamped[sq])
                     )
                     for sq in leftover:
-                        if need <= 0 or budget <= 0:
+                        if need <= 0:
                             break
-                        sid, assigned = _try_assign_squad(sq, cmdr_prov,
-                                                          budget)
+                        sid, assigned = _try_assign_squad(sq, cmdr_prov)
                         if assigned:
                             groups.append((sid, assigned,
                                            sq if sq in com['slots'] else None))
-                            budget -= len(assigned)
                             need -= 1
 
             # --- Part C (pri 2 only): safety net — skip, this commander has
@@ -6252,14 +6219,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             if cmdr_counts.get(r['type'], 0) > 0:
                 cmdr_counts[r['type']] -= 1
 
-        # --- Leadership rebalance -------------------------------------------
-        # The host caps what one commander leads at its leadership value and
-        # silently drops the rest out of the squad: Ajakava (leader 100) kept
-        # 100 of 181 Soldier Priests and a Ghoul (leader 10 / undeadleader
-        # 50) kept 50 of 69, leaving hundreds of leaderless units.  The
-        # squads above only fill each commander up to its leadership, so the
-        # remaining formation members are handed to commanders of the same
-        # province that still have spare room.
+        # Only legacy records with no identifiable commander may use an
+        # estimate to find a leader. Never pool a referenced source squad.
         if not arena.get('preserve_formations'):
             pools: dict[int, list[int]] = {}
             cmdr_auids = {plan['auid'] for plan in plans}
@@ -6268,15 +6229,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                 a = arena_uid.get(m)
                 if a is None or a in taken or a in cmdr_auids or a == god_auid:
                     continue
-                if r['province'] not in province_copy:
-                    continue
-                # A squad an undead leader already took but could not fill up hit
-                # its undead leadership (the 40 extra Ghouls of two undeadleader
-                # 50 kings); no living commander may take them, and pooling would
-                # only let the host cut them again.  Living overflow (a squad of
-                # 181 Soldier Priests led by a leader 100) is pooled: another
-                # commander of the province can still lead it.
-                if stamp_of.get(m) in undead_src_squads:
+                if r['province'] not in province_copy or (r['province'], stamp_of.get(m)) in claimed:
                     continue
                 pools.setdefault(r['province'], []).append(a)
             for prov, members in pools.items():
@@ -6285,7 +6238,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                         break
                     if plan['prov'] != prov:
                         continue
-                    room = (_capacity(plan['type'])
+                    room = (_capacity(plan['type'], plan['auid'])
                             - sum(len(a) for _, a, _ in plan['groups']))
                     if room <= 0:
                         continue
@@ -7106,8 +7059,22 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     _patch_turn_files(prepared=False)
     generated.mark(save)
 
+    # Keep identity metadata separate from the transplant and its validation.
+    # Non-merged enemy reports use composition indices, not the order of UIDs.
+    origins = {}
+    if staged:
+        from . import tracking
+        try:
+            origins['player'] = tracking.allocate(base, stride, p_slots, src_specs, player_report_specs,
+                                                   selected_player, p_god, player_state if player_placeholder is None else None)
+            origins['enemy'] = tracking.allocate(base, stride, e_slots, enemy_specs, enemy_report_specs,
+                                                  enemy_report_records if enemy_cfg.get('_combine') else None,
+                                                  e_god, enemy_report_god if enemy_god_index is not None else None)
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            warn(f'部分单位无法追踪来源 ({exc})')
     return {
         'game': game,
+        'origins': origins,
         'mods': mods,
         'player_nation': own_nation,
         'enemy_nation': enemy_nation.id,

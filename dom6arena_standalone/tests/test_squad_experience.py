@@ -5,7 +5,7 @@ import struct
 import tempfile
 import unittest
 
-from dom6arena import arena_build as build, combined, research, roster, trn_parse, unit_state
+from dom6arena import arena_build as build, assumptions, combined, moddata, research, roster, trn_parse, unit_state
 
 
 def body(uid, kind, xp, squad=combined.EMPTY):
@@ -18,6 +18,52 @@ def body(uid, kind, xp, squad=combined.EMPTY):
 
 
 class SquadExperienceTests(unittest.TestCase):
+    def test_leadership_at_all_five_thresholds(self):
+        for stars, (xp, bonus) in enumerate(zip((15, 50, 100, 200, 400), (25, 75, 125, 175, 225)), 1):
+            self.assertEqual(unit_state.experience_level(xp - 1), stars - 1)
+            self.assertEqual(unit_state.experience_level(xp), stars)
+            self.assertEqual(unit_state.leadership(50, xp), 50 + bonus)
+            self.assertEqual(unit_state.leadership(10, xp), 10 + bonus // 5)
+            self.assertEqual(unit_state.leadership(0, xp), 0)
+        self.assertEqual(unit_state.leadership(10, 57, 20), 45)
+        self.assertEqual(unit_state.leadership(100, None), 100)
+        self.assertEqual(unit_state.leadership(100, 65535), 100)
+
+    def test_new_squad_uses_its_own_commander_xp_and_remaining_capacity(self):
+        # The first body has enough XP to expose an off-by-one slot lookup.
+        for kind, xp, limit in ((3284, 57, 125), (478, 26, 15), (748, 14, 10), (748, 50, 25)):
+            with self.subTest(kind=kind, xp=xp):
+                world = body(1, 749, 400, 73) + body(2, kind, xp)
+                for i in range(130):
+                    world.extend(body(i + 3, 749, 0))
+                commanders = [(1, 'Iris', 2, [combined.EMPTY, 73], bytes(build.COM_TAIL))]
+                splices = [(0, 0, build._com_record(*commanders[0]))]
+                slots = list(range(2 * build.STRIDE, len(world), build.STRIDE))
+                specs = [dict(type=749, assumed='extra') for _ in slots]
+                warnings = []
+                assumptions.assign(world, (0, build.STRIDE, 132), slots, specs, commanders, splices, {}, True,
+                                   warn=warnings.append)
+                assigned = [struct.unpack_from('<I', world, off + 28)[0] for off in slots]
+                self.assertEqual(assigned.count(74), limit - 1)
+                self.assertEqual(assigned.count(combined.EMPTY), 131 - limit)
+                self.assertIn(f'{131 - limit} 人未编队', warnings[0])
+                self.assertEqual(unit_state.read(world, build.STRIDE).xp, xp)
+
+    def test_dominions_six_mod_tiers_and_separate_flat_bonuses(self):
+        with tempfile.TemporaryDirectory() as folder:
+            mod = Path(folder) / 'lead.dm'
+            mod.write_text('#newmonster 9901\n#poorleader\n#command 20\n#goodmagicleader\n'
+                           '#magiccommand 5\n#expertundeadleader\n#undcommand 2\n#end\n'
+                           '#newmonster 9902\n#end\n#newmonster 9903\n#copystats 9901\n#superiorleader\n#end\n',
+                           encoding='ascii')
+            units = moddata.parse([mod]).units
+            self.assertEqual(units[9902]['leader'], 50)
+            self.assertEqual(units[9903]['leader'], 200)
+            self.assertEqual(units[9901]['leader'], 10)
+            self.assertEqual(units[9901]['magicleader'], 100)
+            self.assertEqual(units[9901]['undeadleader'], 150)
+            self.assertEqual([units[9903][k] for k in ('command', 'magiccommand', 'undcommand')], [20, 5, 2])
+
     def test_filtered_and_unfiltered_keep_source_xp_before_host(self):
         # Borrowed slots can contain both less and more XP than the source.
         header = research.TURN_MAGIC + bytes(4) + struct.pack('<5I8x', 641, 38, 1, 42, 14)

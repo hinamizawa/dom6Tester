@@ -5,7 +5,7 @@ import struct
 import unittest
 
 from dom6arena import arena_build as build, battle_roster, battle_scripts, binary_records
-from dom6arena import combined, gamedata, pretenders, roster, trn_parse
+from dom6arena import combined, gamedata, orders as pending, pretenders, roster, trn_parse, unit_state
 from dom6arena.trial_errors import collect_notices, notice
 
 
@@ -87,6 +87,76 @@ class BinaryTests(unittest.TestCase):
         self.assertEqual(build._source_com(orders, raw, 2)['script_source'], 'orders')
         self.assertEqual(trn_parse.pretender_type(raw, 'lower'), 748)
         self.assertIsNone(trn_parse.pretender_type(raw, 'ower'))
+
+    def test_pending_commander_must_match_both_ids_even_after_a_rename(self):
+        raw = turn([body(2, 748, xp=26), body(3, 749)], [command(2, 'Iris')])
+        self.assertTrue(pending.owns_turn(raw, 67, Path('copy.trn'), 'mid_ind'))
+        self.assertFalse(pending.owns_turn(raw, 14, Path('early_pyrene.trn'), 'early_pyrene'))
+        other = struct.pack('<I', 93) + command(2, 'Iris', spell=245)[4:]
+        renamed = command(2, 'éloïse', groups=[91], spell=245)
+        with collect_notices() as warnings:
+            current = build._source_com(bytes(40) + other, raw, 2)
+            ambiguous = build._source_com(bytes(40) + renamed + command(2, 'Other'), raw, 2)
+        self.assertEqual(len(warnings), 2)
+        for record in (current, ambiguous):
+            self.assertEqual(record['name'], 'Iris')
+            self.assertEqual(battle_scripts.slots(record['tail'])[0], 928)
+            self.assertNotIn('script_source', record)
+        orders = bytes(40) + other + renamed + command(3, 'False leader')
+        updated = build._source_com(orders, raw, 2)
+        self.assertEqual(updated['name'].encode('latin1').decode(), 'éloïse')
+        self.assertEqual(updated['squads'], [91])
+        self.assertEqual(updated['script_source'], 'orders')
+        self.assertIsNone(build._source_com(orders, raw, 3))
+        rows = roster.describe(raw, dict(kind='own', nation=67, province=3), orders)
+        self.assertEqual((rows[0]['health']['stars'], rows[0]['health']['leadership']), (1, 15))
+
+    def test_conflicting_order_squads_fall_back_per_person(self):
+        raw = turn([body(0, 749, squad=4), body(1, 749, squad=4), body(2, 748)], [command(2, 'Iris', groups=[4])])
+        orders = bytes(40) + body(0, 749, squad=5) + body(0, 749, squad=7) + body(1, 749, squad=8)
+        with collect_notices() as warnings:
+            rows = roster.describe(raw, dict(kind='own', nation=67, province=3), orders)
+        self.assertEqual((rows[0]['squad'], rows[1]['squad']), (4, 8))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("单位 0", next(iter(warnings)))
+
+    def test_assigned_squads_are_not_cut_to_the_commanders_leadership(self):
+        for size, origin in ((30, 65534), (156, 3)):
+            troops = [body(i, 749, origin=origin, squad=91) for i in range(2, size + 2)]
+            raw = turn([body(1, 748, origin=origin, xp=1), *troops], [command(1, 'Captain', groups=[91])])
+            pick = dict(kind='own', nation=67, province=3, _source=str(SOURCE))
+            ordinary = build._army_unitspecs(raw, trn_parse.current_unit_records(raw))
+            visible, _ = build._visible_enemy_units(raw, 3, 67)
+            for drop in ([], ['u2']):
+                with self.subTest(size=size, drop=drop):
+                    side = dict(nation=67, _battle_report_picks=[dict(pick, excluded=drop)])
+                    selected, _ = combined.prepare(side, SOURCE, read_turn=lambda p: raw)
+                    leader, *squad = selected
+                    self.assertEqual(len(squad), size - len(drop))
+                    self.assertTrue(all(r['report_squad'] == leader['com']['slots'][0] for r in squad))
+                    merged = [r['spec'] for r in selected]
+                    for specs in ([merged] if drop else [ordinary, visible, merged]):
+                        # The donor's origin must never leak into a later import.
+                        world = bytearray().join(body(i, 749, origin=65534) for i in range(1, size + 5))
+                        _, used, _ = build._write_nation_army(world, 0, build.STRIDE, size + 4, 67, specs, 5)
+                        self.assertEqual(len(used[1:]), size + 1 - len(drop))
+                        expected = 65534 if origin == 65534 else 5
+                        for off in used[1:]:
+                            self.assertEqual(struct.unpack_from('<HH', world, off + 36), (5, expected))
+                        self.assertEqual(unit_state.read(world, used[1]).xp, 1)
+
+    def test_mercenary_status_comes_from_the_selected_replay_and_cannot_leak(self):
+        raw = turn([body(7, 749)]) + report([body(7, 749, nation=0, origin=65534)], [], (0, 749, 1, 0))
+        row, = roster.records(raw, pick())
+        self.assertEqual(row['spec']['state'].special_origin, 65534)
+        self.assertEqual(unit_state.initial(row['spec'], preparing=True).special_origin, 65534)
+        self.assertIsNone(unit_state.initial(dict(type=749), preparing=True).special_origin)
+        current, = roster.records(raw, dict(kind='own', nation=67, province=3))
+        self.assertIsNone(current['spec']['state'].special_origin)
+        warnings = []
+        expected = unit_state.Expected(0, 749, row['spec']['state'])
+        unit_state._check(7, expected, current['spec']['state'], 'test', replay=True, warn=warnings.append)
+        self.assertTrue(any('special_origin' in warning for warning in warnings))
 
     def test_incomplete_ambiguous_and_unrelated_tables(self):
         raw = turn([body(1)], [command(1, 'Mage')])

@@ -199,8 +199,13 @@ def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None) -> tupl
         # The chosen file is authoritative for its owner. Don't choose another
         # nation's conflicting copies by filename order after a rehost.
         first = profiles.setdefault(nation, profile)
-        if first["file"] != turn.name and first["levels"] != profile["levels"]:
-            conflicts.add(nation)
+        if first["file"] != turn.name:
+            if first["levels"] != profile["levels"]:
+                conflicts.add(nation)
+            else:
+                # Rehosted sibling files can agree on the levels alone. Do not
+                # convert the first file's disputed progress into a point gain.
+                first["points"] = {k: v for k, v in first["points"].items() if profile["points"][k] == v}
         if not replays:
             continue
         for table, replay in _replay_snapshots(data, nation):

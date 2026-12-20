@@ -94,6 +94,19 @@ function setupPretender(side, label, field) {
   });
   return {
     refresh,
+    updateOrders(record, reason) {
+      if (toggle.checked && (!record || record.uid !== god.uid || record.id !== god.id))
+        throw Error("无法核实主回合神明, 已保留原选择");
+      const reset = changes?.items && JSON.stringify(changes.original) !== JSON.stringify(record?.equipment?.items);
+      if (reset) changes = null;
+      ++version;
+      god = record;
+      panel.querySelector(".battle-script")?.remove();
+      toggle.disabled = !god;
+      if (god) describe();
+      else detail.textContent = reason || "暂无神明资料";
+      return Number(Boolean(reset));
+    },
     restore(info, choice, record) {
       ++version;
       source = info;

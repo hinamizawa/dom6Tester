@@ -65,7 +65,23 @@ def preview(turn, query, engine=None):
     moddata.apply(names, installed)
     equipment.configure(mods)
     build.ITEM_MAX_ID = build._item_max_from_mods(names, installed)
-    orders, stale_orders = paired_orders(turn, raw) if query.get("use_orders", True) else (None, False)
+    own = (query.get("describe", {}).get("kind") == "own" or
+           any(p["kind"] == "own" for p in query.get("player", ())))
+    need_orders = query.get("use_orders", True) and (own or "god" in query or query.get("refresh"))
+    orders, stale_orders = paired_orders(turn, raw) if need_orders else (None, False)
+    orders_hash = hashlib.sha256(orders).hexdigest() if orders else None
+    if query.get("refresh"):
+        # All provinces and the god must describe one immutable read of .2h.
+        groups = []
+        for pick in query["player"]:
+            if pick["kind"] != "own":
+                raise ValueError("仅可刷新主回合现有部队")
+            current = {k: v for k, v in pick.items() if k != "rosterHash"}
+            groups.append(dict(province=pick["province"],
+                               rosterHash=roster.fingerprint(current, query["hash"], orders_hash),
+                               units=roster.describe(raw, current, orders, planes=query["planes"])))
+        return dict(groups=groups, orders_hash=orders_hash, stale_orders=stale_orders,
+                    **participants.describe_god(raw, query["refresh"], orders))
     if "god" in query:
         choice = query["god"]
         if type(choice) is int:
@@ -76,11 +92,11 @@ def preview(turn, query, engine=None):
         group = placements([(god["id"], dict(god["com"], name=god["commander"], deploy=True), None)],
                            0, god["province"], side == query["attacker"])
         return {side: [dict(group, pretender=True)], "stale_orders": stale_orders}
-    orders_hash = hashlib.sha256(orders).hexdigest() if orders else None
     if "describe" in query:
         pick = query["describe"]
         fingerprint = roster.fingerprint(pick, query["hash"], orders_hash)
-        return {"units": roster.describe(raw, pick, orders), "rosterHash": fingerprint, "stale_orders": stale_orders}
+        return {"units": roster.describe(raw, pick, orders, planes=query["planes"]),
+                "rosterHash": fingerprint, "stale_orders": stale_orders}
     result = {"stale_orders": stale_orders}
     for side in ("player", "enemy"):
         sources = []

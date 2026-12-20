@@ -8,6 +8,12 @@ const testLibrary = (() => {
   const states = {complete: "已完成", partial: "未完成", failed: "失败", running: "进行中"};
   const modes = {prebattle: "战前存档", batch: "批量结算", auto: "自动结算"};
   let entries = [], selected, detail, output, loadId = 0;
+  const comparing = new Set();
+  function updateComparison() {
+    id("compare-tests").textContent = `比较配置 (${comparing.size})`;
+    id("compare-tests").disabled = comparing.size < 2;
+    id("clear-tests").hidden = !comparing.size;
+  }
 
   function report(message, error = false) {
     id("test-status").textContent = message;
@@ -187,7 +193,18 @@ const testLibrary = (() => {
       const title = (entry.favorite || entry.starred.length ? "★ " : "") + (entry.name || entry.game);
       button.title = [title, entry.batch, entry.note].filter(Boolean).join("\n");
       button.append(element("strong", title), element("small", day(entry) + " · " + modes[modeOf(entry)]));
-      row.insertCell().append(button);
+      const cell = row.insertCell(), box = element("input");
+      box.type = "checkbox";
+      box.className = "compare-choice";
+      box.checked = comparing.has(entry.batch);
+      box.setAttribute("aria-label", "比较 " + entry.batch);
+      box.onclick = event => event.stopPropagation();
+      box.onchange = () => {
+        if (box.checked) comparing.add(entry.batch);
+        else comparing.delete(entry.batch);
+        updateComparison();
+      };
+      cell.append(box, button);
       const sides = row.insertCell();
       for (const key of ["player", "enemy"]) {
         const name = element(key === "player" ? "span" : "small", sideName(entry, key));
@@ -218,6 +235,7 @@ const testLibrary = (() => {
     ++loadId;
     if (output !== paths.output) {
       reset();
+      comparing.clear();
       selected = null;
     }
     detail = null;
@@ -230,6 +248,9 @@ const testLibrary = (() => {
     const data = await api("tests");
     output = data.root;
     entries = data.entries.sort((a, b) => b.time - a.time);
+    const batches = new Set(entries.map(e => e.batch));
+    for (const batch of comparing) if (!batches.has(batch)) comparing.delete(batch);
+    updateComparison();
     const before = campaign.value;
     const names = [...new Set(entries.map(entry => entry.game))].sort((a,b) => a.localeCompare(b));
     options(campaign, names.map(label => [label, label]), "全部游戏");
@@ -265,6 +286,12 @@ const testLibrary = (() => {
   }
 
   id("test-refresh").onclick = refresh;
+  id("clear-tests").onclick = () => {
+    comparing.clear();
+    for (const box of rows.querySelectorAll(".compare-choice")) box.checked = false;
+    updateComparison();
+  };
+  id("compare-tests").onclick = () => Analysis.compare([...comparing]);
   id("test-reset").onclick = () => { reset(); draw(); };
   search.oninput = campaign.onchange = mode.onchange = date.onchange = favorites.onchange = () => draw();
   target.onchange = showTarget;

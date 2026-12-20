@@ -89,7 +89,7 @@ def host_failure(text: str) -> str | None:
 
 
 def host_turn(game: str, timeout: float = 180.0,
-              mods: list[str] | None = None) -> tuple[str, bool]:
+              mods: list[str] | None = None, *, journal=None) -> tuple[str, bool]:
     """Host one turn of ``game``; returns (log text, game_over)."""
     ftherlnd = _ftherlnd(game)
     if not ftherlnd.exists():
@@ -113,7 +113,12 @@ def host_turn(game: str, timeout: float = 180.0,
         # progressively, so killing it as soon as the mtime changes leaves a
         # truncated save behind.
         while time.time() < deadline and process.poll() is None:
-            time.sleep(0.25)
+            if journal is not None and not journal.error:
+                try:
+                    journal.sample(process)
+                except Exception as exc:  # Optional sampling must never interrupt hosting.
+                    journal.error = str(exc) or type(exc).__name__
+            time.sleep(0.012 if journal is not None and not journal.error else 0.25)
         advanced = (process.poll() is not None and ftherlnd.exists()
                     and ftherlnd.stat().st_mtime != before)
     finally:

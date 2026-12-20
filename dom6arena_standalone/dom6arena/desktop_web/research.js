@@ -183,6 +183,14 @@ researchDialog.innerHTML = `
   </header>
   <div class="bar research-tools">
     <label>查看来源 <select id="research-turn"></select></label>
+    <label>科研难度 <select id="research-difficulty" autocomplete="off" title="仅用于估算科研点数, 不修改存档或测试设置">
+      <option value="">不换算点数</option>
+      <option value="0">极易 (首级 20)</option>
+      <option value="1">容易 (首级 25)</option>
+      <option value="2">标准 (首级 50)</option>
+      <option value="3">困难 (首级 100)</option>
+      <option value="4">极难 (首级 200)</option>
+    </select></label>
     <input type="search" id="research-search" aria-label="搜索国家或编号" placeholder="搜索国家或编号" autocomplete="off">
     <div class="bar" id="research-shortcuts"></div>
   </div>
@@ -196,7 +204,7 @@ researchDialog.innerHTML = `
         </table>
         <p id="research-empty" hidden>没有匹配的国家 <button id="clear-research-search">显示全部</button></p>
       </div>
-      <p class="research-note">金色为该系最高非零等级，— 表示未知。等级和仅合计已完成的等级，不能换算为科研点数。</p>
+      <p class="research-note">金色为该系最高非零等级, — 表示未知. 等级和仅合计已完成的等级. 选择科研难度可在下方查看点数估算.</p>
     </section>
     <section class="research-detail" aria-label="选中国家的科研">
       <h3 id="research-country"></h3>
@@ -204,7 +212,7 @@ researchDialog.innerHTML = `
       <label>对照 <select id="research-rival"></select></label>
       <div id="research-comparison"></div>
       <table class="school-table">
-        <thead><tr><th>学派</th><th>等级</th><th>进度</th><th>均值</th><th>排名</th><th>对照</th><th>差值</th></tr></thead>
+        <thead><tr><th>学派</th><th>等级</th><th id="research-progress">进度</th><th>均值</th><th>排名</th><th>对照</th><th>差值</th></tr></thead>
         <tbody id="research-bars"></tbody>
       </table>
       <p class="research-note" id="research-basis"></p>
@@ -214,6 +222,7 @@ researchDialog.innerHTML = `
     <h3>历次科研 <span id="research-history-name"></span></h3>
     <div class="history-scroll"><table><thead><tr></tr></thead><tbody></tbody></table></div>
     <p class="research-note">括号内为与上一个已知回合相比的变化。同回合的不同文件分别列出，记录冲突时不推算增量。</p>
+    <p class="research-note" id="research-estimate" hidden>下排为各系新增点数. 七系齐全时按实际回合间隔求平均, 仅估算这段时间的进度. 缺失、冲突、进度回退或达到 9 级时不估算该系和总量.</p>
   </section>
   <div class="bar research-foot">
     <label><input id="research-use-replays" type="checkbox" autocomplete="off" checked> 读取回放科研</label>
@@ -223,12 +232,15 @@ researchDialog.innerHTML = `
 document.body.append(researchDialog);
 
 const researchOrder = {key: "nation", descending: false};
+const difficulty = id("research-difficulty");
 let researchSource, researchFocus, researchRows, schoolStats;
 
 function openResearch(nation, source = info) {
   const sources = researchSources();
   if (!sources.length) return;
-  researchSource = sources.find(t => t.source.id === source?.id)?.source ?? sources[0].source;
+  const next = sources.find(t => t.source.id === source?.id)?.source ?? sources[0].source;
+  if (!researchDialog.open || researchSource?.signature?.campaign !== next.signature?.campaign) difficulty.value = "";
+  researchSource = next;
   options(id("research-turn"), sources.map(t => [t.source.id, t.label]));
   id("research-turn").value = researchSource.id;
   id("research-search").value = "";
@@ -276,6 +288,7 @@ function makeResearchColumns() {
   }
   const historyHead = id("research-history").querySelector("thead tr");
   for (const heading of ["来源", ...Object.values(schools), "等级和"]) historyHead.append(element("th", heading));
+  historyHead.append(element("th", "七系新增"), element("th", "点 / 回合"));
 }
 
 function drawResearchRows(locate) {
@@ -374,6 +387,8 @@ function selectResearch(nation, reset = false) {
 
 function drawComparison() {
   const row = researchRecord(researchSource, researchFocus);
+  const convert = difficulty.value !== "";
+  id("research-progress").textContent = convert ? "进度 / 还需" : "进度";
   const [token, nation] = id("research-rival").value.split(":");
   const source = researchSources().find(t => t.source.id === token)?.source;
   const other = source && researchRecord(source, Number(nation));
@@ -394,12 +409,15 @@ function drawComparison() {
     }
     label.append(track);
     const rank = value == null ? "—" : (stat.tied(value) ? "并列 " : "") + stat.rank(value);
-    line.append(label, element("td", value ?? "—"), element("td", row.profile?.points?.[key] ?? "—"),
+    const points = row.profile?.points?.[key] ?? "—";
+    const remaining = convert ? ResearchPoints.school(row.profile, key, Number(difficulty.value))?.remaining : null;
+    line.append(label, element("td", value ?? "—"), element("td", convert ? `${points} / ${remaining ?? "—"}` : points),
       element("td", stat.mean?.toFixed(1) ?? "—"),
       element("td", rank), element("td", other?.[key] ?? "—"), deltaCell(value, other?.[key]));
     bars.append(line);
   }
   id("research-basis").textContent = "进度为当前等级之后已积累的科研点，未知或有分歧时显示 —。均值、排名与差值只按已完成等级计算。";
+  if (convert) id("research-basis").textContent += " 还需点数按所选难度估算, 不改变测试设置.";
 }
 
 function drawResearchHistory(entries, row) {
@@ -409,6 +427,9 @@ function drawResearchHistory(entries, row) {
   history.hidden = entries.length < 2;
   if (history.hidden) return;
   id("research-history-name").textContent = row.name;
+  const convert = difficulty.value !== "";
+  id("research-estimate").hidden = !convert;
+  for (const th of history.querySelectorAll("thead th:nth-last-child(-n+2)")) th.hidden = !convert;
   const byTurn = new Map();
   for (const {source, label} of entries) {
     if (!byTurn.has(source.turn)) byTurn.set(source.turn, []);
@@ -422,27 +443,46 @@ function drawResearchHistory(entries, row) {
     // outgoing changes when the records disagree, without hiding either.
     const conflict = views.some(v => v.record.conflict) ||
       known.some(r => schoolKeys.some(k => r[k] !== known[0][k]));
+    const disputed = schoolKeys.filter(k =>
+      new Set(known.map(r => r.profile.points?.[k]).filter(Number.isInteger)).size > 1);
+    const warning = conflict ? " · 同回合等级冲突" :
+      disputed.length ? " · 进度冲突 (" + disputed.map(k => schools[k]).join("、") + ")" : "";
     if (conflict) previous = null;
+    const spent = convert ? ResearchPoints.snapshot(known.map(r => r.profile), schoolKeys, Number(difficulty.value)) : null;
+    const change = convert && previous ? ResearchPoints.change(previous.spent, spent, turn - previous.turn) : null;
     for (const {source, label, record} of views) {
       const tr = element("tr"), th = element("th"), button = element("button", label);
       button.onclick = () => openResearch(row.nation, source);
       button.disabled = !source.participants.includes(row.nation);
-      th.append(button, element("small", record.details + (conflict && record.profile ? " · 同回合记录冲突" : "")));
+      th.append(button, element("small", record.details + (record.profile ? warning : "")));
       tr.append(th);
       if (source === researchSource) tr.className = "focused";
       for (const key of [...schoolKeys, "sum"]) {
         const cell = element("td", record[key] ?? "—");
-        if (previous && record.profile && previous[key] !== record[key]) {
-          const change = deltaCell(record[key], previous[key]);
-          const note = element("small", " (" + change.textContent + ")");
-          note.className = change.className;
+        if (previous && record.profile && previous.record[key] !== record[key]) {
+          const delta = deltaCell(record[key], previous.record[key]);
+          const note = element("small", " (" + delta.textContent + ")");
+          note.className = delta.className;
           cell.append(note);
+        }
+        if (convert && key !== "sum") {
+          const gain = record.profile && change?.gains[key];
+          cell.append(element("small", gain == null ? "—" : "+" + number.format(gain)));
         }
         tr.append(cell);
       }
+      if (convert) {
+        const total = element("td", "—"), average = element("td", "—");
+        if (record.profile && change?.total != null) {
+          total.textContent = "+" + number.format(change.total);
+          total.append(element("small", `T${previous.turn} → T${turn}`));
+          average.textContent = number.format(change.average);
+        }
+        tr.append(total, average);
+      }
       body.append(tr);
     }
-    if (!conflict && known.length) previous = known[0];
+    if (!conflict && known.length) previous = {turn, record: known[0], spent};
   }
 }
 
@@ -482,6 +522,7 @@ researchDialog.addEventListener("close", () => {
 });
 id("research-turn").onchange = event => openResearch(researchFocus, researchSources().find(t => t.source.id === event.target.value)?.source);
 id("research-rival").onchange = drawComparison;
+difficulty.onchange = () => selectResearch(researchFocus);
 id("research-search").oninput = () => drawResearchRows(false);
 id("research-search").onkeydown = event => {
   if (event.key === "Enter") id("research-rows").querySelector("button")?.click();

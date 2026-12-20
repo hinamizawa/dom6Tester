@@ -6,7 +6,7 @@ import gzip
 import json
 import re
 
-from . import arena_build, battlelog, communion_losses as combat, gamedata
+from . import arena_build, battle_scripts, battlelog, communion_losses as combat, gamedata
 
 
 UNIT_REF = re.compile(r"([^()]+?) \(unr (\d+), hp (-?\d+), lnr (-?\d+)(?=[ ,)])")
@@ -67,9 +67,10 @@ def starting_roster(raw, report, province):
                                        or leaders > 0 and leaders == report["start"][nation].get(kind))
             if com:
                 com = dict(com, name=com["name"].encode("latin1").decode("utf8", errors="replace"))
+            script = battle_scripts.describe(com)["slots"] if com and com.get("tail") else None
             yield {"uid": uid, "type": unit_type, "type_id": unit["type"], "nation": nation,
                    "name": f"{com['name']} the {unit_type}" if com and com['name'] != unit_type else unit_type,
-                   "commander": commander, "starting": True}, com
+                   "commander": commander, "starting": True, "script": script}, com
 
 
 class ParticipantIndex:
@@ -82,7 +83,8 @@ class ParticipantIndex:
         for row, com in roster:
             index = self.add(row)
             if com:
-                self.by_commander[com["comid"]] = index
+                cnr = com["comid"]
+                self.by_commander[cnr] = index if cnr not in self.by_commander else None
                 self.by_name[com["name"]].add(index)
                 self.by_name[row["type"]].add(index)
 
@@ -203,9 +205,11 @@ def analyze(raw, report, log, province):
                 link(unit, index, "target")
             continue
         if cast := combat.CAST.match(line):
-            unit = named(cast_header[1]) if cast_header and index - cast_header[0] <= 8 else None
-            if unit is None:
-                unit = participants.by_commander.get(int(cast[1]))
+            unit = participants.by_commander.get(int(cast[1]))
+            if cast_header and index - cast_header[0] <= 8:
+                identified = named(cast_header[1])
+                if identified is not None:
+                    unit = identified if unit in (None, identified) else None
             cast_header = None
             link(unit, index, "spell")
             unlinked += unit is None

@@ -214,6 +214,9 @@ class HistoryTests(unittest.TestCase):
             params=dict(batch=batch,game=self.game)
             detail=self.request("battle-detail",**params)
             self.assertEqual(detail["participants"][0]["event_count"],1)
+            self.assertIn("种子",detail["analysis_warning"])
+            self.reject("battle-search",**params)
+            self.reject("battle-journal",**params)
             self.assertEqual(self.request("battle-events",unit=0,**params)["events"][0]["text"],"example")
             self.assertEqual(gzip.decompress(self.request("battle-log",**params)), b"example\n")
             self.reject("battle-log",batch=batch,game=batch+"_999")
@@ -221,6 +224,17 @@ class HistoryTests(unittest.TestCase):
             self.reject("test-reuse",dict(batch=batch))
             self.reject("test-plan",dict(**params,destination=str(self.base/"copy"),name="X"))
             self.assertIsNone(self.server.job)
+
+    def test_replaced_log_cannot_supply_another_unit_timeline(self):
+        with local_server(self.base) as (self.server,self.url):
+            self.start()
+            params=dict(batch=self.job.name, game=self.game)
+            record=json.loads(gzip.decompress(self.detail.read_bytes()))
+            record["log_sha256"]=hashlib.sha256(b"other fight\n").hexdigest()
+            self.detail.write_bytes(gzip.compress(json.dumps(record).encode()))
+            self.reject("battle-events",unit=0,**params)
+            detail=self.request("battle-detail",**params)
+            self.assertEqual(detail["participants"][0]["event_count"],1)
 
     def test_viewer_uses_current_engine_and_leaves_active_job_alone(self):
         with local_server(self.base) as (self.server,self.url):

@@ -3,7 +3,7 @@
 from pathlib import Path
 import struct
 
-from . import assumptions, gamedata, trn_parse
+from . import assumptions, gamedata, trn_parse, unit_state
 
 EMPTY = 0xFFFFFFFF
 
@@ -15,7 +15,11 @@ def _estimate_commanders(rows):
     takes one existing body, so filters, counts and mounts still agree.
     """
     units = gamedata.units()
-    candidates = sorted(rows, key=lambda r: (-units[r['id']].leader, bool(r['mounts'])))
+    def capacity_of(row):
+        unit = units[row['id']]
+        return unit_state.leadership(unit.leader, 0, unit.command)
+
+    candidates = sorted(rows, key=lambda r: (-capacity_of(r), bool(r['mounts'])))
     # Three was the median in 543 fresh 6.40 garrisons. Keep at least
     # one soldier per leader in small groups, and cover larger armies.
     target = max(1, min(3, len(rows) // 2))
@@ -27,14 +31,14 @@ def _estimate_commanders(rows):
         row['commander'] = True
         row['spec'].pop('assumed', None)
         leaders.append(row['id'])
-        capacity += max(1, units[row['id']].leader)
+        capacity += max(1, capacity_of(row))
     # Build local squads before merging provinces. Fill the least capable
     # leaders first so a low limit cannot leave a large squad unassigned.
     first = len(leaders)
     for group, leader in enumerate(reversed(candidates[:first]), 1):
         remaining = len(leaders) - group + 1
         portion = (len(rows) - first + remaining - 1) // remaining
-        stop = first + min(portion, max(1, units[leader['id']].leader))
+        stop = first + min(portion, max(1, capacity_of(leader)))
         leader['estimated_squad'] = group
         for row in candidates[first:stop]:
             row['squad'] = group
@@ -132,7 +136,7 @@ def _normalize(rows):
                        synthetic=True)
         if row['mounts']:
             spec.update(master=-2, rider=1)
-        record = dict(uid=uid, source_uid=row.get('uid'), type=unit.id, hp=spec.get('hp'), pos=row.get('pos'),
+        record = dict(uid=uid, source_uid=row.get('uid'), source_index=source, type=unit.id, hp=spec.get('hp'), pos=row.get('pos'),
                       report_squad=squad(source, row.get('squad')), com=com, spec=spec)
         if 'real_god' in row:
             record['real_god'] = row['real_god']
@@ -314,7 +318,7 @@ def check_prepared(save, result, *, warn=None):
                 if squad not in groups:
                     state = '未编队' if squad == EMPTY else '小队归属改变'
                     message = (f'准备回合后士兵 {uid} 已脱离指挥官 {leader} ({name}) 的小队'
-                               f'（国家 {nation}，兵种 {kind}，{state}），请检查统率力与编队')
+                               f' (国家 {nation}, 兵种 {kind}, {state}), 请核对原始名单与实际出战情况')
                     _difference(message, warn)
             if source_uid is not None:
                 deployed[side].append(dict(source_uid=source_uid, uid=uid, type=kind))

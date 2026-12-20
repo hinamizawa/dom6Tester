@@ -1,0 +1,366 @@
+"use strict";
+
+// All views work on the selected batch or battle. No stored request is sent
+// back to the runner, and strings from logs and archives are always text.
+const Analysis = (() => {
+  const sideName = {player: "我方", enemy: "敌方"};
+  const states = {alive: "在场生还", retreated: "撤出生还", dead: "阵亡", lost: "下落不明",
+    unknown: "战后不明", held: "留守", unmatched: "开战未确认"};
+  const dialog = id("analysis-dialog"), content = id("analysis-content");
+  let revision = 0;
+  id("close-analysis").onclick = () => dialog.close();
+
+  function open(title) {
+    id("analysis-title").textContent = title;
+    content.textContent = "正在读取战报…";
+    if (!dialog.open) dialog.showModal();
+    return ++revision;
+  }
+
+  function button(text, action) {
+    const node = element("button", text);
+    node.type = "button";
+    node.onclick = action;
+    return node;
+  }
+
+  function tools(...controls) {
+    const bar = element("div");
+    bar.className = "bar analysis-tools";
+    bar.append(...controls);
+    return bar;
+  }
+
+  function note(text, warning = false) {
+    const p = element("p", text);
+    p.className = warning ? "analysis-alert" : "hint";
+    return p;
+  }
+
+  function selector(label, choices) {
+    const node = element("select");
+    node.setAttribute("aria-label", label);
+    options(node, choices);
+    return node;
+  }
+
+  function searchBox(label) {
+    const input = element("input");
+    input.type = "search";
+    input.placeholder = label;
+    input.setAttribute("aria-label", label);
+    return input;
+  }
+
+  function grid(headers, rows, extra = "") {
+    const frame = element("div"), table = element("table"), head = table.createTHead().insertRow();
+    frame.className = "analysis-scroll " + extra;
+    frame.tabIndex = 0;
+    frame.append(table);
+    cells(head, headers, true);
+    const body = table.createTBody();
+    for (const values of rows) {
+      const tr = body.insertRow();
+      for (const value of values) {
+        const td = tr.insertCell();
+        if (value instanceof Node) td.append(value);
+        else td.textContent = value ?? "—";
+      }
+    }
+    return frame;
+  }
+
+  function typical(rows, side, key) {
+    const values = rows.map(r => r.sides?.[r[side]]?.[key]);
+    if (!values.length || !values.every(Number.isFinite)) return "—";
+    return (values.reduce((sum, n) => sum + n, 0) / values.length).toFixed(2);
+  }
+
+  function config(entry) {
+    const s = entry.settings;
+    const seen = new Set(), scored = entry.rows.filter(row => {
+      if (!row.sides || !Number.isInteger(row.seed) || seen.has(row.seed) ||
+          ![row.player, row.enemy].includes(row.winner)) return false;
+      seen.add(row.seed);
+      return true;
+    });
+    const wins = scored.filter(row => row.player === row.winner).length;
+    const warnings = scored.filter(row => row.warnings?.length);
+    const pair = key => ["player", "enemy"].map(side => typical(scored, side, key)).join(" / ");
+    const fields = {
+      "游戏": entry.game,
+      "状态": ({complete:"已完成", partial:"未完成", running:"进行中", failed:"失败"})[entry.status],
+      "计分 / 目标": entry.mode === "prebattle" ? "战前存档" : scored.length + " / " + entry.count,
+      "胜 / 负": scored.length ? wins + " / " + (scored.length - wins) : "—",
+      "我方胜率": scored.length ? percent.format(wins / scored.length) : "—",
+      "警告场次": warnings.length,
+      "排除 / 未核实": entry.mode === "prebattle" ? "—" : entry.failures.length + " / " + (entry.rows.length - scored.length),
+      "请求详细日志": s.journal ? "是" : "否",
+      "场均首发": pair("starting_units"), "场均损失": pair("lost_units"), "场均将损": pair("lost_commanders"),
+      "场均金币": pair("gold_loss"), "场均未估价": pair("unpriced_losses"),
+      "进攻": sideName[s.attacker], "地形": id("terrain").querySelector("option[value='" + CSS.escape(s.terrain ?? "") + "']")?.textContent ?? s.terrain,
+      "省防 / 神域": (s.pd ?? "—") + " / " + (s.dominion ?? "—"),
+      "命令摘要": s.orders_hash?.slice(0, 12) ?? (s.ignored_orders ? "已回退" : "无"),
+      "模组": (s.mods ?? []).join(" · ") || "—"
+    };
+    for (const side of ["player", "enemy"]) {
+      const name = sideName[side], army = s[side], picks = army.picks ?? [];
+      fields[name + "国家"] = (entry.nations[entry[side]] ?? entry[side]) + " · T" + (army.turn ?? "—");
+      fields[name + "来源"] = picks.map(p => {
+        const phase = p.kind === "battle" ? (p.phase === "after" ? "战后" : "战前") + " " + p.seed : p.kind === "own" ? "现有" : "侦察";
+        return `T${p.turn ?? "?"} 省 ${p.province} ${phase} · ${p.rosterHash?.slice(0, 10) ?? "无摘要"}`;
+      }).join("\n") || "—";
+      fields[name + "排除"] = picks.flatMap(p => (p.excluded ?? []).map(key => p.province + "/" + key)).join(" ") || "无";
+      fields[name + "出战调整"] = picks.flatMap(p => [
+        ...(p.adjustments ?? []).map(edit => "#" + edit.uid + (edit.deploy ? " 单独出战" : "") +
+          (edit.items ? " 装备 " + edit.items.filter(Boolean).join("/") : "")),
+        ...(p.deployTroops ?? []).map(key => "加派 " + key)
+      ]).join("\n") || "无";
+      fields[name + "神明"] = army.pretender ? "#" + army.pretender.uid + " " + (army.pretender.items ?? []).filter(Boolean).join("/") : "未单独加入";
+      fields[name + "科研"] = Object.keys(schools).map(k => army.research?.[k] ?? "—").join(" / ");
+    }
+    fields["敌方假设"] = JSON.stringify(s.enemy.assumptions ?? {});
+    fields["警告原因"] = [...new Set(warnings.flatMap(r => r.warnings))].join("\n") || "无";
+    fields["批次编号"] = entry.batch;
+    return fields;
+  }
+
+  async function compare(batches) {
+    const ticket = open("比较战斗配置");
+    const results = await Promise.allSettled(batches.map(batch => api("test-batch", {batch})));
+    if (ticket !== revision || !dialog.open) return;
+    content.replaceChildren(note("每列单独统计. 损失和金币按我方 / 敌方排列, 总损失含指挥官, 省防另计. 黄色表示各列不同. 有警告的有效战果计入胜率."));
+    const values = [], headings = ["配置"];
+    for (const [i, result] of results.entries()) {
+      try {
+        if (result.status !== "fulfilled") throw result.reason;
+        values.push(config(result.value));
+        headings.push(result.value.name || batches[i]);
+      } catch (error) { content.append(note(batches[i] + " · " + error.message, true)); }
+    }
+    if (!values.length) return;
+    const rows = Object.keys(values[0]).map(key => [key, ...values.map(value => value[key])]);
+    const frame = grid(headings, rows, "compare-grid");
+    frame.firstChild.style.minWidth = (120 + values.length * 242) + "px";
+    const differences = element("input"), label = element("label");
+    differences.type = "checkbox";
+    label.className = "bar";
+    label.append(differences, " 只看差异");
+    const body = frame.firstChild.tBodies[0];
+    for (const [i, row] of rows.entries()) body.rows[i].classList.toggle("variant", new Set(row.slice(1)).size > 1);
+    differences.onchange = () => {
+      for (const row of body.rows) row.hidden = differences.checked && !row.classList.contains("variant");
+    };
+    content.append(label, frame, note("科研顺序为 " + Object.values(schools).join(" / ") +
+      ". 请核对来源、阵营、警告和完成场数. 旧批次中未记录的值显示 —. 同时改变多个条件时不能把结果差异归因于其中一项."));
+  }
+
+  function cause(row) {
+    const d = row.death;
+    if (!d) return "—";
+    return (d.evidence_kind === "context" ? "推定 · " : "") + (causeLabels[d.cause] ?? d.cause) +
+      (d.source ? " · " + d.source : "") + " · L" + d.line;
+  }
+
+  function matchText(stats) {
+    return stats ? stats.matched + "/" + stats.ordered : "—";
+  }
+
+  async function track(batch, rows, nations, itemNames) {
+    const ticket = open("关键单位 · 逐场追踪");
+    let data;
+    try { data = await api("tracking", batch ? {batch} : {}); }
+    catch (error) { if (ticket === revision) content.textContent = error.message; return; }
+    if (ticket !== revision || !dialog.open) return;
+    const byGame = new Map([...rows].sort((a,b) => a.attempt - b.attempt).map((r,i) => [r.game, [r,i+1]]));
+    const actors = data.actors, chosen = new Set();
+    const search = searchBox("姓名、兵种编号或来源 ID"), filter = selector("身份", [["commander","指挥官"],["troop","士兵"],["","全部"]]);
+    const side = selector("阵营", [["","双方"],["player","我方"],["enemy","敌方"]]);
+    const pin = element("input"), label = element("label"), body = element("div"), details = element("div");
+    pin.type = "checkbox";
+    label.className = "bar";
+    label.append(pin, " 只看已选");
+    content.replaceChildren(note(`本批 ${data.total} 场. 生还率以战后去向明确的参战场次为分母, 包含撤出生还. 未核对上开战身份的单位与参战后去向不明的单位分列. 缺少身份的估计兵、省防和坐骑不单独追踪.`));
+    if (data.warnings.length) content.append(note(`${data.warnings.length} 场缺少可用追踪. ${data.warnings[0]}`, true));
+    content.append(tools(search, filter, side, label), body, details);
+    function show(actor) {
+      const trials = actor.trials.map(t => {
+        const pair = byGame.get(t.game);
+        const link = pair && t.index != null ? button("试验 " + t.attempt, async () => {
+          dialog.close();
+          await showBattle(pair[0], nations, pair[1], itemNames, batch);
+          if (activeBattle?.result !== pair[0] || !activeBattle.data || id("view-timeline").disabled) return;
+          await selectBattleView(true);
+          id("unit-choice").value = String(t.index);
+          await showUnitEvents(0);
+        }) : "试验 " + t.attempt;
+        return [link, t.seed, "#" + t.uid, states[t.state], matchText(t.matches),
+          t.casts?.map(c => c.name).join(" · ") || "—", cause(t), t.warned ? "有" : "无"];
+      });
+      details.replaceChildren(element("h3", `${actor.name} · 来源 #${actor.source_uid} · 省 ${actor.province} · ${actor.digest.slice(0,12)}`),
+        grid(["试验","种子","局内 ID","结果","脚本吻合","实放法术","死因记录","警告"], trials, "tracked-trials"));
+      details.scrollIntoView({block:"nearest"});
+    }
+    function draw() {
+      const q = search.value.trim().toLowerCase();
+      const visible = actors.filter(a => (!side.value || a.side === side.value) && (!pin.checked || chosen.has(a)) &&
+        (!filter.value || a.commander === (filter.value === "commander")) &&
+        (!q || [String(a.source_uid), String(a.type_id)].includes(q) || a.name.toLowerCase().includes(q)));
+      const stats = visible.map(a => {
+        const box = element("input");
+        box.type = "checkbox";
+        box.checked = chosen.has(a);
+        box.setAttribute("aria-label", a.name + " #" + a.source_uid);
+        box.onchange = () => {
+          if (box.checked) chosen.add(a);
+          else chosen.delete(a);
+          if (pin.checked) draw();
+        };
+        const count = state => a.trials.filter(t => t.state === state).length;
+        const alive = count("alive"), back = count("retreated"), dead = count("dead"), known = alive + back + dead;
+        const fought = a.trials.filter(t => t.index != null);
+        const casts = fought.reduce((n,t) => n + t.casts.length, 0);
+        const scripted = fought.filter(t => t.matches);
+        const matches = scripted.reduce((n,t) => n + t.matches.matched, 0);
+        const orders = scripted.reduce((n,t) => n + t.matches.ordered, 0);
+        return [box, button(a.name + " #" + a.source_uid, () => show(a)), sideName[a.side], a.type_id,
+          fought.length, count("held"), alive, back, dead, fought.length - known, count("unmatched"), data.total - a.trials.length,
+          known ? percent.format((alive + back) / known) : "—", casts, orders ? matches + "/" + orders : "—"];
+      });
+      body.replaceChildren(note(`显示 ${visible.length} / ${actors.length} 人. 点姓名查看逐场施法、阵亡记录和日志. 脚本吻合为开局按顺序匹配的施法次数 / 指定次数.`),
+        grid(["选","姓名 / 来源 ID","阵营","兵种","参战","留守","在场","撤出","阵亡","去向不明","未匹配","缺记录","生还率","施法","脚本吻合"], stats));
+      details.replaceChildren();
+    }
+    search.oninput = filter.onchange = side.onchange = pin.onchange = draw;
+    draw();
+  }
+
+  function combat(battle) {
+    if (!battle?.data) return;
+    const {combat: report, journal, participants, unlinked, analysis_warning} = battle.data;
+    const panel = id("combat-details");
+    id("loss-details").hidden = id("timeline-details").hidden = true;
+    panel.hidden = false;
+    for (const key of ["view-losses","view-timeline","view-combat"])
+      id(key).setAttribute("aria-pressed", String(key === "view-combat"));
+    const view = selector("分析类别", [["casts","施法与落点"],["scripts","脚本与击杀"],["attacks","攻防与伤害"],
+      ["circles","法阵与疲劳"],["deaths","死亡记录"],["hp","双方生命变化"],["log","主机原文"],
+      ["rolls","命中与魔抗"],["journal","详细战斗日志"]]);
+    const input = searchBox("单位、法术、武器或日志原文"), result = element("div");
+    const level = selector("详细程度", [["0","全部层级"],...["1","2","3","4"].map(n => [n,"层级 " + n])]);
+    const unit = searchBox("局内 ID");
+    unit.type = "number";
+    unit.min = 0;
+    input.maxLength = 256;
+    let ticket = 0;
+    const unavailable = battle.result.available_log === false;
+    const fmt = xy => xy ? xy.join(", ") : "—";
+    const name = index => participants[index]?.name ?? "归属未知";
+    const nation = u => battle.nations[u?.nation] ?? u?.nation ?? "—";
+    const lineRef = line => unavailable ? line : button("L" + line, () => {
+      input.value = "";
+      view.value = "log";
+      draw(Math.max(0, line - report.first - 2), line);
+    });
+    async function draw(offset = 0, highlight = null) {
+      const token = ++ticket;
+      const q = input.value.trim().toLowerCase();
+      const detailed = view.value === "journal";
+      level.hidden = unit.hidden = !detailed || !journal;
+      result.replaceChildren();
+      function section(label, headers, rows) {
+        const filtered = rows.filter(r => !q || r.some(x => String(x?.textContent ?? x ?? "").toLowerCase().includes(q)));
+        result.append(element("h3", label + " · " + filtered.length));
+        if (filtered.length) result.append(grid(headers, filtered));
+        else result.append(note(q ? "无匹配记录" : "无可用记录"));
+      }
+      if (detailed || view.value === "rolls") {
+        if (!journal) return result.append(note("本场未采集到可核对的详细日志. 可查阅普通主机记录, 或在下次自动结算时勾选采集详细战斗日志.", true));
+        if (journal.truncated) result.append(note("日志可能已滚动, 统计仅覆盖保留片段.", true));
+        if (!detailed) {
+          result.append(note(`${journal.count} 条记录. 仅统计明确命中、未中和魔抗结果. 伤害取命中行的数值, 不重复累加掷骰行, 不等于净扣血. 同国伤害只计双方身份可核对的不同单位. 点编号查看原文.`));
+          const show = uid => {
+            input.value = "";
+            unit.value = uid;
+            level.value = "0";
+            view.value = "journal";
+            draw();
+          };
+          section("单位记录", ["局内 ID","国家","单位","命中","未中","造成伤害","同国伤害","承受伤害","致命命中","抵抗","未抵抗"],
+            journal.units.slice().sort((a,b) => (b.damage ?? 0) - (a.damage ?? 0)).map(u =>
+              [u.uid < 0 ? "—" : button("#" + u.uid, () => show(u.uid)),nation(participants[u.unit]),name(u.unit),
+                ...["hits","missed","damage","friendly","received","lethal","resisted","failed"].map(k => u[k] ?? 0)]));
+          return;
+        }
+      }
+      if (view.value === "log" || detailed) {
+        if (!detailed && unavailable) return result.append(note("原始日志缺失", true));
+        result.textContent = "正在核对日志…";
+        try {
+          const params = {...battleRef(battle.result, battle.batch), q, offset};
+          if (detailed) Object.assign(params, {level:level.value, uid:unit.value});
+          const response = await api(detailed ? "battle-journal" : "battle-search", params);
+          if (ticket !== token || activeBattle !== battle) return;
+          const previous = button("上一页", () => draw(Math.max(0, offset - 150)));
+          const next = button("下一页", () => draw(offset + 150));
+          previous.disabled = offset === 0;
+          next.disabled = offset + response.lines.length >= response.total;
+          const rows = grid(detailed ? ["条目","层级","来源 ID","目标 ID","详细原文"] : ["行号","主机原文"], response.lines, "combat-log");
+          if (highlight) {
+            const i = response.lines.findIndex(r => r[0] === highlight);
+            if (i >= 0) rows.firstChild.tBodies[0].rows[i].classList.add("selected");
+          }
+          result.replaceChildren(tools(previous,next,element("span", `${response.total ? offset + 1 : 0}–${offset + response.lines.length} / ${response.total} 行`)), rows);
+          if (detailed && journal.truncated) result.prepend(note("日志可能已滚动, 仅显示保留片段.", true));
+        } catch (error) { if (token === ticket) result.textContent = error.message; }
+        return;
+      }
+      if (!report) return result.append(note("该历史战报缺少分析资料, 可查看单位日志或检索原文.", true));
+      const {casts, damage, fatigue} = report;
+      if (view.value === "casts") {
+        const counted = new Map();
+        for (const c of casts) counted.set(c.name, (counted.get(c.name) ?? 0) + 1);
+        const impacts = report.impacts;
+        const check = battle.data.cast_check;
+        if (check) result.append(note(`按施法者编号与法术名交叉核对 · 主机归属明确 ${check.ordinary} 次, 详细记录 ${check.detailed} 次, 吻合 ${check.matched} 次.`));
+        result.append(note(`实放 ${casts.length} 次, 施法者未确认 ${casts.filter(c => c.unit == null).length} 次. ${impacts.length} 次有相邻落点, 其中 ${impacts.filter(i => i.offset).length} 次偏离目标格. 偏移不等于未命中.`));
+        result.append(note([...counted].map(([spell,n]) => spell + " × " + n).join(" · ")));
+        section("施法", ["行号","约第几轮","国家","施法者","法术","目标格","落点"], casts.map(c =>
+          [lineRef(c.line), c.round, nation(participants[c.unit]), name(c.unit), c.name + " #" + c.spell, fmt(c.target), fmt(c.landing)]));
+      } else if (view.value === "scripts") {
+        result.append(note("开局施法按编号和顺序与回放脚本对照. 自由施法占一格, 等待不占施法位置. 跳过的命令或 AI 恰好施放同名法术会影响估算. 击杀取两次可核对的计数之差."));
+        section("指挥官", ["国家","单位","回放五格","实放顺序","吻合","击杀"], participants.filter(u => u.commander).map(u =>
+          [nation(u), u.name + " #" + u.uid, u.script?.map(s => s.name ?? (s.id ? "#" + s.id : s.marker === 0 ? "自由施法" : "—")).join(" → "),
+            u.casts?.map(c => c.name).join(" → "), matchText(u.matches), u.kills]));
+      } else if (view.value === "attacks") {
+        section("近战出手", ["武器","次数"], Object.entries(report.weapons).sort((a,b) => b[1]-a[1]));
+        section("发射记录", ["射手","次数"], Object.entries(report.shots).sort((a,b) => b[1]-a[1]));
+        section("明确伤害行", ["行号","类型","目标","记录值"], damage.map(d => [lineRef(d.line),d.kind,d.target,d.amount]));
+        result.append(note("出手次数不代表命中. 普通 Windows 日志没有完整伤害、友伤或魔抗检定, 不用法术参数推算实际扣血."));
+      } else if (view.value === "circles") {
+        section("入阵法术", ["行号","约第几轮","国家","施法者","法术"], casts.filter(c =>
+          Strategy.roles({script:{slots:[{id:c.spell}]}}).size).map(c => [lineRef(c.line),c.round,nation(participants[c.unit]),name(c.unit),c.name]));
+        section("疲劳记录", ["行号","单位","新增","结算后"], fatigue.map(f => [lineRef(f.line),f.name,f.amount,f.total]));
+        result.append(note("本表显示已施放的法术. 自动入阵、离阵和未记录的分摊关系无法从施法次数确定."));
+      } else if (view.value === "hp") {
+        section("双方总生命记录", ["行号","轮次","引擎侧","当前","上限"], report.hp.map(r =>
+          [lineRef(r.line),r.round,r.side === "left" ? "左" : "右",r.hp,r.max]));
+        result.append(note("召唤、撤退和治疗均可能改变总生命. 左右按日志原始标签显示."));
+      } else {
+        section("可关联死亡", ["行号","约第几轮","国家","单位","归因","证据"], participants.filter(u => u.death).map(u =>
+          [lineRef(u.death.line),u.death.round,nation(u),u.name + " #" + u.uid,cause(u),u.death.evidence]));
+        result.append(note("含战斗中出现的单位. 缺少死亡行时不能据此认定生还. 请结合战损和个人追踪核对."));
+      }
+    }
+    if (!report) view.value = journal ? "rolls" : "log";
+    panel.replaceChildren(tools(view,input,level,unit), note(`种子 ${battle.result.seed} · 仅分析匹配本场的日志. 未能完整关联的事件 ${unlinked ?? "—"} 条. 点行号查看上下文.`),result);
+    if (analysis_warning) panel.prepend(note(analysis_warning, true));
+    let pending;
+    view.onchange = () => { clearTimeout(pending); input.value = unit.value = ""; level.value = "0"; draw(); };
+    level.onchange = () => draw();
+    input.oninput = unit.oninput = () => { clearTimeout(pending); ++ticket; pending = setTimeout(() => draw(), 180); };
+    draw();
+  }
+
+  return {track, compare, combat};
+})();

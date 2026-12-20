@@ -9,16 +9,20 @@
   <link rel="stylesheet" href="roster.css">
   <link rel="stylesheet" href="library.css">
   <link rel="stylesheet" href="tests-library.css">
+  <link rel="stylesheet" href="analysis.css">
+  <script defer src="strategy.js"></script>
   <script defer src="options.js"></script>
   <script defer src="equipment.js"></script>
   <script defer src="roster.js"></script>
   <script defer src="app.js"></script>
+  <script defer src="research-points.js"></script>
   <script defer src="research.js"></script>
   <script defer src="library.js"></script>
   <script defer src="reuse.js"></script>
   <script defer src="tests-library.js"></script>
   <script defer src="map-tools.js"></script>
   <script defer src="views.js"></script>
+  <script defer src="analysis.js"></script>
 </head>
 <body>
 <header class="masthead"><div class="heading-lockup">
@@ -36,6 +40,8 @@
     <select id="turn" aria-label="我方回合文件" disabled><option>选择回合</option></select>
     <button id="archive" type="button">历史文件</button>
     <button id="reload" type="button">重新读取</button>
+    <button id="refresh-orders" type="button" disabled title="只重读我方当前主回合的命令, 保留按身份核对的选择">刷新 .2h</button>
+    <label title="只影响刷新时更换指挥官的士兵. 失去指挥官的士兵取消勾选."><input type="checkbox" id="follow-orders"> 改隶随新指挥官</label>
   </div>
   <label><input id="linked" type="checkbox" checked>敌方使用相同回合</label>
   <button id="settings" type="button" disabled>路径设置</button>
@@ -118,6 +124,7 @@
     </div>
     <section id="library-detail" aria-label="回合详情" hidden>
       <h3 id="library-heading"></h3>
+      <button type="button" id="library-battles">查看本回合战报</button>
       <dl id="library-fields"></dl>
       <p id="library-warning"></p>
       <details>
@@ -162,6 +169,8 @@
       <label><input id="test-favorites" type="checkbox"> 只看收藏</label>
       <button id="test-reset" type="button">重置筛选</button>
       <button id="test-refresh" type="button">刷新</button>
+      <button id="compare-tests" type="button" disabled>比较配置 (0)</button>
+      <button id="clear-tests" type="button" hidden>清空比较</button>
     </div>
     <div id="test-status" role="status"></div>
     <details id="test-warnings" hidden><summary></summary><ul></ul></details>
@@ -213,6 +222,19 @@
       <small>如需查看其他目录中的旧批次，请在「路径设置」切换测试输出目录。原始回合及其档案始终保留。</small>
     </div>
   </section>
+</dialog>
+<dialog id="turn-battles" aria-labelledby="turn-battles-title">
+  <header class="bar battle-header">
+    <h2 id="turn-battles-title">回合战报</h2>
+    <button type="button" id="turn-battles-close">关闭</button>
+  </header>
+  <div class="bar">
+    <select id="turn-battles-view" aria-label="同局回合和国家视角"></select>
+    <input id="turn-battles-search" type="search" placeholder="省份、国家或种子" aria-label="筛选战报" autocomplete="off">
+  </div>
+  <p id="turn-battles-status" role="status"></p>
+  <div id="turn-battles-list"></div>
+  <small>战前 → 战后. 总数含指挥官, 省防另列. — 表示没有可用的开战人数. 仅列该视角的战报, 不能据此判定胜负.</small>
 </dialog>
 <dialog id="test-export-dialog" aria-labelledby="test-export-title">
   <header class="bar battle-header">
@@ -385,6 +407,10 @@
           </select>
           <span class="hint" id="retention-hint"></span>
         </label>
+        <label id="journal-group" hidden>
+          <span><input type="checkbox" id="capture-journal" autocomplete="off"> 采集详细战斗日志</span>
+          <small class="hint">Windows 6.40 指定版本. 只读本次测试进程, 失败时仍按普通日志结算.</small>
+        </label>
       </div>
     </fieldset>
     <div class="bar run-actions">
@@ -396,6 +422,7 @@
 
 <section id="reports" class="results" aria-label="测试结果">
   <div class="panel-heading"><h2>战报簿</h2><span id="run-settings" class="hint">本批结果</span>
+      <button id="track-units" type="button" aria-haspopup="dialog" disabled>关键单位</button>
     <button id="open-tests" type="button" aria-haspopup="dialog">历史测试</button>
   </div>
   <details id="batch-failures" hidden>
@@ -456,15 +483,19 @@
     </select>
     <select id="roster-type" aria-label="兵种"></select>
     <select id="roster-squad" aria-label="小队"></select>
+    <select id="roster-order" aria-label="当前命令和目的省" hidden></select>
+    <select id="roster-circle" aria-label="预计法阵身份" hidden></select>
   </div>
   <div class="bar roster-actions">
     <button type="button" id="roster-view">逐个选择</button>
     <button type="button" id="roster-include">勾选匹配项</button>
     <button type="button" id="roster-exclude">排除匹配项</button>
+    <button type="button" id="roster-only" title="本来源只保留当前筛选匹配的所有页">只选匹配项</button>
     <button type="button" id="roster-formed" title="仅保留本来源里原有编队的指挥官及其部队，作用于所有页">只选编队</button>
     <button type="button" id="roster-restore">全部恢复</button>
   </div>
   <small id="roster-scope"></small>
+  <small id="roster-circles" hidden></small>
   <div id="roster-list" role="group" aria-label="勾选保留的单位"></div>
   <div class="bar" id="roster-pages" hidden>
     <button type="button" id="roster-prev">上一页</button>
@@ -528,6 +559,13 @@
     <ul id="formation-detail"></ul><p id="formation-notes" class="hint"></p>
   </div>
 </dialog>
+<dialog id="analysis-dialog" aria-labelledby="analysis-title">
+  <header class="battle-header bar">
+    <h2 id="analysis-title">分析</h2>
+    <button id="close-analysis" type="button">关闭</button>
+  </header>
+  <div id="analysis-content"></div>
+</dialog>
 <dialog id="battle-dialog" aria-labelledby="battle-title">
   <header class="battle-header bar">
     <h2 id="battle-title">战斗详情</h2>
@@ -541,7 +579,9 @@
   <div class="battle-views bar" aria-label="详情视图">
     <button id="view-losses" type="button" aria-pressed="true">战损</button>
     <button id="view-timeline" type="button" aria-pressed="false">单位日志</button>
+    <button id="view-combat" type="button" aria-pressed="false" disabled>战斗分析</button>
   </div>
+  <section id="combat-details" hidden></section>
   <section id="loss-details">
     <p class="hint">战前和战后人数来自下回合战报。金币按可估价单位的招募成本估算，未计价单位单独标出。</p>
     <div id="loss-tables"></div>
@@ -609,6 +649,7 @@
     <label>国家 <select class="nation" disabled></select></label>
     <ul class="picks"></ul>
     <small class="merge-note" hidden></small>
+    <small class="circle-counts" hidden title="以原版兵种、脚本和装备估计, 实际入阵取决于游戏结算"></small>
     <div class="pretender" hidden>
       <div class="bar">
         <label><input type="checkbox" class="pretender-toggle"> <span></span></label>

@@ -21,18 +21,14 @@ from pathlib import Path
 
 from . import gamedata, trn_parse
 
-# Leadership level commands and the value the engine stores for them, checked
-# against the Warhammer units already merged in data/units.csv.
+# Dominions 6 Modding Manual pp. 31-32. Older mod exports use 40/80/120/160.
 LEADER_LEVELS = {
-    'noleader': 0, 'badleader': 0, 'poorleader': 10, 'okleader': 40,
-    'goodleader': 80, 'expertleader': 120, 'superiorleader': 160,
-    'nomagicleader': 0, 'poormagicleader': 10, 'okmagicleader': 40,
-    'goodmagicleader': 80, 'expertmagicleader': 120,
-    'superiormagicleader': 160,
-    'noundeadleader': 0, 'poorundeadleader': 10, 'okundeadleader': 40,
-    'goodundeadleader': 80, 'expertundeadleader': 120,
-    'superiorundeadleader': 160,
+    prefix + pool: value
+    for pool in ('leader', 'magicleader', 'undeadleader')
+    for prefix, value in (('no', 0), ('poor', 10), ('ok', 50), ('good', 100), ('expert', 150), ('superior', 200))
 }
+LEADER_LEVELS['badleader'] = 0
+_LEADERSHIP_DEFAULTS = dict(leader=50, magicleader=0, undeadleader=0, command=0, magiccommand=0, undcommand=0)
 _LEADER_FIELD = {
     'leader': 'leader', 'magicleader': 'magicleader',
     'undeadleader': 'undeadleader',
@@ -41,6 +37,7 @@ _LEADER_FIELD = {
 _UNIT_NUMBERS = {
     'hp': 'hp', 'gcost': 'gold', 'rcost': 'resources',
     'startdom': 'startdom', 'pathcost': 'pathcost', 'mountmnr': 'mount',
+    'command': 'command', 'magiccommand': 'magiccommand', 'undcommand': 'undcommand',
 }
 PATH_INDEX = {c: i for i, c in enumerate('FAWESDNGBH')}
 # Recruit commands that add ordinary troops (area/terrain variants included).
@@ -69,16 +66,11 @@ class ModData:
 
 
 def _empty(uid: int) -> dict:
-    """Defaults of a ``#newmonster`` block, as the Inspector exports them.
-
-    ``hp 10``/``rcost 1``/``leader 40`` are the engine defaults: every mod
-    monster that omits the command shows those values in units.csv (a vanilla
-    row stores the value it was authored with, e.g. leader 50).
-    """
+    """Defaults of a ``#newmonster`` block."""
     return {
         'name': f'mod unit {uid}', 'gold': 0, 'resources': 1, 'hp': 10,
-        'paths': [0] * 10, 'startdom': 0, 'pathcost': 0, 'leader': 40,
-        'magicleader': 0, 'undeadleader': 0, 'unique': False, 'fixedname': '',
+        'paths': [0] * 10, 'startdom': 0, 'pathcost': 0, **_LEADERSHIP_DEFAULTS,
+        'unique': False, 'fixedname': '',
         'immobile': False, 'mount': 0, 'magic': False,
     }
 
@@ -89,6 +81,7 @@ def _fields(unit: gamedata.Unit) -> dict:
         'hp': unit.hp, 'paths': list(unit.paths) or [0] * 10,
         'startdom': unit.startdom, 'pathcost': unit.pathcost,
         'leader': unit.leader, 'magicleader': unit.magicleader,
+        'command': unit.command, 'magiccommand': unit.magiccommand, 'undcommand': unit.undcommand,
         'undeadleader': unit.undeadleader, 'unique': unit.unique,
         'fixedname': unit.fixedname, 'immobile': unit.immobile,
         'mount': unit.mount, 'magic': unit.magic,
@@ -256,13 +249,11 @@ def _parse_file(lines: list[str], data: ModData, work: dict[int, dict],
                 continue
             else:
                 new_seen.add(uid)
-                # A unit already in units.csv (an Inspector-merged mod set)
-                # keeps its exported row as the base, so values the .dm block
-                # leaves alone -- the engine defaults the export filled in --
-                # stay exactly as before.  A genuinely new id starts from
-                # those defaults.
+                # Keep other exported fields where available, but initialize
+                # leadership from the game's defaults before applying the mod.
                 existing = gamedata.units().get(uid)
                 work[uid] = _fields(existing) if existing else _empty(uid)
+                work[uid].update(_LEADERSHIP_DEFAULTS)
             data.units[uid] = work[uid]
             state = ('unit', uid)
             continue
@@ -357,6 +348,7 @@ def apply(mods, installed: dict[str, list[Path]]) -> None:
             resources=fields['resources'], hp=fields['hp'],
             paths=tuple(fields['paths']), startdom=fields['startdom'],
             pathcost=fields['pathcost'], leader=fields['leader'],
+            command=fields['command'], magiccommand=fields['magiccommand'], undcommand=fields['undcommand'],
             magicleader=fields['magicleader'],
             undeadleader=fields['undeadleader'], unique=fields['unique'],
             fixedname=fields['fixedname'], immobile=fields['immobile'],

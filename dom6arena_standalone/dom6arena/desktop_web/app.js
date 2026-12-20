@@ -250,7 +250,7 @@ async function showSource({prepared} = {}) {
   refreshProvince();
   if (!info) return;
   if (info.map_error) {
-    showEmpty(info.map_error + " 仍可查看「诸国科研」。");
+    showEmpty(info.map_error + " 仍可查看「诸国科研」和「存档管理」中的回合战报.");
     return;
   }
   ownerColors = countryColors(info.provinces);
@@ -330,7 +330,7 @@ async function readTurn(key, inspected = null) {
     if (request === turnLoad[key]) {
       status(`${armies[key].label} · ${game || loaded.filename} · 第 ${loaded.turn} 回合 · ${loaded.nations[loaded.nation] ?? loaded.nation}` +
         (archiveStatus(loaded) ? " · " + archiveStatus(loaded) : "") +
-        (loaded.map_error ? " · 仅可查看科研" : "") +
+        (loaded.map_error ? " · 缺少地图或 Mod, 无法取兵" : "") +
         (loaded.researchWarning ? " · " + loaded.researchWarning : ""));
     }
   } catch (error) {
@@ -651,6 +651,46 @@ function refreshPhase() {
   }
 }
 
+let refreshingOrders = false;
+function orderPicks() {
+  return selections.player.filter(p => p.kind === "own" && p.sourceId === turns.player?.id);
+}
+
+async function refreshOrders() {
+  const primary = turns.player, picks = orderPicks(), panel = armies.player;
+  if (running || refreshingOrders || !primary || primary.archive) return;
+  const original = () => JSON.stringify([selectedPicks("player"), panel.nation.value, panel.pretender.request()]);
+  const before = original(), follow = id("follow-orders").checked;
+  const updateGod = Number(panel.nation.value) === primary.nation;
+  refreshingOrders = true;
+  refreshArmies();
+  status("正在读取我方主回合命令…");
+  try {
+    const payload = selectedPicks("player").filter(p => p.kind === "own" && p.sourceId === primary.id);
+    const data = await api("refresh-orders", null, {id:primary.id, picks:payload});
+    if (turns.player !== primary || before !== original() || running || id("roster-dialog").open ||
+        id("gear-dialog").open || picks.some((p, i) => p !== orderPicks()[i]))
+      return status("刷新期间选择有变化, 已保留原名单, 请重新刷新");
+    const changes = picks.map((p, i) => Strategy.reconcile(p, data.groups[i], follow && !!data.orders_hash));
+    const replacement = new Map(changes.map((item, i) => [picks[i], item.updated]));
+    const next = Strategy.refreshedPicks(selections.player, replacement);
+    let reset = changes.reduce((n, item) => n + item.reset, 0);
+    if (updateGod) reset += panel.pretender.updateOrders(data.god, data.reason);
+    selections.player = next;
+    const pruned = pruneAdjustments(next, panel.pretender.selected, primary.id, false);
+    const transfers = changes.reduce((n, item) => n + item.transfers, 0);
+    status([data.orders_hash ? "已刷新我方 .2h · " + data.orders_hash.slice(0, 10) :
+      (data.stale_orders ? "命令不匹配" : "未找到命令") + ", 已回退到 .trn 回合初记录",
+      `${picks.length} 个省 · ${transfers} 名士兵改隶`,
+      reset ? `原装备已变化, 已撤销 ${reset} 处换装, 请复核` : "",
+      pruned ? `已清除 ${pruned} 处不再适用的额外出战选择` : ""].filter(Boolean).join(" · "));
+  } finally {
+    refreshingOrders = false;
+    refreshArmies();
+  }
+}
+on(id("refresh-orders"), "click", refreshOrders);
+
 function refreshArmies() {
   for (const [side, panel] of Object.entries(armies)) {
     panel.role.textContent = id("attacker").value === side ? "进攻" : "防守";
@@ -666,6 +706,13 @@ function refreshArmies() {
     const picks = selections[side];
     panel.pretender.refresh(info?.map_error ? null : info, panel.nation.value);
     pruneAdjustments(picks, panel.pretender.selected, info?.id);
+    const counts = panel.list.parentElement.querySelector(".circle-counts");
+    const attacking = side === id("attacker").value && id("mode").value !== "prebattle";
+    const members = Strategy.projected(picks, rosterSelection(picks).known, panel.pretender.selected, info?.id, attacking);
+    if (panel.pretender.selected) members.push([panel.pretender.selected, panel.pretender.request()]);
+    const forecast = Strategy.totals(members);
+    counts.hidden = !forecast;
+    counts.textContent = forecast ? "预计出战 · " + forecast : "";
     const note = panel.list.nextElementSibling;
     const all = picks.flatMap(p => p.units);
     const ids = all.map(u => u.uid).filter(uid => uid != null);
@@ -699,7 +746,9 @@ function refreshArmies() {
   battleOptions.refresh(turns.enemy);
   const ready = turns.player && turns.enemy && !turns.player.map_error && !turns.enemy.map_error;
   id("preview").disabled = !ready || !Object.values(armies).some(a => selections[a.side].length || a.pretender.selected);
-  id("start").disabled = running || !ready || !battleOptions.hasForce("player") || !battleOptions.hasForce("enemy");
+  id("refresh-orders").disabled = refreshingOrders || running || !turns.player || turns.player.archive ||
+    turns.player.map_error != null || (!orderPicks().length && !armies.player.pretender.selected);
+  id("start").disabled = running || refreshingOrders || !ready || !battleOptions.hasForce("player") || !battleOptions.hasForce("enemy");
   if (plane) paintPlane();
   render();
 }
@@ -797,6 +846,7 @@ function request() {
   const body = { engine: paths.engine, terrain: id("terrain").value,
     attacker: id("attacker").value, mode: mode === "prebattle" ? mode : "auto",
     retention: mode === "batch" ? id("retention").value : "all",
+    journal: mode !== "prebattle" && id("capture-journal").checked,
     count: mode === "batch" ? Number(id("count").value) : 1 };
   if (!body.engine) throw new Error("请在路径设置中填写 Dominions 6 游戏程序");
   if (!Number.isInteger(body.count) || body.count < 1 || body.count > 500) throw new Error("场数须为 1–500");
@@ -833,6 +883,9 @@ function drawWarnings(panel, title, messages) {
 }
 
 function drawResults(rows, nations, itemNames, batch = "") {
+  const track = id("track-units");
+  track.disabled = !rows.some(row => row.sides);
+  track.onclick = () => Analysis.track(batch, rows, nations, itemNames);
   const body = id("results");
   body.replaceChildren();
   const warnings = new Map();
@@ -1020,6 +1073,8 @@ async function showBattle(result, nations, index, itemNames, batch = "") {
   id("loss-tables").replaceChildren(element("p", "正在读取战斗详情…"));
   id("pd-details").replaceChildren();
   id("view-timeline").disabled = true;
+  id("view-combat").disabled = true;
+  id("combat-details").replaceChildren();
   selectBattleView(false);
   if (!id("battle-dialog").open) id("battle-dialog").showModal();
   try {
@@ -1033,12 +1088,15 @@ async function showBattle(result, nations, index, itemNames, batch = "") {
       "本场回放种子未能与主机日志对应，可查看原始日志。";
     if (result.available_log === false) id("log-explanation").textContent = "未找到关联的主机日志。";
     id("view-timeline").disabled = result.available_log === false;
+    id("view-combat").disabled = !battle.data.combat && !battle.data.journal && result.available_log === false;
   } catch (error) {
     if (activeBattle === battle) id("loss-tables").replaceChildren(element("p", error.message));
   }
 }
 
 async function selectBattleView(timeline) {
+  id("view-combat").setAttribute("aria-pressed", "false");
+  id("combat-details").hidden = true;
   id("view-losses").setAttribute("aria-pressed", String(!timeline));
   id("view-timeline").setAttribute("aria-pressed", String(timeline));
   id("loss-details").hidden = timeline;
@@ -1321,7 +1379,7 @@ async function appendHistory(key, files, progress) {
   historyTurns[key].push(...added);
   viewing[key] = added[0];
   await showSource();
-  status([`${armies[key].label}追加了 ${added.length} 个回合，已更新科研。缺少地图或 Mod 的回合仅可查看科研`,
+  status([`${armies[key].label}追加了 ${added.length} 个回合，已更新科研。缺少地图或 Mod 的回合无法取兵`,
     ...added.map(t => t.researchWarning).filter(Boolean)].join(" · "));
 }
 on(id("linked"), "change", async () => {
@@ -1382,6 +1440,7 @@ on(id("pick"), "change", refreshPhase);
 for (const item of document.querySelectorAll('input[name="side"]')) on(item, "change", showSource);
 for (const key of ["player", "enemy"]) on(id("add-" + key), "click", () => addPick(key));
 function retentionHint() {
+  id("journal-group").hidden = id("mode").value === "prebattle";
   const hints = {
     typical: "从候选战例中找出接近全批胜场、负场各自中位战损的两场，并保留最佳和最差战果。相同场次合并。",
     representative: "各胜方只保留首场通过验证的存档。",
@@ -1396,12 +1455,14 @@ on(id("retention"), "change", retentionHint);
 on(id("mode"), "change", () => {
   id("count-group").hidden = id("retention-group").hidden = id("mode").value !== "batch";
   retentionHint();
+  refreshArmies();
 });
 on(id("start"), "click", run);
 on(id("close-battle"), "click", () => id("battle-dialog").close());
 on(id("battle-dialog"), "close", () => { activeBattle = null; });
 on(id("view-losses"), "click", () => selectBattleView(false));
 on(id("view-timeline"), "click", () => selectBattleView(true));
+on(id("view-combat"), "click", () => Analysis.combat(activeBattle));
 on(id("unit-search"), "input", filterParticipants);
 on(id("unit-filter"), "change", filterParticipants);
 on(id("unit-choice"), "change", () => showUnitEvents(0));

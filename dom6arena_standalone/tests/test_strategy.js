@@ -1,0 +1,88 @@
+"use strict";
+
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const Strategy = require("../dom6arena/desktop_web/strategy.js");
+
+function records() {
+  return [
+    {key:"u0", uid:0, id:30, commander:"Iris", order:{code:1,destination:42}, equipment:{items:[10]}, paths:[1]},
+    {key:"u1", uid:1, id:30, commander:"Iris", order:{code:46,destination:42}},
+    {key:"u2", uid:2, id:538, leader:"u0"},
+    {key:"u3", uid:3, id:538, leader:"u1"},
+    {key:"u4", uid:4, id:538}
+  ];
+}
+
+test("an order selects the commander's actual squad, a destination combines orders", () => {
+  const groups = Strategy.groups(records());
+  assert.deepEqual([...groups.get("移动 → 省 42")], ["u0","u2"]);
+  assert.deepEqual([...groups.get("全部前往省 42")], ["u0","u1","u2","u3"]);
+  assert.equal(Strategy.groups(records().map(u => ({...u,order:null}))).size, 0);
+  assert.equal(Strategy.orderLabel({code:2}), "隐匿");
+  assert.equal(Strategy.orderLabel({code:2,destination:99}), "潜行 → 省 99");
+  assert.equal(Strategy.orderLabel({code:202}), "命令 #202");
+});
+
+test("refresh preserves individual choices, manual gear, deployment and filters by default", () => {
+  const pick = {province:5, units:records(), excluded:["u1","u3"], rosterHash:"old", deployTroops:["u4"],
+                adjustments:[{key:"u0",uid:0,original:[10],items:[73],deploy:true}]};
+  const next = {province:5, units:records().reverse(), rosterHash:"fresh"};
+  next.units[2].leader = "u1";
+  next.units[1].leader = "u0";
+  const {updated, transfers, reset} = Strategy.reconcile(pick, next, false);
+  assert.equal(transfers, 2);
+  assert.equal(reset, 0);
+  assert.deepEqual(updated, {...pick,units:next.units,rosterHash:"fresh"});
+  assert.equal(pick.rosterHash, "old");
+  const follow = Strategy.reconcile(pick, next, true);
+  assert.deepEqual(follow.updated.excluded, ["u1","u2"]);
+  const older = {units:[{uid:2,key:"a"},{uid:3,key:"b"},{uid:null,key:"unknown"}],excluded:["b","unknown"]};
+  const merged = Strategy.refreshedPicks([pick,older],new Map([[pick,follow.updated]]));
+  assert.deepEqual(merged[1].excluded,["unknown","a"]);
+  assert.deepEqual(older.excluded,["b","unknown"]);
+  assert.equal(merged[1].units,older.units);
+  delete next.units[1].leader;
+  assert.deepEqual(Strategy.reconcile(pick, next, true).updated.excluded, ["u1","u3","u2"]);
+  next.units[4].equipment.items = [91];
+  const changed = Strategy.reconcile(pick, next, true);
+  assert.equal(changed.reset, 1);
+  assert.deepEqual(changed.updated.adjustments, [{key:"u0",uid:0,deploy:true}]);
+  assert.deepEqual(pick.adjustments[0].items, [73]);
+});
+
+test("refresh does not transfer edits to a changed, missing or duplicated identity", () => {
+  const pick = {province:5, units:records(), excluded:[]};
+  for (const change of [{uid:90},{id:1},{commander:null},{key:"u1"}]) {
+    const units = records();
+    Object.assign(units[0], change);
+    assert.throws(() => Strategy.reconcile(pick, {province:5,units}, true));
+  }
+  assert.throws(() => Strategy.reconcile(pick, {province:5,units:records().slice(1)}, false));
+});
+
+test("role evidence deduplicates and includes gear edits, traits and all three pairs", () => {
+  const mage = {id:538, paths:[1], script:{slots:[{id:1264},{id:1264},{marker:0}]},equipment:{items:[368]}};
+  assert.equal(Strategy.roles(mage).get("共鸣奴").size, 3);
+  assert.equal(Strategy.totals([[mage],[mage,{items:[96]}]]), "共鸣 主 0 / 奴 2 · 巫宴 主 1 / 奴 0");
+  assert.equal(Strategy.roles({...mage, paths:[],id:10,script:null}).size, 0);
+  const all = {script:{slots:[1263,1264,1381,1382,284,285].map(id => ({id}))}};
+  assert.deepEqual([...Strategy.roles(all).keys()], Strategy.circles);
+  assert.equal(Strategy.totals([[{id:464}],[{id:1367}]]), "合唱 主 1 / 奴 1");
+});
+
+test("forecast honors held units, sources, solo commanders and a separately selected god", () => {
+  const units = records(), pick = {kind:"own",sourceId:"primary",units,excluded:[]};
+  const known = new Map(units.map(u => [u.uid,{winner:pick,excluded:false}]));
+  const projected = (attack=true, god=null) => Strategy.projected([pick],known,god,"primary",attack).map(([u])=>u.uid);
+  assert.deepEqual(projected(false), [0,1,2,3,4]);
+  assert.deepEqual(projected(), [0,1,2,3]);
+  assert.deepEqual(projected(true,units[0]), [1,2,3]);
+  known.get(3).excluded = true;
+  assert.deepEqual(projected(), [0,2]);
+  pick.adjustments = [{key:"u1",uid:1,deploy:true}];
+  pick.deployTroops = ["u4"];
+  assert.deepEqual(projected(), [0,1,2,4]);
+  known.get(0).winner = {};
+  assert.deepEqual(projected(), [1,4]);
+});

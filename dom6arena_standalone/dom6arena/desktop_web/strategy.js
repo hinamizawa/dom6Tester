@@ -1,0 +1,156 @@
+"use strict";
+
+// Codes from the strategic command byte. The province argument is interpreted
+// only by the paired-order reader, never for a turn-start or replay record.
+const Strategy = (() => {
+  const names = {
+    0:"防守 / 围城", 1:"移动", 2:"隐匿", 3:"巡逻", 4:"研究", 5:"提升道系", 6:"传教",
+    7:"搜索魔法地点", 8:"猎血", 9:"施放仪式", 10:"成为先知", 11:"锻造", 12:"招募",
+    14:"召回神明", 16:"治疗", 17:"召集盟友", 18:"建造实验室", 19:"建造神庙", 20:"建造堡垒",
+    30:"劫掠", 31:"强攻城堡", 32:"突围", 33:"献祭", 34:"煽动起义", 43:"传教",
+    44:"拆除堡垒", 45:"拆除实验室", 46:"移动后巡逻", 47:"攻击", 48:"暗杀", 49:"死亡竞技",
+    50:"进入地点", 60:"每月施放仪式", 64:"拆除神庙", 65:"袭扰", 68:"潜行攻击", 69:"宣称王座",
+    71:"每月锻造", 73:"等待", 74:"隐匿等待", 84:"补充坐骑", 85:"自动搜索", 86:"大共鸣"
+  };
+  function orderLabel(order) {
+    if (!order) return "命令未知";
+    const {code, destination} = order;
+    const name = code === 2 && destination ? "潜行" : names[code] ?? "命令 #" + code;
+    return destination ? name + " → 省 " + destination : name;
+  }
+
+  function groups(units) {
+    const leaders = new Map(units.filter(u => u.commander).map(u => [u.key, u.order]));
+    const filters = new Map();
+    if (![...leaders.values()].some(Boolean)) return filters;
+    for (const u of units) {
+      const key = u.commander ? u.key : u.leader;
+      if (!leaders.has(key)) continue;
+      const order = leaders.get(key);
+      const labels = [orderLabel(order)];
+      if (order?.destination) labels.push("全部前往省 " + order.destination);
+      for (const label of labels) {
+        if (!filters.has(label)) filters.set(label, new Set());
+        filters.get(label).add(u.key);
+      }
+    }
+    return filters;
+  }
+
+  // Separate networks. Each role counts once per unit, even if a script
+  // repeats the spell or the unit has an item with the same effect.
+  const circles = ["共鸣主", "共鸣奴", "巫宴主", "巫宴奴", "合唱主", "合唱奴"];
+  const spells = {1263:0, 1264:1, 1381:2, 1382:3, 284:4, 285:5};
+  const traits = {538:1, 3161:1, 3164:1, 3220:1, 464:4, 1368:4, 1367:5, 3869:5};
+  const gear = {96:2, 224:0, 367:0, 368:1, 398:3};
+  function roles(unit, edit) {
+    const found = new Map();
+    function add(index, source) {
+      if (index == null) return;
+      const role = circles[index];
+      if (!found.has(role)) found.set(role, new Set());
+      found.get(role).add(source);
+    }
+    add(traits[unit.id], "兵种");
+    for (const slot of unit.script?.slots ?? []) add(spells[slot.id], "脚本");
+    if (unit.paths?.slice(0, 9).some(level => level > 0)) {
+      for (const item of edit?.items ?? unit.equipment?.items ?? []) add(gear[item], "装备");
+    }
+    return found;
+  }
+
+  function roleText(unit, edit) {
+    return [...roles(unit, edit)].map(([role, reasons]) => role + " (" + [...reasons].join("+") + ")").join(" · ");
+  }
+
+  function totals(members) {
+    const counts = new Map();
+    for (const [unit, edit] of members) {
+      for (const role of roles(unit, edit).keys()) counts.set(role, (counts.get(role) ?? 0) + 1);
+    }
+    return ["共鸣", "巫宴", "合唱"].flatMap(name => {
+      const masters = counts.get(name + "主") ?? 0, slaves = counts.get(name + "奴") ?? 0;
+      return masters || slaves ? [`${name} 主 ${masters} / 奴 ${slaves}`] : [];
+    }).join(" · ");
+  }
+
+  function projected(picks, known, god, primary, attack) {
+    const members = [];
+    for (const pick of picks) {
+      const active = pick.units.filter(u => {
+        if (u.uid == null) return !pick.excluded.includes(u.key);
+        const group = known.get(u.uid);
+        return group.winner === pick && !group.excluded && god?.uid !== u.uid;
+      });
+      const leaders = new Set(active.filter(u => u.commander).map(u => u.key));
+      if (god && pick.kind !== "battle" && pick.sourceId === primary) leaders.add("u" + god.uid);
+      const formed = new Set(active.filter(u => !u.commander && leaders.has(u.leader)).map(u => u.leader));
+      for (const unit of active) {
+        const edit = pick.adjustments?.find(a => a.key === unit.key);
+        if (attack && unit.uid != null && (unit.commander ?
+          !formed.has(unit.key) && !edit?.deploy : !formed.has(unit.leader) && !pick.deployTroops?.includes(unit.key))) continue;
+        members.push([unit, edit]);
+      }
+    }
+    return members;
+  }
+
+  function reconcile(pick, next, follow) {
+    const previous = new Map(pick.units.map(unit => [unit.key, unit]));
+    const leaders = new Set(next.units.filter(u => u.commander).map(u => u.key));
+    const excluded = new Set(pick.excluded);
+    const seen = new Set();
+    let transfers = 0, reset = 0;
+    if (pick.province !== next.province || previous.size !== next.units.length) throw Error("部队来源有变化, 请重读回合");
+    for (const unit of next.units) {
+      const old = previous.get(unit.key);
+      if (!old || seen.has(unit.key) || old.uid !== unit.uid || old.id !== unit.id ||
+          Boolean(old.commander) !== Boolean(unit.commander)) throw Error("单位身份有变化, 请重读回合");
+      seen.add(unit.key);
+      if (!unit.commander && unit.leader !== old.leader) {
+        transfers++;
+        if (follow) {
+          if (leaders.has(unit.leader) && !excluded.has(unit.leader)) excluded.delete(unit.key);
+          else excluded.add(unit.key);
+        }
+      }
+    }
+    const byKey = new Map(next.units.map(u => [u.key, u]));
+    const adjustments = [];
+    for (const edit of pick.adjustments ?? []) {
+      if (edit.items && JSON.stringify(edit.original) !== JSON.stringify(byKey.get(edit.key)?.equipment?.items)) {
+        reset++;
+        if (edit.deploy) adjustments.push({key: edit.key, uid: edit.uid, deploy: true});
+      } else adjustments.push(edit);
+    }
+    const updated = {...pick, units: next.units, rosterHash: next.rosterHash, excluded: [...excluded]};
+    if (adjustments.length) updated.adjustments = adjustments;
+    else delete updated.adjustments;
+    return {updated, transfers, reset};
+  }
+  function refreshedPicks(picks, changes) {
+    // As in the manual roster editor, propagate a changed inclusion to every
+    // observation of that UID. Never rewrite an archived order or its squad.
+    const decisions = new Map();
+    for (const [before, after] of changes) {
+      const old = new Set(before.excluded), current = new Set(after.excluded);
+      for (const u of after.units) {
+        if (u.uid != null && old.has(u.key) !== current.has(u.key)) decisions.set(u.uid, current.has(u.key));
+      }
+    }
+    return picks.map(pick => {
+      if (changes.has(pick)) return changes.get(pick);
+      if (!decisions.size || !pick.units.some(u => decisions.has(u.uid))) return pick;
+      const excluded = new Set(pick.excluded);
+      for (const u of pick.units) {
+        if (!decisions.has(u.uid)) continue;
+        if (decisions.get(u.uid)) excluded.add(u.key);
+        else excluded.delete(u.key);
+      }
+      return {...pick, excluded:[...excluded]};
+    });
+  }
+  return {orderLabel, groups, roles, roleText, circles, totals, projected, reconcile, refreshedPicks};
+})();
+
+if (typeof module !== "undefined") module.exports = Strategy;

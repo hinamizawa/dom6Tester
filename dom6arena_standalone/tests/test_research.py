@@ -140,6 +140,21 @@ class ResearchSources(unittest.TestCase):
         self.assertFalse(conflicts)
         self.assertEqual(profiles[6]["levels"]["evo"], 0)
 
+    def test_sibling_point_disagreement_keeps_levels_and_primary_progress(self):
+        original = turn(nation=6, levels=MEKONE)
+        changed = bytearray(original)
+        struct.pack_into("<i", changed, research.find_turn_research(original).levels_start + 16, 120)
+        a, b = self.path.with_name("a.trn"), self.path.with_name("b.trn")
+        a.write_bytes(original)
+        b.write_bytes(savecrc.fix(changed))
+        profiles, conflicts = research.turn_profiles(self.path, turn(replay()), replays=True)
+        self.assertFalse(conflicts)
+        self.assertEqual(profiles[6]["levels"]["conj"], 5)
+        self.assertNotIn("conj", profiles[6]["points"])
+        self.assertEqual(profiles[6]["points"]["alt"], 0)
+        selected, _ = research.turn_profiles(b, b.read_bytes())
+        self.assertEqual(selected[6]["points"]["conj"], 120)
+
     def test_no_partial_or_unverified_replay_levels(self):
         # Two candidate tables within one report do not identify a unique snapshot.
         ambiguous = replay()[:-len(trn_parse.BCD_HEAD)] + replay()[len(trn_parse.VCR_MAGIC) + 16:]

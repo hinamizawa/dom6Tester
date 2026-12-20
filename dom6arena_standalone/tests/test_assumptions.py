@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from dom6arena import arena_build as build, assumptions, gamedata, moddata, savecrc, trn_parse
+from dom6arena.trial_errors import collect_notices
 
 
 class AssumptionTests(unittest.TestCase):
@@ -81,8 +82,9 @@ class AssumptionTests(unittest.TestCase):
         model = assumptions.parse({'assumptions': {'extra': [dict(id=33, count=1)]}})
         args = (raw, (0, build.STRIDE, 3), [0, build.STRIDE, 2 * build.STRIDE],
                 [{}, {}, {'type': 33, 'assumed': 'extra'}])
-        with self.assertRaisesRegex(ValueError, '指挥官'):
+        with collect_notices() as notices:
             assumptions.assign(*args, [], [], assumptions.parse({}), True)
+        self.assertIn('1 人未编队', next(iter(notices)))
         warnings = []
         assumptions.assign(*args, [], [], assumptions.parse({}), True, warn=warnings.append)
         self.assertIn('1 人未编队', warnings[0])
@@ -91,8 +93,9 @@ class AssumptionTests(unittest.TestCase):
         self.assertEqual(orders[0][3][1:3], [17, 18])
         self.assertEqual(struct.unpack_from('<I', raw, 2 * build.STRIDE + 28)[0], 18)
         self.assertEqual(struct.unpack_from('<2I', splices[0][-1], 8 - build.COM_BODY), (17, 18))
-        with self.assertRaisesRegex(ValueError, '未能出战'):
+        with collect_notices() as notices:
             assumptions.verify_deployed(model, {1, 2})
+        self.assertIn('1 人未能出战', next(iter(notices)))
         model['mage_uids'] = [1, 4]
         assumptions.verify_deployed(model, {1, 2, 3})
         self.assertEqual(model['deployed_mages'], 1)

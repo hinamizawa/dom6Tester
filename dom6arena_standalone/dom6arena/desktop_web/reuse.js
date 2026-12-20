@@ -224,6 +224,7 @@ const reuseBatch = (() => {
     id("mode").value = count > 1 ? "batch" : mode;
     id("count").value = count;
     id("retention").value = retention;
+    id("capture-journal").checked = false;
     id("count-group").hidden = id("retention-group").hidden = count === 1;
     retentionHint();
     loadArmy("player", draft.player);

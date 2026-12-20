@@ -4,7 +4,7 @@
   const dialog = id("turn-library"), rows = id("library-rows"), all = id("library-all");
   const search = id("library-search"), game = id("library-game"), nation = id("library-nation");
   const favorites = id("library-favorites"), target = id("library-side"), input = id("library-import-path");
-  const state = {ready: "可载入", research: "仅科研", stored: "仅归档", damaged: "校验异常"};
+  const state = {ready: "可载入", research: "科研和战报", stored: "仅归档", damaged: "校验异常"};
   const display = {638: "6.37", 640: "6.39", 641: "6.40"};
   const order = {key: "turn", descending: true};
   const collator = new Intl.Collator("zh-CN", {numeric: true});
@@ -54,6 +54,7 @@
     id("library-detail").hidden = !entry;
     if (!entry) return;
     id("library-heading").textContent = [entry.game, entry.nation_name, turnLabel(entry)].join(" · ");
+    id("library-battles").disabled = !loadable(entry);
     const fields = id("library-fields"), identity = id("library-identity");
     fields.replaceChildren();
     identity.replaceChildren();
@@ -74,6 +75,67 @@
     id("library-favorite").checked = entry.favorite;
     id("library-note").value = entry.note;
   }
+
+  const battles = id("turn-battles"), view = id("turn-battles-view"), filter = id("turn-battles-search");
+  const list = id("turn-battles-list"), note = id("turn-battles-status");
+  let reading = 0, history;
+
+  function drawBattles() {
+    if (!history) return;
+    list.replaceChildren();
+    const query = filter.value.trim().toLowerCase();
+    const name = n => (history.nations[n] ?? (n === 0 ? "独立势力" : "国家")) + " #" + n;
+    function force(label, totals) {
+      const column = element("div");
+      column.append(element("strong", label));
+      if (!totals) column.append("—");
+      else column.append(`${totals.before} → ${totals.after}`,
+        element("small", `指挥官 ${totals.commanders_before} → ${totals.commanders_after}`));
+      return column;
+    }
+    for (const row of history.reports) {
+      const block = element("article"), title = element("div");
+      title.append(element("strong", `省 ${row.province} · ${row.assassination ? "暗杀" : "战斗"}`),
+        element("small", "种子 " + row.seed));
+      const attacker = name(row.attacker), defender = name(row.defender);
+      if (![title.textContent, attacker, defender].some(s => s.toLowerCase().includes(query))) continue;
+      block.append(title, force("攻 · " + attacker, row.attack), force("守 · " + defender, row.defense),
+        force("省防", row.pd));
+      list.append(block);
+    }
+    list.scrollTop = 0;
+    note.textContent = history.reports.length ? `${list.childElementCount} / ${history.reports.length} 场战报` : "该视角没有可读战报";
+    if (history.skipped) note.textContent += ` · ${history.skipped} 条记录不完整或格式未知, 已跳过`;
+  }
+
+  async function readBattles() {
+    const request = ++reading;
+    history = null;
+    list.replaceChildren();
+    note.textContent = "正在核对回合和读取战报…";
+    try {
+      const result = await api("library-battles", {id: view.value});
+      if (request !== reading || !battles.open) return;
+      history = result;
+      drawBattles();
+    } catch (error) {
+      if (request === reading) note.textContent = error.message;
+    }
+  }
+
+  id("library-battles").onclick = () => {
+    const choices = entries.filter(e => loadable(e) && e.campaign === focused.campaign);
+    choices.sort((a, b) => b.turn - a.turn || a.nation - b.nation || b.revision - a.revision);
+    options(view, choices.map(e => [e.id, [turnLabel(e), country(e), e.filename, e.id.slice(0, 8)].join(" · ")]));
+    view.value = focused.id;
+    filter.value = "";
+    id("turn-battles-title").textContent = focused.game + " · 回合战报";
+    battles.showModal();
+    readBattles();
+  };
+  id("turn-battles-close").onclick = () => battles.close();
+  view.onchange = readBattles;
+  filter.oninput = drawBattles;
 
   function chosen() {
     return selected.size ? [...selected] : focused && loadable(focused) ? [focused] : [];

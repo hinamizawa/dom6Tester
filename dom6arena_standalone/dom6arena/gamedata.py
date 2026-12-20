@@ -38,6 +38,10 @@ class Unit:
     immobile: bool = False
     mount: int = 0
     magic: bool = False          # ``#custommagic`` in a mod (random paths)
+    # Flat mod adjustments are applied after the innate XP multiplier.
+    command: int = 0
+    magiccommand: int = 0
+    undcommand: int = 0
 
 
 @dataclass(frozen=True)

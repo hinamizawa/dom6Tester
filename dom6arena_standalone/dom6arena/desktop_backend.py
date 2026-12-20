@@ -431,7 +431,8 @@ def arena_parameters(request, game, source, mods, job=None):
     return config_data
 
 
-def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced_troops=(), *, warn=None):
+def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced_troops=(), *,
+           reinforcements=None, warn=None):
     world = save / "ftherlnd"
     raw = bytearray(world.read_bytes())
     base, stride, count = arena_build._ftherlnd_unit_table(raw)
@@ -467,6 +468,16 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
     active = {squad for uid in leaders for squad in units[uid][2][4] if squad != EMPTY}
     troops = {uid for uid, (_, squad, commander) in units.items() if not commander and squad in active}
     moved = leaders | troops | forced
+    # Requested synthetic soldiers can accompany the attack even if a new
+    # squad could not be formed. Leave unselected source troops alone.
+    if leaders and reinforcements:
+        loose = {uid for uid, kind in reinforcements.items()
+                 if uid in units and uid not in moved and uid != placeholder and not units[uid][2]
+                 and struct.unpack_from("<H", raw, units[uid][0] + 32)[0] == kind
+                 and struct.unpack_from("<i", raw, units[uid][0] + 81)[0] <= 0}
+        if loose and warn:
+            warn(f"{len(loose)} 名新增或侦察士兵随军出战, 无小队站位")
+        moved.update(loose)
     # Selected riders must bring their mounts even when outside a squad.
     mounts = {uid for uid, (off, _, _) in units.items()
               if struct.unpack_from("<i", raw, off + 81)[0] in moved}
@@ -485,7 +496,7 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
 
 def read_result(save, log, attacker, defender, province, moved, leader_count, detail_path=None,
                 *, pd=None, pd_only=False, dominion=None, enemy_defense=None, plans=None, forced_troops=(),
-                expected_units=None, commanders=None, battle_rosters=None):
+                expected_units=None, commanders=None, battle_rosters=None, actors=None, identity=None, journal=None):
     reports = []
     viewers = set()
     replay = None
@@ -563,7 +574,36 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
         sides[nation] = totals
         losses[nation] = rows
     if detail_path is not None:
-        analysis = battle_details.analyze(replay, report, log, province)
+        from . import combat_review, tracking
+        analysis = dict(participants=[], log_matched=False, unlinked=0)
+        try:
+            analysis = battle_details.analyze(replay, report, log, province)
+        except (OSError, ValueError, IndexError, KeyError, TypeError, AttributeError, struct.error) as exc:
+            warn(f"战斗详情不完整, 已保留核实的战果 ({exc})")
+        if identity:
+            analysis["battle"] = dict(identity, seed=report["seed"], province=province, winner=winner)
+        analysis["log_sha256"] = hashlib.sha256(log.encode()).hexdigest()
+        try:
+            combat_review.enrich(analysis, log, report, province)
+        except (ValueError, IndexError, KeyError, TypeError, AttributeError) as exc:
+            warn(f"无法分析普通日志, 已保留核实的战果 ({exc})")
+        if actors:
+            try:
+                tracking.observe(actors, analysis, save, province, warn)
+            except (OSError, ValueError, IndexError, KeyError, TypeError, AttributeError, struct.error) as exc:
+                warn(f"无法核实个人去向, 已保留核实的战果 ({exc})")
+        if journal is not None:
+            try:
+                analysis["journal"] = journal.finish(log, report, province, winner)
+                if analysis["journal"]["truncated"]:
+                    warn("详细战斗日志可能已滚动, 统计仅覆盖保留的片段")
+                elif analysis.get("combat"):
+                    check = combat_review.cast_check(analysis["journal"], analysis["participants"], analysis["combat"])
+                    analysis["cast_check"] = check
+                    if check["matched"] != check["ordinary"] or check["matched"] != check["detailed"]:
+                        warn("详细日志与普通日志的施法者或法术记录有差异, 请核对原文")
+            except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, struct.error) as exc:
+                warn(f"详细日志不可用, 保留普通日志和战果 ({exc})")
         battle_details.write(detail_path, {"losses": losses, **analysis})
     result = {"seed": report["seed"], "winner": winner, "province": province, "sides": sides}
     if pd is not None:
@@ -671,23 +711,33 @@ def worker(job, attempt):
         forced = prepared["deployed_troops"][side]
         if len(forced) != sum(len(p.get("deployTroops", [])) for p in request[side]["picks"]):
             warnings.append("准备回合后缺少指定参战的士兵, 按实际可用名单继续.")
+        model = prepared.get("assumptions" if side == "enemy" else "player_scouts")
         moved, leader_count, held = deploy(save, attacker, origin, province, prepared["placeholder_gods"][attacker],
                                            [c["uid"] for c in prepared["participants"][side] if c["deploy"]],
-                                           [r["uid"] for r in forced], warn=warnings.append)
+                                           [r["uid"] for r in forced], reinforcements=(model or {}).get("troop_uids"),
+                                           warn=warnings.append)
         if forced:
             result["deployed_troops"] = forced
         plans = {prepared[f"{key}_nation"]: rows for key, rows in prepared["participants"].items()}
         for nation, rows in plans.items():
             for row in rows:
                 row["participated"] = nation == defender or row["uid"] in moved
+        if model:
+            assumptions.verify_deployed(model, moved, warn=warnings.append)
+        from . import tracking
         try:
-            if side == "enemy":
-                assumptions.verify_deployed(prepared["assumptions"], moved)
-            elif prepared.get("player_scouts"):
-                assumptions.verify_deployed(prepared["player_scouts"], moved)
-        except ValueError as exc:
-            warnings.append(str(exc))
-        log, _ = runner.host_turn(name, mods=prepared["mods"])
+            actors = tracking.sources(values, prepared, orders, moved, attacker, warnings.append)
+        except (OSError, ValueError, IndexError, KeyError, TypeError, AttributeError, struct.error) as exc:
+            actors = []
+            warnings.append(f"无法核对个人追踪来源, 将继续战斗 ({exc})")
+        journal = None
+        if request.get("journal") is True:
+            from .windows_journal import Journal
+            try:
+                journal = Journal(engine, name)
+            except OSError as exc:
+                warnings.append(f"详细日志不可用, 继续普通结算 ({exc})")
+        log, _ = runner.host_turn(name, mods=prepared["mods"], journal=journal)
         if failure := runner.host_failure(log):
             raise TrialError("host", f"游戏在战斗结算时出错 ({failure}), 本场未计入结果")
         hosted_turn = struct.unpack_from("<I", (save / "ftherlnd").read_bytes(), 14)[0]
@@ -695,6 +745,8 @@ def worker(job, attempt):
             raise TrialError("host", "自动战斗没有推进到下一回合")
         result.update(read_result(save, log, attacker, defender, province, moved, leader_count,
                                   work / "battle.json.gz", pd=field.get("pd"), plans=plans, forced_troops=forced,
+                                  actors=actors, journal=journal,
+                                  identity=dict(game=name, player=result["player"], enemy=result["enemy"]),
                                   dominion=field["dominion"],
                                   expected_units=prepared.get("expected_units"),
                                   battle_rosters=prepared["battle_rosters"],
@@ -782,6 +834,12 @@ def stage_inputs(req, turn, enemy, job, engine):
 
     digests = {}
     req.pop("ignored_orders", None)
+    army = req["player"]
+    if not army.get("pretender") and not any(p["kind"] == "own" and p.get("file_index", 0) == 0
+                                            for p in army.get("picks", ())):
+        # Reports, estimates and appended turns cannot use the primary's
+        # orders. An unrelated edit must not invalidate those experiments.
+        req["use_orders"] = False
     inputs = [("player", turn, "source", req.get("turn_hash")),
               ("enemy", enemy, "enemy_source", req.get("enemy_turn_hash"))]
     for i, extra in enumerate(req.get("additional_sources", []), 2):

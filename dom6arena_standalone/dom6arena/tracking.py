@@ -1,0 +1,192 @@
+"""Source identity and post-host observations for the Web battle report."""
+from collections import defaultdict
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import struct
+
+from . import arena_build, participants, roster, test_library
+
+
+def allocate(base, stride, slots, specs, report_specs, merged, god_slot, god):
+    """Bind source IDs to allocated slots, before the preparation turn renumbers squads."""
+    report_ids = {id(spec): uid for uid, spec in report_specs.items()}
+    normalized = {r["uid"]: r for r in merged or ()}
+    assignments = {}
+    for offset, spec in zip(slots, specs, strict=True):
+        uid = report_ids.get(id(spec), spec.get("src_uid"))
+        if merged is not None:
+            row = normalized.get(uid, {})
+            uid, pick = row.get("source_uid"), row.get("source_index")
+        else:
+            pick = None
+        if uid is not None and uid >= 0 and spec.get("master", -1) <= 0:
+            assignments[(offset - base) // stride + 1] = (uid, pick)
+    if god:
+        uid = god.get("source_uid", god.get("uid"))
+        if uid is not None and uid >= 0:
+            assignments[(god_slot - base) // stride + 1] = (uid, god.get("source_index"))
+    return assignments
+
+
+def sources(values, prepared, orders, moved, attacker, warn):
+    """Recheck the selected source AND the staged type and role. Ignore anonymous estimates."""
+    actors = []
+    for side in ("player", "enemy"):
+        spec = values[side]
+        nation = prepared[side + "_nation"]
+        sources = {}
+        candidates = defaultdict(list)
+        for index, pick in enumerate(spec["_battle_report_picks"]):
+            path = Path(pick["_source"])
+            if path not in sources:
+                raw = path.read_bytes()
+                sources[path] = raw, hashlib.sha256(raw).hexdigest()
+            raw, digest = sources[path]
+            commands = orders if side == "player" and pick.get("file_index", 0) == 0 else None
+            for row in roster.records(raw, pick, commands):
+                if row["uid"] is not None and row["key"] not in pick.get("excluded", ()):
+                    candidates[row["uid"]].append((index, digest, pick["province"], pick["nation"], row))
+        choice = spec.get("_pretender")
+        if choice:
+            from . import config
+            raw = (config.save_dir(spec["save"]) / spec["trn"]).read_bytes()
+            god = participants.current_god(raw, nation, orders if side == "player" else None)
+            candidates[god["uid"]] = [(-1, hashlib.sha256(raw).hexdigest(), god["province"], nation, god)]
+        staged = prepared["battle_rosters"][nation]
+        ambiguous = 0
+        seen = set()
+        for uid, (original, pick_index) in prepared["origins"].get(side, {}).items():
+            options = [x for x in candidates.get(original, ()) if pick_index is None or x[0] in (pick_index, -1)]
+            if len(options) != 1 or uid not in staged:
+                ambiguous += 1
+                continue
+            index, digest, province, owner, row = options[0]
+            kind, master, leader = staged[uid]
+            if (master or (index, original) in seen or
+                    (kind, leader) != (row["id"], bool(row["commander"]))):
+                ambiguous += 1
+                continue
+            seen.add((index, original))
+            actors.append(dict(side=side, nation=nation, uid=uid, type_id=kind, commander=leader,
+                               name=row["commander"] or row["name"], source_uid=original, source_nation=owner,
+                               pick=index, digest=digest, province=province, sent=nation != attacker or uid in moved))
+        if ambiguous:
+            warn(f"{side} 有 {ambiguous} 个来源身份或兵种无法核对, 已跳过个人追踪")
+    return actors
+
+
+def outcome(world, table, actor, row, province):
+    """A missing body alone is insufficient evidence of a death."""
+    base, stride, count = table
+    if not 1 <= actor["uid"] <= count:
+        return "unknown"
+    offset = base + (actor["uid"] - 1) * stride
+    kind, hp, place = struct.unpack_from("<Hhh", world, offset + 32)
+    owner, = struct.unpack_from("<H", world, offset + 64)
+    if not kind and not hp and place in (0, -1):
+        return "dead" if row["death"] else "lost"
+    if (kind, owner) != (actor["type_id"], actor["nation"]):
+        return "unknown"
+    if hp <= 0 and row["death"]:
+        return "dead"
+    if hp <= 0 or place <= 0 or row["death"]:
+        return "unknown"
+    return "alive" if place == province else "retreated"
+
+
+def observe(actors, detail, save, province, warn):
+    world = (save / "ftherlnd").read_bytes()
+    table = arena_build._ftherlnd_unit_table(world)
+    if table is None:
+        raise ValueError("无法定位战后单位表")
+    opening = defaultdict(list)
+    for row in detail["participants"]:
+        if row["starting"]:
+            opening[row["nation"], row["uid"]].append(row)
+    missing = 0
+    for actor in actors:
+        matches = opening[actor["nation"], actor["uid"]]
+        if not matches and not actor["sent"]:
+            actor["state"] = "held"
+        elif (len(matches) != 1 or matches[0]["type_id"] != actor["type_id"] or
+              matches[0]["commander"] != actor["commander"]):
+            actor["state"] = "unmatched"
+            missing += 1
+        else:
+            row = matches[0]
+            actor.update(index=row["id"], state=outcome(world, table, actor, row, province))
+    if missing:
+        warn(f"有 {missing} 个出战单位无法关联开战记录, 个人结果未知")
+    detail["tracking"] = actors
+
+
+def matches_source(actor, settings):
+    side, index = actor["side"], actor["pick"]
+    army = settings[side]
+    primary = 0 if side == "player" else 1
+    if index == -1:
+        if (army.get("pretender") or {}).get("uid") != actor["source_uid"] or actor["source_nation"] != army["nation"]:
+            return False
+        source = primary
+    elif 0 <= index < len(army["picks"]):
+        pick = army["picks"][index]
+        if (pick["nation"], pick["province"]) != (actor["source_nation"], actor["province"]):
+            return False
+        source = pick.get("file_index", primary)
+    else:
+        return False
+    hashes = [settings.get("turn_hash"), settings.get("enemy_turn_hash") or settings.get("turn_hash")]
+    hashes.extend(s["hash"] for s in settings.get("additional_sources", ()))
+    if not 0 <= source < len(hashes):
+        return False
+    if hashes[source]:
+        return actor["digest"] == hashes[source]
+    return actor["digest"] in settings.get("archives", {}).values()
+
+
+def summarize(job):
+    """Aggregate only this manifest's verified detail files. Never follow paths inside a report."""
+    settings, data, _ = test_library._settings(job)
+    groups, warnings, seeds = {}, [], set()
+    trials = sorted(test_library._rows(job, settings, data), key=lambda row: row["attempt"])
+    for trial in trials:
+        if (type(trial.get("seed")) is not int or trial.get("winner") not in (trial["player"], trial["enemy"])
+                or trial["seed"] in seeds or not trial.get("sides")):
+            warnings.append(f"试验 {trial['attempt']} · 无可核对的独立战果")
+            continue
+        seeds.add(trial["seed"])
+        try:
+            path, _ = test_library.files(job, trial["game"])
+            with gzip.open(path, "rt", encoding="utf-8") as stream:
+                detail = json.load(stream)
+            if not detail.get("tracking") or not matches_trial(detail, trial):
+                raise ValueError("缺少可核对的个人记录")
+            observed = {}
+            for actor in detail["tracking"]:
+                key = tuple(actor[k] for k in ("side", "digest", "source_nation", "source_uid", "type_id", "commander", "pick"))
+                if key in observed or trial[actor["side"]] != actor["nation"] or not matches_source(actor, settings):
+                    raise ValueError("个人记录身份冲突")
+                observation = dict(game=trial["game"], attempt=trial["attempt"], seed=trial["seed"],
+                                   state=actor["state"], uid=actor["uid"], warned=bool(trial.get("warnings")))
+                if "index" in actor:
+                    row = detail["participants"][actor["index"]]
+                    if (actor["index"] < 0 or row["id"] != actor["index"] or not row["starting"]
+                            or any(row[k] != actor[k] for k in ("nation", "uid", "type_id", "commander"))):
+                        raise ValueError("个人记录与开战身份不符")
+                    observation.update(index=row["id"], casts=row.get("casts", []), death=row.get("death"),
+                                       script=row.get("script"), matches=row.get("matches"))
+                observed[key] = (actor, observation)
+            for key, (actor, observation) in observed.items():
+                if key not in groups:
+                    groups[key] = {k: v for k, v in actor.items() if k not in ("index", "uid", "sent", "state")}
+                    groups[key]["trials"] = []
+                groups[key]["trials"].append(observation)
+        except (OSError, EOFError, TypeError, ValueError, KeyError, IndexError, AttributeError) as exc:
+            warnings.append(f"试验 {trial['attempt']} · {exc}")
+    return dict(actors=list(groups.values()), warnings=warnings, total=len(seeds))
+
+
+def matches_trial(detail, trial):
+    return detail.get("battle") == {key: trial.get(key) for key in ("game", "province", "seed", "player", "enemy", "winner")}

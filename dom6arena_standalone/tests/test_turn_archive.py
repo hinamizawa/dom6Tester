@@ -12,13 +12,18 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from dom6arena import desktop_backend as backend, desktop_web, generated, savecrc
-from dom6arena import turn_archive as archive
+from dom6arena import trn_parse, turn_archive as archive
 from test_research import turn
 from test_web_integration import local_server
 
 
 def legacy(data, version):
     return savecrc.fix(data[:10] + struct.pack("<I", version) + data[14:])
+
+
+def battle(seed, *rows, province=3, special=0):
+    header = struct.pack("<9I", 4, province, 0, 88, 0, seed, special, 0, 3)
+    return trn_parse.VCR_MAGIC + header + trn_parse.BCD_HEAD + b"".join(rows) + b"\xff\x2c"
 
 
 class ArchiveTests(unittest.TestCase):
@@ -39,6 +44,55 @@ class ArchiveTests(unittest.TestCase):
 
     def entries(self, rebuild=False):
         return archive.catalog(self.library, rebuild=rebuild)["entries"]
+
+    def test_browse_archived_reports_without_map_mod_or_orders(self):
+        # A modded type outside the installed table and an extended count.
+        army = bytes.fromhex("00 81 70 17 81 9f 01 02 00 00 00 00")
+        guard = bytes([4, 18, 11, 1, 0, 0, 0, 0])
+        left = bytes([5, 18, 2, 1, 0, 0, 0, 0])
+        raw = turn(battle(0, army, guard, left), battle(97, army, province=0, special=1))
+        self.source.write_bytes(raw)
+        key = self.capture()["id"]
+        self.source.write_bytes(turn())
+        other = self.capture()["id"]
+        original = {p: p.read_bytes() for p in self.library.rglob("*") if p.is_file()}
+        with patch.object(archive, "archived_assets", side_effect=AssertionError):
+            data = archive.battle_history(self.library, key)
+            self.assertEqual(archive.battle_history(self.library, other)["reports"], [])
+        first, second = data["reports"]
+        self.assertEqual(data["skipped"], 0)
+        self.assertEqual((first["province"], first["seed"], first["defender"]), (3, 0, 0))
+        self.assertEqual((second["province"], second["seed"], second["assassination"]), (3, 97, True))
+        self.assertEqual(first["attack"], dict(before=417, after=0, commanders_before=2, commanders_after=0))
+        self.assertIsNone(first["defense"])
+        self.assertEqual(first["pd"], dict(before=12, after=3, commanders_before=1, commanders_after=1))
+        self.assertEqual(original, {p: p.read_bytes() for p in self.library.rglob("*") if p.is_file()})
+        self.assertEqual(self.orders.read_bytes(), b"private orders")
+
+    def test_partial_summary_never_borrows_the_next_battle(self):
+        army = bytes([2, 18, 5, 1, 0, 0, 0, 0])
+        broken = battle(1, army)[:-2]
+        self.source.write_bytes(turn(broken, battle(2, army, b"\x03\x81"), battle(3, army),
+                                     trn_parse.VCR_MAGIC))
+        data = archive.battle_history(self.library, self.capture()["id"])
+        self.assertEqual(data["skipped"], 3)
+        survivor, = data["reports"]
+        self.assertEqual(survivor["seed"], 3)
+        self.assertEqual(survivor["defense"]["before"], 6)
+
+    def test_history_rejects_unverified_or_changed_snapshots(self):
+        for data in (legacy(turn(), 640), turn()[:-1]):
+            self.source.write_bytes(data)
+            with self.assertRaises(ValueError):
+                archive.battle_history(self.library, self.capture()["id"])
+        self.source.write_bytes(turn())
+        key = self.capture()["id"]
+        path = archive.resolve(self.library, key)
+        path.write_bytes(turn(number=38))
+        with self.assertRaises(ValueError):
+            archive.battle_history(self.library, key)
+        with self.assertRaises(ValueError):
+            archive.battle_history(self.library, str(self.source))
 
     def test_duplicates_aliases_and_rehost(self):
         original = self.capture()
@@ -210,6 +264,12 @@ class ArchiveTests(unittest.TestCase):
             key = snap["archived"]["id"]
             self.assertEqual(key, hashlib.sha256(self.source.read_bytes()).hexdigest())
             self.assertEqual(len(request("library")["entries"]), 2)
+            registered = dict(server.turns)
+            self.assertEqual(request("library-battles?id=" + key)["reports"], [])
+            self.assertEqual(server.turns, registered)
+            with self.assertRaises(HTTPError) as rejected:
+                request("library-battles?id=../source.trn")
+            rejected.exception.close()
             request("library-note", id=key, note="keep", favorite=True)
             self.source.write_bytes(legacy(turn(), 640))
             with self.assertRaises(HTTPError) as failure:

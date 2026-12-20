@@ -1,5 +1,6 @@
 """Personal data shared by current units, historical snapshots and arena slots."""
 
+from bisect import bisect_right
 import struct
 from typing import NamedTuple
 
@@ -16,6 +17,32 @@ CONDITIONS = {
 }
 PERSISTENT = sum(1 << bit for bit in CONDITIONS)
 
+XP_THRESHOLDS = (15, 50, 100, 200, 400)
+MERCENARY_ORIGIN = 0xfffe
+
+
+def experience_level(xp):
+    """The host compares the signed 16-bit XP field. Keep the original bytes in saves."""
+    return bisect_right(XP_THRESHOLDS, xp) if xp is not None and 0 <= xp < 0x8000 else 0
+
+
+def leadership(base, xp, command=0):
+    """Estimate one innate leadership pool, before paths, gear and personal effects.
+
+    Dom6 manual pp. 41, 59. The table gives increments at each star.
+    The engine applies the poor-leader factor to the innate tier, before
+    #command. A no-leader tier does not earn an XP bonus.
+    """
+    stars = experience_level(xp)
+    bonus = (2 * stars - 1) * (5 if base == 10 else 25) if stars and base > 0 else 0
+    return max(0, base + bonus + command)
+
+
+def leadership_limits(unit, xp):
+    return (leadership(unit.leader, xp, unit.command),
+            leadership(unit.magicleader, xp, unit.magiccommand),
+            leadership(unit.undeadleader, xp, unit.undcommand))
+
 
 class State(NamedTuple):
     hp: int
@@ -28,21 +55,27 @@ class State(NamedTuple):
     prophet: int
     veteran: int
     effects: tuple
+    special_origin: int | None = None
 
 
 def read(raw, off):
     """Offsets start at the unit ID, four bytes past a turn reader's pos."""
+    origin, = struct.unpack_from('<H', raw, off + 38)
     return State(struct.unpack_from('<H', raw, off + 34)[0],
                  struct.unpack_from('<H', raw, off + 40)[0],
                  struct.unpack_from('<Q', raw, off + 4)[0],
                  struct.unpack_from('<H', raw, off + 62)[0],
                  *struct.unpack_from('<HH', raw, off + 70),
                  raw[off + 75], raw[off + 15] & 2, raw[off + 17] & 0x20,
-                 personal_effects.read(raw, off))
+                 personal_effects.read(raw, off),
+                 origin if origin == MERCENARY_ORIGIN else None)
 
 
 def write(buf, off, state, *, warn=None):
-    # Never import nation, location, leadership, rider links or other IDs.
+    # Ordinary origin provinces must be remapped. A hired company's -2 is
+    # status, not a province. Losing it breaks valid squads during hosting.
+    if state.special_origin == MERCENARY_ORIGIN:
+        struct.pack_into('<H', buf, off + 38, MERCENARY_ORIGIN)
     if state.effects or personal_effects.read(buf, off):
         try:
             personal_effects.write(buf, off, state.effects)
@@ -81,7 +114,8 @@ def initial(spec, *, preparing=False):
             raise ValueError(f"缺少兵种 {spec['type']} 的初始生命值")
     return State(hp=hp, xp=source.xp if source is not None else spec.get('xp') or 0,
                  conditions=0, age=source.age if source is not None else 0xffff,
-                 kills=0, history=0, attrition=0, prophet=0, veteran=0, effects=())
+                 kills=0, history=0, attrition=0, prophet=0, veteran=0, effects=(),
+                 special_origin=source.special_origin if source is not None else None)
 
 
 class Expected(NamedTuple):

@@ -1,0 +1,48 @@
+#analysis-dialog {
+  width: min(1150px, calc(100% - 18px)); max-height: 92vh; max-height: 92dvh; padding: 0 16px 16px;
+}
+#analysis-dialog .battle-header {
+  position: sticky; top: 0; z-index: 4; padding: 12px 16px; margin: 0 -16px 12px;
+  color: #fff4d6; background: #233d33;
+}
+#analysis-dialog #close-analysis { color: #233d33; background: #fff9eb; }
+#analysis-content, #combat-details { font-size: 13px; overflow-wrap: anywhere; }
+.analysis-scroll { max-width: 100%; max-height: 42vh; overflow: auto; border: 1px solid var(--line); margin: 9px 0; }
+.analysis-scroll table { min-width: 0; font-size: 13px; }
+.analysis-scroll td, .analysis-scroll th { padding: 7px 10px; vertical-align: top; white-space: pre-line; }
+.analysis-scroll th { position: sticky; top: 0; z-index: 1; text-align: left; white-space: nowrap; }
+.analysis-scroll tr.selected { background: #d9e5d8; }
+.analysis-scroll button { padding: 2px 6px; min-height: 24px; font-size: 13px; }
+.tracked-trials td:nth-child(-n+5), .tracked-trials td:last-child { white-space: nowrap; }
+.tracked-trials td:nth-child(6) { min-width: 230px; }
+.tracked-trials td:nth-child(7) { min-width: 110px; }
+.tracked-trials td:first-child { position: sticky; left: 0; background: #f7f3e8; }
+.tracked-trials th:first-child { left: 0; z-index: 2; }
+.analysis-scroll.compare-grid { max-height: 68vh; }
+.compare-grid table { table-layout: fixed; }
+.compare-grid tr > :first-child { position: sticky; left: 0; width: 112px; background: #eee8d6; }
+.compare-grid th:first-child { z-index: 2; }
+.compare-grid th { white-space: normal; }
+.compare-grid .variant { background: #f8eccb; }
+.analysis-tools { margin: 10px 0; }
+.analysis-tools input, .analysis-tools select { max-width: 100%; min-width: 0; }
+.analysis-tools input[type="search"] { flex: 1 1 190px; }
+.analysis-tools input[type="number"] { width: 100px; }
+#analysis-content h3, #combat-details h3 { margin-top: 13px; color: var(--accent); }
+.analysis-alert { color: #913d25; }
+#combat-details .analysis-scroll { max-height: 47vh; }
+.combat-log td:last-child { min-width: 260px; font: 12px/1.45 Consolas, monospace; }
+.circle-counts, #roster-circles { font-size: 12px; color: var(--accent); font-weight: 600; }
+.circle-counts:not([hidden]) { display: block; padding: 5px 0; }
+#roster-order, #roster-circle { grid-column: span 2; }
+#test-rows .compare-choice { float: left; margin: 4px 7px 0 0; }
+#test-rows td:first-child button { max-width: min(165px, calc(100% - 25px)); }
+@media (max-width: 670px) {
+  #analysis-dialog { padding-inline: 9px; }
+  #analysis-dialog .battle-header { margin-inline: -9px; }
+  #analysis-title { font-size: 16px; }
+  #roster-dialog[open] { overflow-y: auto; }
+  #roster-order, #roster-circle { grid-column: span 1; }
+  .analysis-scroll table { min-width: 545px; }
+  .analysis-scroll td, .analysis-scroll th { padding: 5px; }
+}

@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import deque
 from functools import lru_cache
 import gzip
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.util import find_spec
 import json
@@ -36,12 +37,16 @@ ASSETS = {
     "tests-library.js": ("tests-library.js", "text/javascript; charset=utf-8"),
     "tests-library.css": ("tests-library.css", "text/css; charset=utf-8"),
     "reuse.js": ("reuse.js", "text/javascript; charset=utf-8"),
+    "research-points.js": ("research-points.js", "text/javascript; charset=utf-8"),
     "research.js": ("research.js", "text/javascript; charset=utf-8"),
     "map-tools.js": ("map-tools.js", "text/javascript; charset=utf-8"),
     "research.css": ("research.css", "text/css; charset=utf-8"),
     "roster.css": ("roster.css", "text/css; charset=utf-8"),
     "options.js": ("options.js", "text/javascript; charset=utf-8"),
     "roster.js": ("roster.js", "text/javascript; charset=utf-8"),
+    "strategy.js": ("strategy.js", "text/javascript; charset=utf-8"),
+    "analysis.js": ("analysis.js", "text/javascript; charset=utf-8"),
+    "analysis.css": ("analysis.css", "text/css; charset=utf-8"),
     "equipment.js": ("equipment.js", "text/javascript; charset=utf-8"),
     "views.js": ("views.js", "text/javascript; charset=utf-8"),
     "forest.jpg": ("forest.jpg", "image/jpeg"),
@@ -164,9 +169,12 @@ def read_battle_detail(path, stamp):
 
 
 @lru_cache(maxsize=3)
-def read_battle_log(path, stamp):
-    with gzip.open(path, "rt", encoding="utf-8") as file:
-        return file.read().split("\n")
+def read_battle_log(path, stamp, expected=None):
+    with gzip.open(path, "rb") as file:
+        raw = file.read()
+    if expected and hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("主机日志与建立索引时的内容不符, 请检查文件")
+    return raw.decode("utf-8").split("\n")
 
 
 class Job:
@@ -426,7 +434,7 @@ class Handler(BaseHTTPRequestHandler):
             except KeyError:
                 raise ValueError("回合选择已过期，请重新读取") from None
         if left[1].get("map_error") or right[1].get("map_error"):
-            raise ValueError("仅可查看科研，请补齐地图和 Mod 后重新载入")
+            raise ValueError("可查看科研和档案战报. 如需取兵, 请补齐地图和 Mod 后重新载入")
         compatible_sources(left[1]["signature"], right[1]["signature"])
         if left[0] == right[0] and left[1]["turn_hash"] != right[1]["turn_hash"]:
             raise ValueError("同一路径的回合已被改写，请重新读取或选择独立的历史文件")
@@ -452,7 +460,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     path, meta = main, info
                 if meta.get("map_error"):
-                    raise ValueError("缺少地图或 Mod 的历史回合仅可查看科研")
+                    raise ValueError("缺少地图或 Mod 的历史回合可查看科研和档案战报, 无法取兵")
                 compatible_sources(info["signature"], meta["signature"])
                 index = next((i for i, (p, _) in enumerate(sources) if p == path), len(sources))
                 if index == len(sources):
@@ -469,12 +477,14 @@ class Handler(BaseHTTPRequestHandler):
                 checked_picks(sources[index][1], selected)
         return sources
 
-    def deployment(self, source, side, picks, attacker, use_orders, describe=False, *, god=None):
+    def deployment(self, source, side, picks, attacker, use_orders, describe=False, *, god=None, refresh=False):
         path, info = source
         query = {"hash": info["turn_hash"], "attacker": attacker, "use_orders": use_orders,
                  "planes": [(p["first"], p["last"]) for p in info["planes"]], "player": [], "enemy": []}
         query[side] = picks
-        if god is not None:
+        if refresh:
+            query["refresh"] = info["nation"]
+        elif god is not None:
             query["god"] = god
             query["side"] = side
         elif describe:
@@ -575,18 +585,53 @@ class Handler(BaseHTTPRequestHandler):
     def read_battle(self, action, args):
         game = args["game"][0]
         directory = self.batch(args.get("batch", [None])[0], allow_active=True)
-        test_library.find(directory, game)
+        settings, trial = test_library.find(directory, game)
         details, logs = test_library.files(directory, game)
         if action == "battle-log":
             self.reply(logs.read_bytes(), "application/gzip", attachment=logs.name)
             return
         detail = read_battle_detail(details, details.stat().st_mtime_ns)
+        from . import combat_review, tracking
+        if detail.get("battle") and not tracking.matches_trial(detail, trial):
+            raise ValueError("战斗详情与本场不一致")
+        if action == "battle-journal":
+            journal = combat_review.checked_journal(detail, trial)
+            uid = int(args["uid"][0]) if "uid" in args else None
+            self.reply(combat_review.journal_page(journal, args.get("q", [""])[0], int(args.get("offset", [0])[0]),
+                                                  int(args.get("level", [0])[0]), uid))
+            return
+        if action == "battle-search" or (action == "battle-detail" and not detail.get("combat") and logs.is_file()):
+            try:
+                side = settings.get("attacker")
+                if side not in ("player", "enemy") or any(k not in trial for k in ("seed", "province", "winner")):
+                    raise ValueError("旧战报缺少攻守方、种子、战场或胜方, 无法核对主机原文")
+                other = "player" if side == "enemy" else "enemy"
+                report = dict(attacker=trial[side], defender=trial[other], seed=trial["seed"], winner=trial["winner"])
+                log = "\n".join(read_battle_log(logs, logs.stat().st_mtime_ns, detail.get("log_sha256")))
+                if action == "battle-search":
+                    lines, first = combat_review.block(log, report, trial["province"])
+                    self.reply(combat_review.search(lines, first, args.get("q", [""])[0], int(args.get("offset", [0])[0])))
+                    return
+                # Index old reports in memory without mutating the cache or the archive.
+                indexed = dict(detail, participants=[dict(row, casts=[]) for row in detail["participants"]])
+                combat_review.enrich(indexed, log, report, trial["province"])
+                detail = indexed
+            except (OSError, EOFError, ValueError, KeyError, IndexError, TypeError) as exc:
+                if action == "battle-search":
+                    raise
+                detail = dict(detail, analysis_warning=str(exc))
         if action == "battle-detail":
             participants = []
             for row in detail["participants"]:
                 metadata = {key: value for key, value in row.items() if key != "events"}
                 participants.append({**metadata, "event_count": len(row["events"])})
-            self.reply({**detail, "participants": participants})
+            public = {k: v for k, v in detail.items() if k not in ("journal", "tracking", "participants")}
+            if detail.get("journal"):
+                try:
+                    public["journal"] = combat_review.statistics(combat_review.checked_journal(detail, trial), participants)
+                except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+                    public["analysis_warning"] = str(exc)
+            self.reply({**public, "participants": participants})
             return
 
         index, offset = int(args["unit"][0]), int(args.get("offset", ["0"])[0])
@@ -594,7 +639,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("日志页码或单位无效")
         timeline = detail["participants"][index]["events"]
         page = timeline[offset:offset + 100]
-        raw = read_battle_log(logs, logs.stat().st_mtime_ns) if page else []
+        raw = read_battle_log(logs, logs.stat().st_mtime_ns, detail.get("log_sha256")) if page else []
         self.reply({"total": len(timeline), "events": [
             {"line": line, "round": round_number, "kind": kind, "text": raw[line - 1].strip()}
             for line, round_number, kind in page
@@ -637,6 +682,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(test_library.describe(directory, active=directory == active))
             elif action == "library":
                 self.reply(turn_archive.catalog(self.server.library()))
+            elif action == "library-battles":
+                self.reply(turn_archive.battle_history(self.server.library(), args["id"][0]))
             elif action == "games":
                 root, _ = save_root(entered_path(args["root"][0]))
                 games = {}
@@ -676,7 +723,10 @@ class Handler(BaseHTTPRequestHandler):
                 job = self.server.job
                 self.reply(job.snapshot(int(args.get("offset", ["0"])[0])) if job
                            else {"events": [], "offset": 0, "done": True})
-            elif action in ("battle-detail", "battle-events", "battle-log"):
+            elif action == "tracking":
+                from . import tracking
+                self.reply(tracking.summarize(self.batch(args.get("batch", [None])[0], allow_active=True)))
+            elif action in ("battle-detail", "battle-events", "battle-log", "battle-search", "battle-journal"):
                 self.read_battle(action, args)
             else:
                 self.failure("未知操作", 404)
@@ -745,6 +795,12 @@ class Handler(BaseHTTPRequestHandler):
                 source = self.sources({"id": data["id"]})[side]
                 self.reply(self.deployment(source, side, [], "player", side == "player"
                                            and not source[1]["archive"], god=data["nation"]))
+            elif action == "refresh-orders":
+                source = self.sources({"id": data["id"]})["player"]
+                if source[1]["archive"]:
+                    raise ValueError("历史回合不读取当前命令")
+                picks = checked_picks(source[1], data["picks"])
+                self.reply(self.deployment(source, "player", picks, "player", True, refresh=True))
             elif action == "roster":
                 side = data["side"]
                 if side not in ("player", "enemy"):

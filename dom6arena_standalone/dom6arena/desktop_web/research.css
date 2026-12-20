@@ -85,6 +85,7 @@
 #research-history th button:hover:not(:disabled) { text-decoration: underline; }
 #research-history th small { display: block; font-weight: 400; }
 #research-history td { min-width: 60px; }
+#research-history td > small:not(.higher):not(.lower) { display: block; color: var(--muted); }
 .research-foot { margin-top: 14px; border-top: 1px solid var(--line); padding: 12px 0; font-size: 13px; }
 .research-foot small { flex: 1 1 360px; font-size: 12px; }
 #research-error:not(:empty) { flex-basis: 100%; overflow-wrap: anywhere; }

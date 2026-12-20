@@ -15,7 +15,7 @@ import struct
 import tempfile
 import uuid
 
-from . import config, gamedata, research, savecrc
+from . import config, gamedata, research, savecrc, trn_parse
 
 _DIGEST = re.compile("[a-f0-9]{64}")
 _FORMATS = {638, 640, 641}
@@ -151,15 +151,36 @@ def _record(root, key):
     return entry, path
 
 
-def _verify(path, key):
-    if not path.is_file() or _sha(path.read_bytes()) != key:
+def _verified_bytes(path, key):
+    data = path.read_bytes() if path.is_file() else None
+    if data is None or _sha(data) != key:
         raise ValueError(f"档案缺失或校验失败，原有文件已保留 {path}")
+    return data
+
+
+def _verify(path, key):
+    _verified_bytes(path, key)
     return path
 
 
 def resolve(root, key):
     _, path = _record(root, key)
     return _verify(path, key)
+
+
+def battle_history(root, key):
+    """Inspect only the selected turn, without registering a source or opening orders."""
+    entry, path = _record(root, key)
+    raw = _verified_bytes(path, key)
+    header = _header(raw, path, key)
+    if header["version"] != 641 or header["status"] == "damaged":
+        raise ValueError("查看战报需要校验通过的格式 641 国家回合")
+    if any(header[k] != entry.get(k) for k in ("campaign", "turn", "nation")):
+        raise ValueError("档案说明与回合不符，请核对原文件")
+    reports, skipped = trn_parse.archived_battles(raw)
+    sides = {r[side] for r in reports for side in ("attacker", "defender")}
+    names = {n: nation.name for n, nation in gamedata.nations().items() if n in sides}
+    return dict(reports=reports, skipped=skipped, nations=names)
 
 
 def _save(conn, root, entry):

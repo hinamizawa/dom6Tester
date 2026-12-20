@@ -59,6 +59,27 @@
 .turn-state.damaged { background: #f0d6ce; color: #81341f; }
 #library-detail { flex: 0 0 324px; overflow-wrap: anywhere; padding: 12px 14px; }
 #library-heading { color: var(--accent); }
+#library-battles { margin-top: 8px; }
+#turn-battles { width: min(900px, calc(100% - 12px)); max-height: 92vh; font-size: 14px; }
+#turn-battles .battle-header { margin-bottom: 12px; }
+#turn-battles-title { color: var(--accent); overflow-wrap: anywhere; }
+#turn-battles-view { flex: 3 1 330px; min-width: 0; }
+#turn-battles-search { flex: 1 1 150px; min-width: 0; }
+#turn-battles-status { margin-block: 10px; font-size: 13px; }
+#turn-battles-list { max-height: 55vh; overflow: auto; margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+#turn-battles-list article {
+  display: grid; grid-template-columns: 1fr 1.5fr 1.5fr 1fr; gap: 10px; overflow-wrap: anywhere;
+  padding: 10px; border-top: 1px solid var(--line); line-height: 1.6;
+}
+#turn-battles-list article:nth-child(odd) { background: #fdfbf3; }
+#turn-battles-list strong { display: block; color: var(--accent); }
+#turn-battles small { display: block; font-size: 12px; color: var(--muted); }
+@media (max-width: 700px) {
+  #turn-battles-list article { grid-template-columns: 1fr 1fr; }
+  #turn-battles-list strong { font-size: 13px; }
+  #turn-battles-list article > :first-child { grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; }
+  #turn-battles-list article > :last-child { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px; }
+}
 #library-detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 5px 10px; font-size: 12px; margin-block: 10px; }
 #library-detail dt { color: var(--muted); }
 #library-detail dd { margin: 0; }

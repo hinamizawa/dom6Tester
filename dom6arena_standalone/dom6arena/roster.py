@@ -224,7 +224,22 @@ def records(raw, pick, orders=None):
     raise ValueError("未知的部队来源")
 
 
-def describe(raw, pick, orders=None):
+def strategic_order(com, province, planes):
+    """Only a paired pending commander can identify a current strategic order."""
+    if com.get("script_source") != "orders":
+        return None
+    tail = com["tail"]
+    code = tail[build.T_ORDER]
+    result = {"code": code}
+    # Stationary orders can leave stale or unrelated values in this field.
+    if code in (1, 2, 46):
+        target, = struct.unpack_from("<i", tail, build.T_PROV)
+        if target != province and target > 0 and any(lo <= target <= hi for lo, hi in planes):
+            result["destination"] = target
+    return result
+
+
+def describe(raw, pick, orders=None, *, planes=()):
     """Public entries contain no raw records or command bytes."""
     from . import equipment
     result = []
@@ -235,6 +250,9 @@ def describe(raw, pick, orders=None):
         state = row.get("spec", {}).get("state")
         if state is not None:
             public["health"] = dict(hp=state.hp, xp=state.xp, conditions=unit_state.condition_labels(state))
+            if row["commander"] and (kind := gamedata.units().get(row["id"])):
+                public["health"].update(stars=unit_state.experience_level(state.xp),
+                                        leadership=unit_state.leadership(kind.leader, state.xp, kind.command))
         com = row.get("com")
         if row.get("uid") is not None and com:
             tail = com["tail"]
@@ -242,6 +260,8 @@ def describe(raw, pick, orders=None):
             public["gems"] = list(tail[141:150])
             public["paths"] = list(tail[build.T_PATHS:build.T_PATHS + 10])
             public["script"] = battle_scripts.describe(com)
+            if orders and pick["kind"] == "own":
+                public["order"] = strategic_order(com, pick["province"], planes)
             # Zero and special actions are not blank orders. A commander
             # with a stance but no named spells still has a battle order.
             public["idle"] = (tail[build.T_SQUAD_LAYOUT + 22] == 0

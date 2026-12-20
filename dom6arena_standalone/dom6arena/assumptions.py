@@ -4,7 +4,8 @@ from collections import Counter
 from pathlib import Path
 import struct
 
-from . import gamedata, moddata, savecrc, trn_parse
+from . import gamedata, moddata, savecrc, trn_parse, unit_state
+from .trial_errors import notice
 
 EMPTY = 0xFFFFFFFF
 LIMIT = 5000
@@ -118,9 +119,8 @@ def override(entries: list, changes: dict) -> None:
 def assign(raw, table, slots, specs, commanders, splices, model, attacking, *, warn=None):
     """Form squads from synthetic troops before hosting the preparation turn.
 
-    Preserve all existing squads. An attacking army needs enough spare leadership
-    and a free squad slot. The host has the last word and we check the
-    actual deployment again before combat.
+    Preserve existing squads. Use spare slots for new formations where
+    possible. Loose reinforcements can still deploy with the attacking army.
     """
     from .arena_build import COM_BODY, COM_TAIL
 
@@ -145,8 +145,10 @@ def assign(raw, table, slots, specs, commanders, splices, model, attacking, *, w
         free = [k for k, sid in enumerate(groups) if sid == EMPTY]
         if not free:
             continue
-        kind, = struct.unpack_from('<H', raw, base + (uid - 1) * stride + 32)
-        capacity = gamedata.units()[kind].leader - sum(sizes[sid] for sid in groups)
+        # Use this arena slot after transplantation, never the donor's XP.
+        kind, xp = struct.unpack_from('<H6xH', raw, base + (uid - 1) * stride + 32)
+        unit = gamedata.units()[kind]
+        capacity = unit_state.leadership(unit.leader, xp, unit.command) - sum(sizes[sid] for sid in set(groups))
         if capacity <= 0:
             continue
         next_squad += 1
@@ -162,10 +164,7 @@ def assign(raw, table, slots, specs, commanders, splices, model, attacking, *, w
         if not members:
             break
     if members:
-        message = f'进攻方缺少能带领新增或侦察部队的指挥官或空闲编队, 尚有 {len(members)} 人未编队'
-        if warn is None:
-            raise ValueError(message)
-        warn(message)
+        (warn or notice)(f'新增或侦察部队中有 {len(members)} 人未编队, 自动进攻时将尝试随军出战')
     # Keep the generated orders and the world in sync without re-encoding names.
     for i, (start, end, record) in enumerate(splices):
         uid, = struct.unpack_from('<I', record, -COM_BODY)
@@ -179,9 +178,10 @@ def assign(raw, table, slots, specs, commanders, splices, model, attacking, *, w
         raise ValueError('新增编队无法与指挥官匹配')
 
 
-def verify_deployed(model, moved):
-    if model['troop_uids'].keys() - moved:
-        raise ValueError('部分新增或侦察部队未能出战, 请检查统率力和编队')
+def verify_deployed(model, moved, *, warn=notice):
+    missing = model['troop_uids'].keys() - moved
+    if missing:
+        warn(f'新增或侦察部队中有 {len(missing)} 人未能出战, 按实际名单继续')
     model['deployed_mages'] = len(moved.intersection(model['mage_uids']))
 
 

@@ -126,6 +126,20 @@ class TroopSelectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             roster.fingerprint(dict(report, phase="after"), self.digest)
 
+    def test_report_only_matchup_ignores_changes_to_unrelated_primary_orders(self):
+        report = dict(self.pick, kind="battle", seq=1, seed=34, copy="attacker")
+        report["rosterHash"] = roster.fingerprint(report, self.digest)
+        req = dict(player={"picks": [report]}, enemy={}, use_orders=True)
+        query = dict(hash=self.digest, planes=[(1, 7)], describe=report, use_orders=True)
+        with patch.object(backend, "map_assets", return_value=[]), patch.object(backend, "source_mods", return_value=[]), \
+                patch.object(backend, "paired_orders", side_effect=AssertionError("irrelevant pending orders")), \
+                patch.object(deployment.moddata, "apply"), patch.object(deployment, "roster") as editor:
+            editor.describe.return_value = []
+            deployment.preview(self.turn, query)
+            hashes = backend.stage_inputs(req, self.turn, self.turn, self.root, None)
+        self.assertFalse(req["use_orders"])
+        self.assertNotIn(str(self.turn.with_suffix(".2h")), hashes)
+
     def test_fingerprint_tracks_the_correct_turn_when_filenames_match(self):
         old = self.root / "old" / self.turn.name
         old.parent.mkdir()
@@ -238,6 +252,15 @@ class TroopSelectionTests(unittest.TestCase):
             self.assertEqual(len(warnings), 2)
             self.assertEqual([struct.unpack_from("<H", world.read_bytes(), i * build.STRIDE + 36)[0]
                               for i in range(5)], [3, 3, 3, 4, 4])
+            # A loose reinforcement can attack. A stale type, an unrequested
+            # rider and a placeholder cannot be silently substituted for it.
+            world.write_bytes(raw)
+            warnings = []
+            self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, [1],
+                                            reinforcements={2: 42, 3: 33, 4: 33, 5: 33, 9: 33},
+                                            warn=warnings.append), ({1, 4}, 1, 3))
+            self.assertEqual(len(warnings), 1)
+            self.assertIn('1 名新增', warnings[0])
 
     def test_filtered_ordinary_pretender_leads_its_squad_after_renumbering(self):
         # Choosing a god's province and removing a soldier selects the god
