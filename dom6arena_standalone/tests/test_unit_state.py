@@ -76,7 +76,7 @@ class UnitStateTests(unittest.TestCase):
         specs = [dict(type=172), dict(type=172, hp=9, xp=23)]
         world = bytearray().join(injured(i) for i in range(1, 12))
         # An unrelated effect on the borrowed body must not reach an anonymous replacement.
-        struct.pack_into('<H', world, build.STRIDE + 46, 604)
+        struct.pack_into('<H', world, build.STRIDE + 46, 1901)
         struct.pack_into('<q', world, build.STRIDE + 101, -2)
         _, used, _ = build._write_nation_army(world, 0, build.STRIDE, 11, 14, specs, 4)
         plan = unit_state.bind(world, 0, build.STRIDE, [(14, used[1:], specs)], [])
@@ -194,14 +194,20 @@ class UnitStateTests(unittest.TestCase):
             self.assertEqual(spec['state'], unit_state.read(prior, 0))
         self.assertEqual(after['spec']['state'], unit_state.read(injured(51), 0))
 
-    def test_god_keeps_dominion_hp_and_recovers_age_xp_and_kills(self):
+    def test_preparation_cannot_heal_a_wounded_god_or_replace_selected_hp(self):
         god = injured(61)
         world = bytearray().join(body(i, 93) for i in range(1, 12))
         struct.pack_into('<H', world, 40, 71)
         entry = dict(type=33, spec=dict(state=unit_state.read(god, 0)))
         plan = unit_state.bind(world, 0, 173, [], [(14, 0, entry)])
-        unit_state.restore(world, plan, turn=False)
-        self.assertEqual(unit_state.read(world, 0), entry['spec']['state']._replace(hp=93))
+        original = entry['spec']['state']
+        for prepared in (93, original.hp, 1):
+            struct.pack_into('<H', world, 34, prepared)
+            warnings = []
+            unit_state.restore(world, plan, turn=False, warn=warnings.append)
+            self.assertEqual(bool(warnings), prepared != original.hp)
+            self.assertEqual(plan[1].state, original)
+            self.assertEqual(unit_state.read(world, 0), original)
 
     def test_prepared_checks_require_owner_view_and_account_for_gear_once(self):
         original = unit_state.read(injured(1), 0)

@@ -821,11 +821,11 @@ def _looks_like_record(raw: bytes, pos: int, *, paired=False) -> bool:
         return False
     typ, hp = struct.unpack_from("<HH", raw, pos + 36)
     here, origin = struct.unpack_from("<HH", raw, pos + 40)
-    # No hp bound: damaged or high-hp units (222, 260) are real records, and
-    # the type/province/origin checks already filter out false matches.
+    # A paired order must match a current UID, nation and type below. Its
+    # origin is metadata, just as in the bounded current unit table.
     return (typ in VALID_UNITS and hp > 0
             and 1 <= here <= _province_max
-            and (1 <= origin <= _province_max or origin == 0xfffe))
+            and (paired or 1 <= origin <= _province_max or origin == 0xfffe))
 
 
 def vcr_ranges(raw: bytes) -> list[tuple[int, int]]:
@@ -949,7 +949,7 @@ def order_squads(raw, orders):
     if binary_records.current(raw) is not None:
         identities = {r['uid']: (r['nation'], r['type']) for r in current_unit_records(raw)}
     return {r['uid']: struct.unpack_from('<I', orders, r['pos'] + 32)[0]
-            for r in unit_records(orders, identities=identities)}
+            for r in unit_records(orders, exclude=vcr_ranges(orders), identities=identities)}
 
 
 def province_units(raw: bytes, province: int, nation: int | None = None,

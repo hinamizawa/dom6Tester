@@ -9,6 +9,8 @@ _KEYS = struct.Struct('<10H')
 _VALUES = struct.Struct('<10q')
 _PERSONAL = frozenset((
     261,  # Horror Mark
+    310,  # temporary command block, paired with the saved order below
+    604,  # previous order code, including zero (6.40, RVA 0x1750b5)
     654,  # remaining Blessing of the God-slayer
     800,  # lost arms
     802,  # lost eyes

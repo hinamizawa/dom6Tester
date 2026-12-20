@@ -374,107 +374,74 @@ def _random_pretender(nation: gamedata.Nation, rng: random.Random) -> int:
 
 
 # --------------------------------------------------------------------------
-# pretender name: the same string lives in three places
-#   blurb        [20 x ff][name][0x4f][params..][f4 01 00 00]
-#   name record  [u32][name][0x4f][u32 instance id][20 x ff]
-#   design rec   ...<u32 n><vals>[name][0x4f][4f 4f]
-# --------------------------------------------------------------------------
-def _blurb_owner_distance(buf: bytes, pos: int, nation: int,
-                          window: int) -> int | None:
-    """Distance of the nearest u32 equal to ``nation`` around a blurb.
-
-    A god blurb sits inside a repeated per-player block whose nearest nation
-    tag (verified on a two-human hotseat save: a u32 nation id 618 bytes in
-    front of the blurb) names the block's owner.  The other player's tag is a
-    whole block away, so within half a block the nearest tag is unambiguous.
-    """
-    needle = struct.pack('<I', nation)
-    best: int | None = None
-    lo, hi = max(0, pos - window), min(len(buf) - 4, pos + window)
-    p = lo
-    while p <= hi:
-        j = buf.find(needle, p, hi + 4)
-        if j < 0:
-            break
-        d = abs(j - pos)
-        if best is None or d < best:
-            best = d
-        p = j + 1
-    return best
-
-
-def _god_slots(buf: bytes, name: str, nation: int | None = None,
-               uid_nation: dict[int, int] | None = None) -> dict[str, int]:
-    """Offsets of the three encodings of the pretender name.
-
-    blurb        preceded by 20 x ff   (name, design block, ... menu blurb)
-    name_record  followed by u32 id then 20 x ff   (the commander record)
-    design       inside the nation design array; a design record ends with two
-                 more XOR names (hero / prophet, usually empty), so the
-                 ``4f 4f`` tail only marks a record whose extra names are
-                 both blank and is kept as a fallback
-
-    A freshly forged hotseat arena gives BOTH gods the same placeholder name,
-    so plain "first occurrence" matching attaches the player's transplanted
-    god to the enemy's slot (and vice versa).  When ``nation`` is given the
-    name record is chosen by the nation of the unit id behind it
-    (``uid_nation``: unit id -> nation) and the blurb by the nearest nation
-    tag inside its per-player block.  Without the hints the old first-match
-    behaviour applies (source saves carry a single copy of each god name).
-    """
-    try:
-        arr_start, arr_end, _ = _design_array(buf)
-    except ValueError:
-        arr_start = arr_end = -1
+# The nation design, the player blurb and the live commander are distinct.
+# Only the commander holds the individual's current paths and orders.
+def _god_blurb(buf: bytes, name: str, nation: int) -> int | None:
+    """Locate the current per-player block, even for identically named gods."""
+    if not name:
+        return None
+    end = buf.find(trn_parse.VCR_MAGIC)
+    end = len(buf) if end < 0 else end
     pat = _enc(name) + b'\x4f'
-    blurbs: list[int] = []
-    name_records: list[tuple[int, int]] = []      # (offset, unit id)
-    found_design: int | None = None
-    pos = buf.find(pat)
-    while pos >= 0:
-        after = buf[pos + len(pat):pos + len(pat) + 24]
-        if arr_start <= pos < arr_end:
-            if found_design is None:
-                found_design = pos
-        elif after[:2] == b'\x4f\x4f':
-            if found_design is None:
-                found_design = pos
-        elif buf[pos - 20:pos] == b'\xff' * 20:
-            blurbs.append(pos)
-        elif after[4:24] == b'\xff' * 20:
-            uid = struct.unpack_from('<I', after)[0]
-            name_records.append((pos, uid))
-        pos = buf.find(pat, pos + 1)
-
-    found: dict[str, int] = {}
-    if found_design is not None:
-        found['design'] = found_design
-    if blurbs:
-        choice = blurbs[0]
-        if nation is not None and len(blurbs) > 1:
-            # The name terminator 0x4f can look like nation 79. Prefer the
-            # actual owner field over a coincidental integer near the name.
-            tagged = [b for b in blurbs if b >= 618
-                      and struct.unpack_from('<I', buf, b - 618)[0] == nation]
-            gaps = [b - a for a, b in zip(blurbs, blurbs[1:]) if b > a]
-            window = min(gaps) // 2 if gaps else 1900
-            ranked = [(d, b) for b in blurbs
-                      if (d := _blurb_owner_distance(buf, b, nation,
-                                                     window)) is not None]
-            if len(tagged) == 1:
-                choice = tagged[0]
-            elif ranked:
-                choice = min(ranked)[1]
-        found['blurb'] = choice
-    if name_records:
-        choice = name_records[0][0]
-        if nation is not None and uid_nation:
-            owned = [o for o, uid in name_records
-                     if uid_nation.get(uid) == nation]
-            if owned:
-                choice = owned[0]
-        found['name_record'] = choice
+    pos = 618
+    found = None
+    while (at := buf.find(pat, pos, end)) >= 0:
+        pos = at + 1
+        if (buf[at - 20:at] == b'\xff' * 20
+                and struct.unpack_from('<I', buf, at - 618)[0] == nation):
+            if found is not None:
+                return None
+            found = at
     return found
+
+
+def _marked_god(buf: bytes, nation: int, *, turn: bool) -> tuple[int, int] | None:
+    """Return the unique current marked (UID, offset), never a VCR or text hit."""
+    if turn:
+        tables = binary_records.current(buf)
+        if tables is None:
+            return None
+        units = tables.units.items()
+    else:
+        table = _ftherlnd_unit_table(buf)
+        if not table:
+            return None
+        base, stride, count = table
+        units = ((k + 1, base + k * stride) for k in range(count))
+    hits = [(uid, off) for uid, off in units if _is_god_record(buf, off)
+            and struct.unpack_from('<H', buf, off + 64)[0] == nation]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _source_god_type(raw: bytes, nation: int, name: str, chassis, orders=None) -> int | None:
+    """An order or a namesake cannot change the current national chassis."""
+    if binary_records.current(raw) is not None:
+        unit = _marked_god(raw, nation, turn=True)
+        return struct.unpack_from('<H', raw, unit[1] + 32)[0] if unit else None
+    return (trn_parse.pretender_type(raw, name, chassis=chassis)
+            or (trn_parse.pretender_type(orders, name, chassis=chassis) if orders else None))
+
+
+def _god_slots(buf: bytes, name: str, nation: int) -> dict[str, int]:
+    """Locate only this nation's named fields. Squad IDs are unrestricted."""
+    slots = {}
+    blurb = _god_blurb(buf, name, nation)
+    if blurb is not None:
+        slots['blurb'] = blurb
+    turn = binary_records.national(buf)
+    unit = _marked_god(buf, nation, turn=turn)
+    if unit is None:
+        return slots
+    uid, _ = unit
+    if turn:
+        com = binary_records.current(buf).commander(buf, uid)
+        if com and com['name'] == name:
+            slots['name_record'] = com['start'] + 4
+    else:
+        com = _find_com(buf, *_ftherlnd_unit_table(buf), uid)
+        if com and com[3] == name:
+            slots['name_record'] = com[1] + 4
+    return slots
 
 
 def _ftherlnd_unit_table(buf: bytes) -> tuple[int, int, int] | None:
@@ -590,232 +557,62 @@ def _roster_god(records, chassis):
     return next((r for r in records if r and 'real_god' not in r and r['type'] in chassis), None)
 
 
-def _path_vector(buf: bytes, name: str, nation: int | None = None) -> bytes:
-    """The 9 byte magic-path vector stored right after a pretender's blurb.
-
-    A save can hold several occurrences of the name behind a run of ff, e.g. a
-    placeholder whose bytes are all zero; only the real blurb carries the
-    path vector, so prefer the first candidate that is not all zero.
-    """
-    if not name:
+def _path_vector(buf: bytes, name: str, nation: int) -> bytes:
+    """The original design can differ from the current commander's paths."""
+    pos = _god_blurb(buf, name, nation)
+    if pos is None:
         return b''
-    pat = _enc(name) + b'\x4f'
-    fallback = b''
-    pos = buf.find(pat)
-    while pos >= 0:
-        if buf[pos - 20:pos] == b'\xff' * 20:
-            vec = buf[pos + len(pat):pos + len(pat) + 9]
-            if nation and pos >= 618 and struct.unpack_from('<I', buf, pos - 618)[0] == nation:
-                return vec
-            if not fallback or (len(vec) == 9 and any(vec) and not any(fallback)):
-                fallback = vec
-        pos = buf.find(pat, pos + 1)
-    return fallback
+    start = pos + len(_enc(name)) + 1
+    return buf[start:start + 9]
 
 
 def _copy_pretender(raw: bytearray, src: bytes, old: str, new: str,
-                    nation: int | None = None,
-                    uid_nation: dict[int, int] | None = None) -> bytearray:
-    """Replace ONE nation's arena pretender (``old``) with the source one.
+                    nation: int) -> bytearray:
+    """Update only the named blurb and commander name, in descending offset order.
 
-    Both hotseat gods start life under the same placeholder name, so every
-    slot is attributed to ``nation`` first: the blurb via its per-player
-    block's nation tag, the commander name record via the nation of the unit
-    id behind it.  Without that attribution the source name would be pasted
-    onto the enemy god (observed: host "has god Bebel" on nation 12).
+    The design array is swapped separately. The selected commander record
+    supplies the actual loadout, even when its paths differ from the design.
+    No sequence of path levels or empty orders identifies a record.
     """
-    old_bytes = bytes(raw)
-    old_slots = _god_slots(old_bytes, old, nation=nation,
-                           uid_nation=uid_nation)
-    new_slots = _god_slots(src, new, nation, _uid_nation_map(src))
-    for slot in ('blurb', 'name_record'):
-        if slot not in old_slots or slot not in new_slots:
-            raise ValueError(f'pretender {slot} not found (old={old}, new={new})')
-    if ('design' in old_slots) != ('design' in new_slots):
-        raise ValueError('design slot mismatch between saves')
-    old_design = old_bytes[old_slots['blurb'] + len(old) + 1:][:8]
-    new_design = src[new_slots['blurb'] + len(new) + 1:][:8]
-    if len(old_design) != 8 or len(new_design) != 8:
-        raise ValueError('pretender blurb too short')
-
-    # 1. blurb: variable name length -> whole chunk replacement
-    o, n = old_slots['blurb'], new_slots['blurb']
-    oend = o + len(old) + CHUNK_TAIL
-    nend = n + len(new) + CHUNK_TAIL
-    if old_bytes[oend:oend + 4] != b'\xf4\x01\x00\x00' or src[nend:nend + 4] != b'\xf4\x01\x00\x00':
-        raise ValueError('pretender blurb layout unexpected')
-    raw = bytearray(old_bytes[:o] + src[n:nend] + old_bytes[oend:])
-
-    # 2. name record (the host prints this name in "has god ..."): the
-    #    enemy placeholder of the same name must stay untouched, so the
-    #    record is re-located by its unit id's nation, not by first match.
-    o = _god_slots(bytes(raw), old, nation=nation,
-                   uid_nation=uid_nation)['name_record']
-    raw = bytearray(bytes(raw)[:o] + _enc(new) + b'\x4f'
-                    + bytes(raw)[o + len(old) + 1:])
-
-    # 3. the live design block inside that same record: the game reads this
-    #    one, and it sits behind a run of 10 x ff + 7 x 00 + one marker byte.
-    #    Some saves (.trn-only hotseat) don't carry this pattern — step 1+2
-    #    (blurb + name record) still give the client its visible name, and
-    #    the design-array swap (in _transplant) provides paths/bless/scales.
-    rec = _god_slots(bytes(raw), new, nation=nation,
-                     uid_nation=uid_nation)['name_record']
-    try:
-        s_start, s_end = _live_block(src, new_slots['name_record'], new_design)
-        d_start, d_end = _live_block(bytes(raw), rec, old_design)
-    except ValueError:
-        print('    (no live design block in source — design array swap '
-              'handles paths/bless/scales)')
-        return raw
-    span = s_end - s_start
-    raw[d_start:d_start + span] = src[s_start:s_end]
-    if d_end > d_start + span:
-        raw[d_start + span:d_end] = b'\x00' * (d_end - d_start - span)
+    slots = _god_slots(bytes(raw), old, nation)
+    old_size = len(_enc(old))
+    encoded = _enc(new)
+    for field, pos in sorted(slots.items(), key=lambda item: item[1], reverse=True):
+        if field == 'blurb':
+            source = _god_blurb(src, new, nation)
+            if source is not None:
+                end = pos + old_size + CHUNK_TAIL
+                src_end = source + len(encoded) + CHUNK_TAIL
+                marker = b'\xf4\x01\x00\x00'
+                if raw[end:end + 4] == src[src_end:src_end + 4] == marker:
+                    raw[pos:end] = src[source:src_end]
+                    continue
+                notice(f'国家 {nation} 的神明简介边界不明, 仅更新名称和独立设计记录.')
+        raw[pos:pos + old_size] = encoded
     return raw
 
 
-def _rename_god_in_place(buf: bytearray, nation: int, old: str, new: str,
-                         uid_nation: dict[int, int]) -> bytearray:
-    """Rename one nation's arena pretender from ``old`` to ``new`` in place.
-
-    Fallback for when the source save does not expose this god's blurb /
-    commander record (an enemy god seen only through its own turn file
-    carries no blurb in the player's view, so ``_copy_pretender`` has nothing
-    to copy).  The design array swap already gives the pretender the source
-    name, but the engine links a design to its god by the commander name
-    record -- if that still holds the forged placeholder name the design
-    (and its incarnate bless) is never applied.  Only the name bytes are
-    rewritten; the blurb design bytes and the name record's unit id stay
-    intact, so no source buffer is needed.
-    """
-    if not old or old == new:
-        return buf
-    data = bytes(buf)
-    old_slots = _god_slots(data, old, nation=nation, uid_nation=uid_nation)
-    if 'name_record' not in old_slots:
-        return buf
-    # 1. commander name record (the engine links the design by this name)
-    o = old_slots['name_record']
-    buf = bytearray(data[:o] + _enc(new) + b'\x4f' + data[o + len(old) + 1:])
-    # 2. blurb (menu text) -- keep it consistent when the arena has one
-    data = bytes(buf)
-    b_slots = _god_slots(data, old, nation=nation, uid_nation=uid_nation)
-    if 'blurb' in b_slots:
-        o = b_slots['blurb']
-        buf = bytearray(data[:o] + _enc(new) + data[o + len(old):])
-    return buf
-
-
-def _live_block(buf: bytes, rec_pos: int, design: bytes) -> tuple[int, int]:
-    """(start, end) of a design block copy stored in the pretender record.
-
-    Layout: 10 x ff, 7 x 00, marker byte, 8 design bytes, up to 4 trailing
-    nonzero bytes.  The 20 x ff field right after the name must not be
-    mistaken for the anchor, hence the "not inside a longer ff run" test.
-    """
-    anchor = buf.find(b'\xff' * 10, rec_pos)
-    while anchor >= 0:
-        if (buf[anchor - 1:anchor] != b'\xff'
-                and buf[anchor + 10:anchor + 17] == b'\x00' * 7
-                and buf[anchor + 18:anchor + 26] == design):
-            break
-        anchor = buf.find(b'\xff' * 10, anchor + 1)
-    if anchor < 0:
-        raise ValueError(f'design block {design.hex(" ")} anchor not found')
-
-    start, end = anchor + 10, anchor + 26
-    while end < len(buf) and buf[end] and end < anchor + 30:
-        end += 1
-    return start, end
-
-
-def _retag_trn_god(buf: bytearray, god_name: str, god_type: int,
-                   nation: int, uid_nation=None) -> int:
-    """Set the pretender's unit type inside a .trn.
-
-    The client draws the pretender from its unit record in the turn file, and
-    a turn written when the arena was created still holds the chassis of the
-    forged god file (a placeholder), even though ftherlnd was given the
-    source chassis.  The god's unit id sits behind its name record; every
-    copy of that record is retagged.
-
-    The unit id alone does not identify the record: a province intel block in
-    the file header can alias a unit record (its dword happens to equal the
-    god's unit id and the following bytes look like valid type/hp/province
-    fields), and retagging it to the god chassis makes the client abort with
-    ``getland: bad owner``.  Only the real unit record also carries the god's
-    own nation, so hits are filtered on the nation field as well.
-
-    Returns the number of records changed.
-    """
-    if not god_name or not god_type:
+def _retag_trn_god(buf: bytearray, god_type: int, nation: int) -> int:
+    """Synchronize only the current marked god's type and chassis in a generated turn."""
+    unit = _marked_god(buf, nation, turn=True)
+    if unit is None or not god_type:
         return 0
-    slot = _god_slots(bytes(buf), god_name, nation, uid_nation).get('name_record')
-    if slot is None:
+    _, off = unit
+    struct.pack_into('<H', buf, off + 32, god_type)
+    struct.pack_into('<I', buf, off + 85, god_type)
+    return 1
+
+
+def _force_pretender_alive(buf: bytearray, nation: int, *, trn: bool) -> int:
+    """Apply the arena's incarnate setting to the current marked body only."""
+    unit = _marked_god(buf, nation, turn=trn)
+    if unit is None:
         return 0
-    uid_pos = slot + len(_enc(god_name)) + 1
-    if uid_pos + 4 > len(buf):
+    _, off = unit
+    if struct.unpack_from('<h', buf, off + 66)[0] == -1:
         return 0
-    uid = struct.unpack_from('<I', buf, uid_pos)[0]
-    if not 1 <= uid < 10_000_000:
-        return 0
-    data = bytes(buf)
-    hits = [pos for pos in range(len(data))
-            if trn_parse._looks_like_record(data, pos)
-            and struct.unpack_from('<I', data, pos + 4)[0] == uid
-            and struct.unpack_from('<H', data, pos + 68)[0] == nation]
-    for pos in hits:
-        struct.pack_into('<H', buf, pos + 36, god_type)
-        # .trn +89 == ftherlnd +85: the god's own chassis.  Keep it in step
-        # with the type so the client sees a god whose chassis matches its
-        # design (the forged .2h submission left the placeholder here).
-        struct.pack_into('<I', buf, pos + 89, god_type)
-    return len(hits)
-
-
-def _force_pretender_alive(buf: bytearray, nation: int, god_name: str,
-                           trn: bool, uid_nation=None) -> int:
-    """Mark this nation's pretender alive so incarnate blesses stay active.
-
-    Incarnate-only blesses are inactive "while the pretender is dead" (the
-    engine stores the alive state at +66: ``-1`` alive, a positive value once
-    it has died).  A replay of a battle in which the god died would otherwise
-    lose Awe/Fear.  This rewrites that field to ``-1`` so the pretender counts
-    as present on the map again.  ``trn`` selects the per-turn layout (fields
-    sit 4 bytes after the record start, exactly like ``_retag_trn_god``).
-
-    Returns the number of records changed.
-    """
-    data = bytes(buf)
-    changed = 0
-    if trn:
-        slot = _god_slots(data, god_name, nation, uid_nation).get('name_record')
-        if slot is None:
-            return 0
-        uid_pos = slot + len(_enc(god_name)) + 1
-        if uid_pos + 4 > len(data):
-            return 0
-        uid = struct.unpack_from('<I', data, uid_pos)[0]
-        if not 1 <= uid < 10_000_000:
-            return 0
-        for pos in range(len(data)):
-            if (trn_parse._looks_like_record(data, pos)
-                    and struct.unpack_from('<I', data, pos + 4)[0] == uid
-                    and struct.unpack_from('<H', data, pos + 68)[0] == nation
-                    and struct.unpack_from('<h', data, pos + 70)[0] != -1):
-                struct.pack_into('<h', buf, pos + 70, -1)
-                changed += 1
-    else:
-        base, stride, count = _ftherlnd_unit_table(data)
-        for k in range(count):
-            o = base + k * stride
-            if (struct.unpack_from('<H', data, o + 42)[0] == 0x27c
-                    and struct.unpack_from('<H', data, o + 64)[0] == nation
-                    and struct.unpack_from('<h', data, o + 66)[0] != -1):
-                struct.pack_into('<h', buf, o + 66, -1)
-                changed += 1
-    return changed
+    struct.pack_into('<h', buf, off + 66, -1)
+    return 1
 
 
 # --------------------------------------------------------------------------
@@ -954,7 +751,7 @@ def _trn_commander(raw: bytes, uid: int) -> dict | None:
     return None
 
 
-def _restore_spell_scripts(buf: bytearray, scripts: dict[int, bytes]) -> int:
+def _restore_spell_scripts(buf: bytearray, scripts: dict[int, bytes], *, world=False) -> int:
     """Restore the five personal spell slots by arena unit id.
 
     The first host can reject and clear a legal scripted spell while the new
@@ -964,14 +761,27 @@ def _restore_spell_scripts(buf: bytearray, scripts: dict[int, bytes]) -> int:
     squad layouts, squad orders, equipment and every other field stay as the
     engine wrote them.
     """
+    if not scripts:
+        return 0
+    table = _ftherlnd_unit_table(buf) if world else binary_records.current(buf)
+    if not table:
+        notice('无法确认测试局的指挥官表, 保留引擎写入的施法脚本.')
+        return 0
     restored = 0
     for uid, script in scripts.items():
         if len(script) != T_SPELL_SCRIPTS_END - T_SPELL_SCRIPTS:
             continue
-        com = _trn_commander(buf, uid)
-        if com is None:
-            continue
-        pos = com['end'] - COM_TAIL + T_SPELL_SCRIPTS
+        if world:
+            record = _find_com(buf, *table, uid)
+            if not record:
+                continue
+            body = record[2]
+        else:
+            record = table.commanders.get(uid)
+            if not record:
+                continue
+            body = record[1]
+        pos = body + 24 + T_SPELL_SCRIPTS
         if buf[pos:pos + len(script)] != script:
             buf[pos:pos + len(script)] = script
             restored += 1
@@ -1157,9 +967,9 @@ def _squad_slots(groups: list[tuple[int, list[int], int | None]],
 
     Slot 0 is the bodyguard slot.  It keeps a source squad that already used
     it, but an additional squad only goes there when all five slots are
-    needed; in that case the smallest squad is used to avoid the host's
-    bodyguard-size cap.  Other additional squads fill free slots 1..4 in
-    their original order.
+    needed. Choose the smallest unassigned group for that slot, without
+    moving an existing formation or its indexed orders. Other additional
+    squads fill free slots 1..4 in their original order.
     """
     empty = 0xFFFFFFFF
     slots = [empty] * 5
@@ -1178,12 +988,9 @@ def _squad_slots(groups: list[tuple[int, list[int], int | None]],
         else:
             pending.append((sid, size))
     if len(entries) == 5 and slots[0] == empty:
-        bodyguard = min(entries, key=lambda entry: entry[1])[0]
-        if bodyguard in slots:
-            slots[slots.index(bodyguard)] = empty
-        else:
-            pending = [entry for entry in pending if entry[0] != bodyguard]
-        slots[0] = bodyguard
+        bodyguard = min(pending, key=lambda entry: entry[1])
+        pending.remove(bodyguard)
+        slots[0] = bodyguard[0]
     free = [i for i in range(1, 5) if slots[i] == empty]
     if len(pending) > len(free):
         raise ValueError('could not preserve commander squad slots')
@@ -5290,11 +5097,6 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     print(f'NOTE: {backup.name} refreshed from the new ftherlnd')
     shutil.copyfile(backup, ft)
     raw = bytearray(ft.read_bytes())
-    # World unit-id -> nation of THIS arena game, read once from the fresh
-    # ftherlnd and reused for every turn-file transplant (turn-0 .trn files
-    # cannot produce this map themselves).
-    arena_uid_nation = _uid_nation_map(bytes(raw))
-
     # ---- transplant the player's pretender; give the enemy its bless -----
     enemy_rec = None if enemy_cfg.get('_independent') else _design_for_or_none(enemy_raw, enemy_nation.id)
     if enemy_rec and not all(v < BLESS_COUNT for v in enemy_rec['vals']):
@@ -5341,9 +5143,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     patch_design: dict[int, bytes] = {}
     if enemy_rec and (enemy_rec['extras'] or enemy_rec['vals']):
         patch_design[enemy_nation.id] = enemy_raw[enemy_rec['pos']:enemy_rec['end']]
-    # Nation -> the save its transplanted pretender is read from: the player
-    # from save A, a cross-save enemy from save B.  The god's blurb, com
-    # record and path vector are looked up in that file.
+    # Resolve each blurb from its own source, including cross-save enemies.
     pretender_raw: dict[int, bytes] = {own_nation: src_raw}
     if enemy_dir is not None:
         pretender_raw[enemy_nation.id] = enemy_raw
@@ -5355,52 +5155,14 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         enemy_nation.id: incarnate_bless_mode(enemy_cfg),
     }
 
-    def _transplant(buf: bytearray,
-                    uid_nation: dict[int, int] | None = None) -> bytearray:
-        """Replace both pretenders' designs inside ``buf``.
-
-        The pretender is stored three times per nation: a blurb, a commander
-        record holding a live design block, and the nation design array.  The
-        client shows the copy in the ``.trn`` of the turn, so ``buf`` may be
-        either ftherlnd or a turn file.  A record can hold a second design
-        block that the name/record pass does not reach; the last sweep rewrites
-        every remaining copy of the old 9 byte path vector.
-
-        ``uid_nation`` is the world unit-id -> nation map, taken from the
-        arena ftherlnd and reused for every turn file: a turn-0 .trn omits
-        or mis-stamps the god records, so deriving it from such a buffer
-        would attribute both placeholder gods to the wrong nation.
-        """
-        # Both hotseat gods can share one forged placeholder name, so every
-        # slot is attributed to ITS nation: unit id -> nation from the unit
-        # table (ftherlnd) or the turn file records (.trn).
-        if uid_nation is None:
-            uid_nation = _uid_nation_map(bytes(buf))
-        old = {}   # nation -> (old name, old path vector)
-        for arena_nation, god_name in names:
-            old_name = _design_for(bytes(buf), arena_nation)['god']
-            old[arena_nation] = (old_name, _path_vector(buf, old_name, arena_nation))
+    def _transplant(buf: bytearray) -> bytearray:
+        """Keep the nation design separate from live units and historical copies."""
         out = buf
         for arena_nation, god_name in names:
-            old_name = old[arena_nation][0]
-            if not old_name or old_name == god_name:
-                continue
-            nation_raw = pretender_raw.get(arena_nation, src_raw)
-            src_slots = _god_slots(nation_raw, god_name)
-            if 'blurb' not in src_slots or 'name_record' not in src_slots:
-                # The source save cannot see this nation's pretender
-                # commander (an enemy god seen only through scouting): only
-                # its design record is visible, so there is no blurb or
-                # commander record to copy from it.  The design array swap
-                # below brings in the source name, scales and bless; rename
-                # the arena god's own commander record to that same name, or
-                # the engine never links the design (and its incarnate
-                # bless) to the pretender.
-                out = _rename_god_in_place(out, arena_nation, old_name,
-                                           god_name, uid_nation)
-                continue
-            out = _copy_pretender(out, nation_raw, old_name, god_name,
-                                  nation=arena_nation, uid_nation=uid_nation)
+            old_name = _design_for(bytes(out), arena_nation)['god']
+            if old_name and god_name and old_name != god_name:
+                nation_raw = pretender_raw.get(arena_nation, src_raw)
+                out = _copy_pretender(out, nation_raw, old_name, god_name, arena_nation)
         array_start, array_end, records = _design_array(bytes(out))
         new_array = bytearray()
         for rec in records:
@@ -5418,47 +5180,6 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         out = bytearray(bytes(out)[:array_start] + new_array
                         + bytes(out)[array_end:])
 
-        # Leftover design blocks still carry the old paths; tell them apart
-        # by the nearest new pretender name before the block.  The 9 byte
-        # vector is only 9 path levels, so the same bytes occur by chance
-        # inside the packed unit table; rewriting them there would garble
-        # unit ids, so that range is skipped.
-        unit_table = saveedit.find_unit_table(bytes(out))
-        skip_lo, skip_hi = (0, 0) if unit_table is None else (
-            unit_table[0], unit_table[0] + unit_table[1] * unit_table[2])
-        for arena_nation, god_name in names:
-            # A name-based sweep cannot distinguish identically named gods.
-            # Their nation-specific records were handled above.
-            if sum(name == god_name for _, name in names) > 1:
-                continue
-            old_vec = old[arena_nation][1]
-            new_vec = _path_vector(pretender_raw.get(arena_nation, src_raw),
-                                   god_name, arena_nation)
-            # A source save that only has the nation's design record (an AI
-            # nation) carries no blurb, so its path vector is unknown; keep
-            # the old one instead of zeroing it.  An all-zero old vector is
-            # the placeholder's (it has no paths at all) — matching that
-            # would hit every zero run in the file, so leave it to the design
-            # array swap, which already carries the source's paths.
-            if (len(old_vec) != 9 or len(new_vec) != 9 or not any(old_vec)
-                    or not any(new_vec) or old_vec == new_vec):
-                continue
-            pos = 0
-            while True:
-                off = bytes(out).find(old_vec, pos)
-                if off < 0:
-                    break
-                if skip_lo <= off < skip_hi:
-                    pos = off + 1
-                    continue
-                owner, best = None, -1
-                for other_nation, other_name in names:
-                    found = bytes(out).rfind(_enc(other_name), 0, off)
-                    if found > best:
-                        best, owner = found, other_nation
-                if owner == arena_nation:
-                    out[off:off + 9] = new_vec
-                pos = off + 1
         return out
 
     for arena_nation, god_name in names:
@@ -5474,7 +5195,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
               f'"{enemy_old["god"] if enemy_old else ""}"; bless copied from '
               f'the source design only: '
               f'{blesses.describe(enemy_rec["vals"])}')
-    raw = _transplant(raw, arena_uid_nation)
+    raw = _transplant(raw)
 
     # ---- pick target provinces ------------------------------------------
     player_choices = [int(p) for p in arena.get('target_provinces') or []]
@@ -5527,11 +5248,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     else:
         player_report_units, player_report_detail = _report_details(
             trn_raw, player_report_entries, 'own')
-    save_god_type = ((trn_parse.pretender_type(h2_raw, src_name,
-                                               chassis=own_chassis)
-                      if h2_raw else None)
-                     or trn_parse.pretender_type(src_raw, src_name,
-                                                 chassis=own_chassis))
+    save_god_type = _source_god_type(src_raw, source_nation, src_name, own_chassis, h2_raw)
     current_gods = [r for r in src_units if _god_marker(units_raw, r['pos'])]
     if len(current_gods) > 1:
         raise ValueError('所选省份有多个神明单位, 请核对部队来源')
@@ -5628,7 +5345,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         from . import pretenders
         player_god_com = pretenders.current_commander(src_raw, src_god_rec, src_rec, h2_raw)
         if not player_god_com:
-            raise ValueError('无法核对本省神明的施法脚本, 请确认所选回合')
+            notice('无法核对本省神明的指挥官记录, 保留已确认的单位和设计, 请核对实际装备与脚本.')
 
     enemy_pretender = enemy_cfg.get('pretender')
     enemy_god_paths: tuple[int, ...] | None = None
@@ -5652,17 +5369,12 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     enemy_report_god = _roster_god(enemy_report_records, gamedata.pretender_chassis())
     enemy_god_com: dict | None = None
     reported_god = None            # scout report sighting
-    # Cross-save: the enemy's own .trn/.2h knows its pretender chassis, so a
-    # god standing outside the copied provinces is still found by name.
+    # A marked current body can stand outside the copied provinces.
     enemy_save_god: int | None = None
     if enemy_dir is not None and enemy_rec and enemy_rec['god']:
         enemy_chassis = gamedata.pretenders().get(enemy_nation.id, set())
-        enemy_save_god = (
-            (trn_parse.pretender_type(enemy_h2_raw, enemy_rec['god'],
-                                      chassis=enemy_chassis)
-             if enemy_h2_raw else None)
-            or trn_parse.pretender_type(enemy_raw, enemy_rec['god'],
-                                        chassis=enemy_chassis))
+        enemy_save_god = _source_god_type(enemy_raw, enemy_nation.id, enemy_rec['god'],
+                                          enemy_chassis, enemy_h2_raw)
     if not enemy_pretender_id and enemy_report_god is not None:
         enemy_pretender_id = enemy_report_god['type']
         enemy_god_com = enemy_report_god.get('com')
@@ -5680,7 +5392,9 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         label = (f'{enemy_god_type} ({unit.name})' if unit
                  else str(enemy_god_type))
         if (enemy_god_type not in gamedata.pretender_chassis()
-                and not (enemy_report_god and enemy_report_god.get('real_god'))):
+                and not (enemy_report_god and enemy_report_god.get('real_god'))
+                and not (enemy_god_type == enemy_save_god
+                         and _marked_god(enemy_raw, enemy_nation.id, turn=True))):
             raise ValueError(
                 f'enemy.pretender {label} is not a pretender chassis; '
                 'the engine removes non-god-class units swapped into the '
@@ -6087,10 +5801,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         # still have a commander record attached to the design name.
         god_uid = src_god_uid
         if god_uid is None:
-            god_slot = _god_slots(src_raw, src_name).get('name_record')
-            god_uid = (struct.unpack_from('<I', src_raw,
-                                          god_slot + len(_enc(src_name)) + 1)[0]
-                       if god_slot is not None else None)
+            current_god = _marked_god(src_raw, source_nation, turn=True)
+            god_uid = current_god[0] if current_god else None
         # Squad membership: the orders file is the current state and wins over
         # the .trn, which is the turn-start snapshot (Bananas: the .trn has
         # -1 for every Bakemono-Sho that the .2h has already put in a squad).
@@ -6707,17 +6419,12 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         # Unconfigured pretender: its com record is the source save's own, so
         # take that tail (items, gems, scripts bytes, magic paths) instead of
         # the forged arena loadout.  Only the arena-local references are
-        # rewritten.  The orders file is preferred, like every other commander
-        # tail: it is the newest state (the .trn copy is a turn older).  The
-        # source god may stand outside the copied provinces -- its unit record
-        # is then not part of the army -- so its unit id falls back to the
-        # one behind the pretender name record.
+        # rewritten. A matching optional order can update the same commander.
+        # A god outside the copied provinces still has a national body.
         src_god = src_god_uid
         if src_god is None:
-            god_slot = _god_slots(src_raw, src_name).get('name_record')
-            if god_slot is not None:
-                src_god = struct.unpack_from(
-                    '<I', src_raw, god_slot + len(_enc(src_name)) + 1)[0]
+            current_god = _marked_god(src_raw, source_nation, turn=True)
+            src_god = current_god[0] if current_god else None
         src_com = (player_god_com
                    or (_source_com(h2_raw, src_raw, src_god)
                        if src_god is not None else None))
@@ -7009,15 +6716,12 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         generated.require_save(save)
         world = save / 'ftherlnd'
         data = world.read_bytes()
-        buf = _transplant(bytearray(data), arena_uid_nation)
+        buf = _transplant(bytearray(data))
         design_changed = bytes(buf) != data
         revived = 0
         for arena_nation in god_types:
-            rec = _design_for_or_none(bytes(buf), arena_nation)
-            god_name = rec['god'] if rec else ''
-            revived += _force_pretender_alive(buf, arena_nation, god_name,
-                                             trn=False)
-        restored = _restore_spell_scripts(buf, world_spell_scripts)
+            revived += _force_pretender_alive(buf, arena_nation, trn=False)
+        restored = _restore_spell_scripts(buf, world_spell_scripts, world=True)
         if prepared:
             unit_state.restore(buf, expected_units, turn=False, warn=warn)
         elif any(bound_scripts.values()):
@@ -7039,20 +6743,13 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                   f'{world.name}')
         for trn in sorted(save.glob('*.trn')):
             data = trn.read_bytes()
-            buf = _transplant(bytearray(data), arena_uid_nation)
+            buf = _transplant(bytearray(data))
             for arena_nation, chosen in god_types.items():
-                # The name of each pretender as it now stands in this turn
-                # file: the player's was replaced by the source one, the enemy
-                # kept the arena's own name because only its bless is copied.
-                rec = _design_for_or_none(bytes(buf), arena_nation)
-                god_name = rec['god'] if rec else ''
-                changed = _retag_trn_god(buf, god_name, chosen,
-                                         arena_nation, arena_uid_nation) if chosen else 0
+                changed = _retag_trn_god(buf, chosen, arena_nation) if chosen else 0
                 if changed:
                     print(f'  pretender unit type {chosen} set in {trn.name} '
                           f'({changed} record(s))')
-                _force_pretender_alive(buf, arena_nation, god_name, trn=True,
-                                       uid_nation=arena_uid_nation)
+                _force_pretender_alive(buf, arena_nation, trn=True)
             restored = _restore_spell_scripts(
                 buf, turn_spell_scripts.get(trn.name, {}))
             if prepared:

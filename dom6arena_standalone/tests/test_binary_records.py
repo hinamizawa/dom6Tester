@@ -5,7 +5,7 @@ import struct
 import unittest
 
 from dom6arena import arena_build as build, battle_roster, battle_scripts, binary_records, saveedit
-from dom6arena import combined, gamedata, orders as pending, pretenders, roster, trn_parse, unit_state
+from dom6arena import combined, gamedata, orders as pending, pretender_info, pretenders, roster, trn_parse, unit_state
 from dom6arena.trial_errors import collect_notices, notice
 
 
@@ -87,6 +87,83 @@ class BinaryTests(unittest.TestCase):
         self.assertEqual(build._source_com(orders, raw, 2)['script_source'], 'orders')
         self.assertEqual(trn_parse.pretender_type(raw, 'lower'), 748)
         self.assertIsNone(trn_parse.pretender_type(raw, 'ower'))
+
+    def test_paired_origin_is_metadata_and_replay_squads_are_not_orders(self):
+        raw = turn([body(0, 749, squad=12, origin=0), body(2, 748)], [command(2, 'Iris')])
+        orders = (bytes(40) + body(0, 749, squad=37, origin=0) + body(2, 749, squad=42)
+                  + report([body(0, 749, squad=45)], [], (67, 749, 1, 0)))
+        self.assertEqual(trn_parse.order_squads(raw, orders), {0: 37})
+        self.assertFalse(trn_parse._looks_like_record(orders, 36))
+        self.assertEqual(trn_parse.order_squads(raw, None), {})
+
+    def test_fifth_squad_cannot_move_an_assigned_group_to_bodyguard(self):
+        slots = [EMPTY, 11, 12, 13, 14]
+        groups = [(n, list(range(n)), n + 10) for n in range(1, 5)]
+        self.assertEqual(build._squad_slots(groups + [(5, list(range(6)), None)], slots),
+                         [5, 1, 2, 3, 4])
+        self.assertEqual(build._squad_slots(groups[:3] + [(4, [1] * 6, None), (5, [1] * 5, None)], slots),
+                         [5, 1, 2, 3, 4])
+
+    def test_pretender_updates_only_the_marked_current_record(self):
+        def god(uid, nation, kind=158):
+            data = bytearray(body(uid, kind, nation=nation))
+            data[21] = 4
+            struct.pack_into('<H', data, 42, 636)
+            struct.pack_into('<q', data, 85, kind)
+            return bytes(data)
+
+        def blurb(name, nation, vector):
+            return (struct.pack('<I', nation) + bytes(594) + b'\xff' * 20
+                    + build._enc(name) + b'O' + vector + bytes(165) + struct.pack('<I', 500))
+
+        old = bytes.fromhex('000000060300070000')
+        current = bytes.fromhex('000000060300060000')
+        new = bytes.fromhex('000006000005000800')
+        prefix = blurb('Old', 14, old) + blurb('Old', 67, old) + god(0, 67)
+        bodies = [body(1), god(2, 14, 251), god(0, 67)]
+        hero = bytearray(command(0, 'Old', groups=[12, 13], item=318))
+        hero[-51:-42] = current
+        commands = [command(1, 'Old'), command(2, 'Old'), hero]
+        replay = report([god(0, 67)], [command(0, 'Old')], (67, 158, 1, 1))
+        decoy = b'\xff' * 10 + bytes(8) + old + bytes(5)
+        raw = turn(bodies, commands, prefix) + decoy + replay
+        src = turn(prefix=blurb('Raven', 67, new))
+        self.assertEqual(build._source_god_type(raw, 67, 'Old', {251}, src), 158)
+        self.assertEqual(build._source_god_type(raw, 14, 'Old', {158}), 251)
+        self.assertIsNone(build._source_god_type(raw, 12, 'Old', {158, 251}))
+        buf = build._copy_pretender(bytearray(raw), src, 'Old', 'Raven', 67)
+        expected_hero = command(0, 'Raven', groups=[12, 13], item=318)[:-181] + hero[-181:]
+        updated = blurb('Old', 14, old) + blurb('Raven', 67, new) + god(0, 67)
+        expected = turn(bodies, commands[:2] + [expected_hero], updated) + decoy + replay
+        self.assertEqual(buf, expected)
+        self.assertEqual(build._path_vector(buf, 'Old', 67), b'')
+        self.assertEqual(build._path_vector(buf, 'Raven', 67), new)
+        records = pretender_info._entities(buf, len(buf), {67: {'god': 'Other'}})
+        self.assertEqual((records[67][0]['uid'], records[67][0]['paths']['N']), (0, 6))
+        self.assertEqual(build._retag_trn_god(buf, 251, 67), 1)
+        self.assertEqual(build._force_pretender_alive(buf, 67, trn=True), 1)
+        off = binary_records.current(expected).units[0]
+        check = bytearray(expected)
+        for offset, fmt, value in ((32, '<H', 251), (85, '<I', 251), (66, '<h', -1)):
+            struct.pack_into(fmt, check, off + offset, value)
+        self.assertEqual(buf, check)
+        ambiguous = bytearray(turn([god(0, 67), god(1, 67)], commands[:1]))
+        self.assertEqual(build._retag_trn_god(ambiguous, 251, 67), 0)
+
+    def test_spell_writes_ignore_duplicate_names_outside_the_table(self):
+        fake = command(5, 'Iris', spell=105)
+        desired = struct.pack('<5H', 245, 951, 0, 0, 0)
+        chain = command(5, 'Iris')
+        replay = report([body(5)], [fake], (67, 447, 1, 1))
+        for world in (False, True):
+            if world:
+                data = fake + b''.join(body(i) for i in range(1, 12)) + chain + bytes(16)
+            else:
+                data = turn([body(5)], [chain], fake) + replay
+            buf = bytearray(data)
+            self.assertEqual(build._restore_spell_scripts(buf, {5: desired}, world=world), 1)
+            pos = data.index(chain) + len(chain) - 181 + 112
+            self.assertEqual(buf, data[:pos] + desired + data[pos + 10:])
 
     def test_pending_commander_must_match_both_ids_even_after_a_rename(self):
         raw = turn([body(2, 748, xp=26), body(3, 749)], [command(2, 'Iris')])

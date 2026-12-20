@@ -5,7 +5,7 @@ import re
 import struct
 
 from . import arena_build as build_records
-from . import battlefield, blesses, gamedata, trn_parse
+from . import battlefield, binary_records, blesses, gamedata, trn_parse
 
 _GOD_FLAG = re.compile(re.escape(struct.pack("<H", 636)))
 
@@ -34,14 +34,37 @@ def _vector(values):
     return None
 
 
+def _entity(raw, off, uid, tail):
+    kind, = struct.unpack_from("<H", raw, off + 32)
+    base, = struct.unpack_from("<H", raw, off + 85)
+    paths = _vector(tail[build_records.T_PATHS:build_records.T_PATHS + 9])
+    unit = gamedata.units().get(kind)
+    chassis = gamedata.units().get(base)
+    return dict(uid=uid, type=kind, name=unit.name if unit else f"#{kind}",
+                base=base, chassis=chassis.name if chassis else None, paths=paths)
+
+
 def _entities(raw, limit, records):
-    """Join the god flag to a commander by nation, exact encoded name and uid.
+    """Use the marked current unit and its commander, including UID zero.
 
     The normal province scan deliberately drops nonpositive locations. A dead
     or imprisoned god still has a unit and commander here. Restrict the scan
     to the world before the design array and never join against VCR copies.
     """
     result = defaultdict(list)
+    tables = binary_records.current(raw)
+    if tables is not None:
+        for uid, off in tables.units.items():
+            if not build_records._is_god_record(raw, off):
+                continue
+            nation, = struct.unpack_from("<H", raw, off + 64)
+            if nation not in records:
+                continue
+            com = tables.commander(raw, uid)
+            if com:
+                result[nation].append(_entity(raw, off, uid, com["tail"]))
+        return result
+    # Legacy data needs the design name and the additional plausibility checks.
     replays = [(a, b) for a, b in trn_parse.vcr_ranges(raw) if a < limit]
     for match in _GOD_FLAG.finditer(raw, 0, limit):
         pos = match.start() - 46
@@ -53,7 +76,6 @@ def _entities(raw, limit, records):
             continue
         uid, = struct.unpack_from("<I", raw, pos + 4)
         kind, = struct.unpack_from("<H", raw, pos + 36)
-        base, = struct.unpack_from("<H", raw, pos + 89)
         if not 0 < uid < 10_000_000 or kind in (0, 65535):
             continue
         # Do not rely on the commander name heuristic (lowercase and non-ASCII
@@ -70,12 +92,7 @@ def _entities(raw, limit, records):
             tail = raw[body + 24:body + build_records.COM_BODY]
             if not build_records._com_tail_ok(tail):
                 continue
-            paths = _vector(tail[build_records.T_PATHS:build_records.T_PATHS + 9])
-            unit = gamedata.units().get(kind)
-            chassis = gamedata.units().get(base)
-            result[nation].append(dict(uid=uid, type=kind, name=unit.name if unit else f"#{kind}",
-                                       base=base if chassis else None, chassis=chassis.name if chassis else None,
-                                       paths=paths))
+            result[nation].append(_entity(raw, pos + 4, uid, tail))
     return result
 
 
@@ -100,7 +117,6 @@ def read(raw, owner, filename):
             continue
         records[d["nation"]] = d
     entities = _entities(raw, start, records)
-    names = Counter(d["god"] for d in records.values())
     first_replay = raw.find(trn_parse.VCR_MAGIC, 0, start)
     before = first_replay if first_replay != -1 else start
     out = {}
@@ -111,7 +127,7 @@ def read(raw, owner, filename):
         # The owner blurb is distinct from the live commander. Foreign blurbs
         # and arena placeholders can contain nine zero bytes.
         private = None
-        if nation == owner and names[d["god"]] == 1:
+        if nation == owner:
             try:
                 private = _vector(build_records._path_vector(raw[:before], d["god"], nation))
             except (ValueError, IndexError, struct.error):

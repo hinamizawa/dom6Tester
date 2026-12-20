@@ -208,11 +208,14 @@ def restore(buf, expected, *, turn, warn=None):
     if not expected:
         return
     for uid, off, entry in (_visible(buf, expected) if turn else _world(buf, expected, warn)):
-        # A god's HP depends on the arena dominion. Use the engine's value
-        # for both views, then let the equipment editor apply its delta once.
-        if entry.god and not turn:
+        # The synthetic month can heal a wounded god or change its HP when
+        # the capital's dominion differs. Neither is a measurement of the
+        # selected starting HP. Gear changes are applied once after restore.
+        if entry.god and not turn and warn is not None:
             hp, = struct.unpack_from('<H', buf, off + 34)
-            entry = expected[uid] = entry._replace(state=entry.state._replace(hp=hp))
+            if hp != entry.state.hp:
+                warn(f'国家 {entry.nation} 神明 {uid} 的准备回合生命值为 {hp}, '
+                     f'已恢复所选生命值 {entry.state.hp}. 战场神域和换装仍可能改变实际数值.')
         write(buf, off, entry.state, warn=warn)
 
 
@@ -228,8 +231,10 @@ def condition_labels(state):
 
 
 def _effect_text(pairs):
-    names = {800: '断臂', 802: '失眼', 261: '恐怖印记', 654: '弑神祝福'}
-    return ', '.join(f'{names.get(key, "效果")} × {value} (#{key})' for key, value in pairs) or '无'
+    names = {800: '断臂', 802: '失眼', 261: '恐怖印记', 654: '弑神祝福',
+             310: '命令受限', 604: '原命令编号'}
+    return ', '.join(f'{names[key]} = {value} (#{key})' if key == 604 else
+                     f'{names.get(key, "效果")} × {value} (#{key})' for key, value in pairs) or '无'
 
 
 def _check(uid, entry, actual, where, *, replay=False, warn=None):
