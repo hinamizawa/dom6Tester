@@ -273,10 +273,10 @@ def inject_scenario(game: str, arena) -> list[dict]:
 #   +28 ff ff ff ff
 #   +32 u16 unit type
 #   +34 u16 current hit points (NOT a count; the host recomputes it)
-#   +36 u16 province, +38 u16 province
-#   +60 u16 per-unit value, +62 u16 nation id
+#   +36 u16 current province, +38 u16 origin or special status
+#   +62 u16 age, +64 u16 nation id
 # Army "squads" inside a province record use the same prefix followed by
-#   [type u16] [hit points u16] [province u16] [province u16]
+#   [type u16] [hit points u16] [province u16] [origin u16]
 # so a fresh save has no squad member-id list at all; the unit records are the
 # authority for which units exist.
 UNIT_TABLE_STRIDE = 173
@@ -330,8 +330,9 @@ def find_province_units(raw: bytes, province: int) -> list[UnitRecord]:
     for index in range(count):
         offset = base + index * stride
         unit_type = struct.unpack_from("<H", raw, offset + UNIT_TYPE_OFFSET)[0]
-        p1, p2 = struct.unpack_from("<HH", raw, offset + UNIT_PROVINCE_OFFSET)
-        if p1 == province and p2 == province and 0 < unit_type < MAX_UNIT_TYPE:
+        # +38 is origin or mercenary status. Only +36 is the current province.
+        current, = struct.unpack_from("<H", raw, offset + UNIT_PROVINCE_OFFSET)
+        if current == province and 0 < unit_type < 0xffff:
             records.append(UnitRecord(offset=offset, unit_type=unit_type))
     return records
 
@@ -374,6 +375,13 @@ def rewrite_province_composition(game: str, province: int,
 
 def find_province_squads(raw: bytes, province: int) -> list[SquadBlock]:
     """Squad blocks of a fresh save that belong to ``province``."""
+    table = find_unit_table(raw)
+    if table is not None:
+        return [SquadBlock(offset=row.offset + 28, unit_type=row.unit_type,
+                           members=list(struct.unpack_from("<3H", raw, row.offset + 34)))
+                for row in find_province_units(raw, province)
+                if raw[row.offset + 28:row.offset + 32] == SQUAD_PREFIX]
+    # A legacy buffer without a table needs the additional scan guard.
     blocks: list[SquadBlock] = []
     pos = 0
     while True:

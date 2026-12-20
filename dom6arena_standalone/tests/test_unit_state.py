@@ -75,7 +75,7 @@ class UnitStateTests(unittest.TestCase):
     def test_anonymous_replacements_cannot_inherit_injuries_or_preparation_xp(self):
         specs = [dict(type=172), dict(type=172, hp=9, xp=23)]
         world = bytearray().join(injured(i) for i in range(1, 12))
-        # Preserve an unrelated key/value even beside a personal effect.
+        # An unrelated effect on the borrowed body must not reach an anonymous replacement.
         struct.pack_into('<H', world, build.STRIDE + 46, 604)
         struct.pack_into('<q', world, build.STRIDE + 101, -2)
         _, used, _ = build._write_nation_army(world, 0, build.STRIDE, 11, 14, specs, 4)
@@ -88,8 +88,8 @@ class UnitStateTests(unittest.TestCase):
         self.assertEqual([e.state.hp for e in plan.values()], [13, 9])
         for off, entry in zip(used[1:], plan.values(), strict=True):
             self.assertEqual(unit_state.read(world, off), entry.state)
-        self.assertEqual(struct.unpack_from('<H', world, used[1] + 42)[0], 604)
-        self.assertEqual(struct.unpack_from('<q', world, used[1] + 85)[0], -2)
+        self.assertEqual(world[used[1]+42:used[1]+62], bytes(20))
+        self.assertEqual(world[used[1]+85:used[1]+165], bytes(80))
 
     def test_one_hp_bekryde_survives_setup_and_starts_wounded(self):
         source = unit_state.read(injured(2962), 0)._replace(xp=46, conditions=2049)
@@ -343,16 +343,17 @@ class UnitStateTests(unittest.TestCase):
             warning, = score()['warnings']
             self.assertIn('conditions', warning)
 
-    def test_heroic_ability_restored_without_changing_nearby_reference(self):
+    def test_heroic_ability_and_personal_word_and_bytes_restored_separately(self):
         tail = bytearray(build.COM_TAIL)
         struct.pack_into('<HH', tail, 122, 6, 100)
+        tail[126:130] = bytes.fromhex('0b 54 00 05')
         script = battle_scripts.Script('Hero', None, (0,) * 5, bytes(tail))
         tail[122:126] = bytes(4)
         struct.pack_into('<I', tail, 126, 88)
         buf = bytearray(build._com_record(2, 'Hero', 7, [], tail))
         battle_scripts.restore(buf, 'test.trn', {14: {7: script}})
-        self.assertEqual(struct.unpack_from('<HHI', buf, len(buf) - build.COM_TAIL + 122), (6, 100, 88))
-        for i in (0, 112, 122, 130, 141, 154):
+        self.assertEqual(struct.unpack_from('<HHI', buf, len(buf) - build.COM_TAIL + 122), (6, 100, 0x0500540b))
+        for i in (0, 112, 122, 126, 128, 129, 130, 141, 154):
             damaged = bytearray(script.tail)
             damaged[i] ^= 1
             with self.subTest(i=i), self.assertRaises(ValueError):

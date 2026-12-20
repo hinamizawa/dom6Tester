@@ -24,6 +24,11 @@ def read(raw, off):
     return tuple((key, value) for key, value in _slots(raw, off) if key in _PERSONAL)
 
 
+def unresolved(raw, off):
+    """Audit the actual selection, without warning on unrelated arena donors."""
+    return tuple((k, v) for k, v in _slots(raw, off) if k and k != 636 and k not in _PERSONAL)
+
+
 def write(buf, off, effects):
     """Replace the borrowed unit's personal effects and preserve other pairs."""
     slots = list(_slots(buf, off))

@@ -221,8 +221,8 @@ class TroopSelectionTests(unittest.TestCase):
         pick = dict(self.pick, _source=str(self.turn), deployTroops=["u1"])
         with patch.object(roster, "records", return_value=[unit]):
             for picks in ([dict(pick, excluded=["u1"])], [dict(pick, deployTroops=[]), pick]):
-                with self.assertRaises(ValueError):
-                    roster.prepare(picks, 14)
+                selected, _ = roster.prepare(picks, 14)
+                self.assertFalse(any(r['deploy_troop'] for r in selected))
             rows, _ = roster.prepare([pick], 14)
             self.assertEqual(combined._normalize(rows)[0]["spec"]["deploy_uid"], 1)
 

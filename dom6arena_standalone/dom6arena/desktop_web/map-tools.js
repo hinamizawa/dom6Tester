@@ -104,6 +104,9 @@ function showIntel(x, y) {
     const p = info.provinces[num] ?? {};
     mapTip.replaceChildren(element("strong", describeProvince(num)));
     if (p.own_units) mapTip.append(element("div", `${nationLabel(info.nation)} · 现有军队 ${p.own_units}`));
+    for (const [owner, count] of Object.entries(p.observed ?? {})) {
+      mapTip.append(element("div", `${nationLabel(Number(owner))} · 当前已知 ${count} (可能不全)`));
+    }
     if (p.scout) mapTip.append(element("div", p.scout === true ? "侦察估计 · 数量未知" : "侦察估计 · 约 " + p.scout));
     const reports = info.reports[num] ?? [];
     for (const report of reports.slice(0, 6)) {
@@ -111,7 +114,7 @@ function showIntel(x, y) {
       mapTip.append(element("div", `战报 ${report.seq + 1} · ${role} · ${nationLabel(report.nation)} · ${report.counts.join(" → ")}`));
     }
     if (reports.length > 6) mapTip.append(element("div", "点选省份查看全部记录"));
-    if (!p.own_units && !p.scout && !reports.length) mapTip.append(element("div", "暂无军队情报"));
+    if (!p.own_units && !p.observed && !p.scout && !reports.length) mapTip.append(element("div", "暂无军队情报"));
     mapTip.hidden = false;
   }
   const left = x + 16 + mapTip.offsetWidth < canvas.clientWidth ? x + 16 : x - mapTip.offsetWidth - 16;
@@ -126,7 +129,8 @@ function drawForces(x, y, num) {
   const report = layers.report && info.reports[num]?.length;
   const size = view.scale < .16 ? .68 : 1;
   const radius = n => !n ? 0 : (n === true ? 6 : n >= 100 ? 9 : n >= 50 ? 7 : n >= 10 ? 5 : 3.5) * size;
-  const own = radius(layers.own && p?.own_units), scout = radius(layers.scout && p?.scout);
+  const observed = Object.values(p?.observed ?? {}).reduce((a, b) => a + b, 0);
+  const own = radius(layers.own && ((p?.own_units ?? 0) + observed)), scout = radius(layers.scout && p?.scout);
   if (!(own || scout || report)) return;
   let left = x - own - scout - (own && scout ? 1.5 : 0) - (report ? 5 : 0);
   context.save();

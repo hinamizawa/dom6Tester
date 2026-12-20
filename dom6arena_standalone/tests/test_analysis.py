@@ -203,6 +203,28 @@ class LogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             review.journal_page(journal,"",0,level=12)
 
+    def test_scored_summary_conflict_keeps_both_sources_and_uses_each_owners_losses(self):
+        total = {14: {100: 3}, 12: {100: 3}}
+        leaders = {14: {100: 1}, 12: {100: 1}}
+        report = dict(REPORT, vcr=1, bcd=2, start=total, start_commanders=leaders, end_commanders=leaders)
+        own = dict(report, end={14: {100: 3}, 12: {100: 3}})
+        other = dict(report, end={14: {100: 1}, 12: {100: 1}})
+        with tempfile.TemporaryDirectory() as tmp, patch.object(backend.savecrc, "fix", side_effect=lambda b:b), \
+                patch.object(backend.trn_parse, "battle_reports", side_effect=[[other],[own],[own],[dict(other,seed=82)]]), \
+                patch.object(backend.research, "file_nation", side_effect=[12,14,14,12]), \
+                patch.object(arena_build, "_scan_vcr_snapshots", return_value={7:dict(province=4)}), \
+                patch.object(backend.recruitment_cost, "casualties", return_value=[]):
+            save = Path(tmp)
+            for nation in (14,12):
+                (save / f"{nation}.trn").write_bytes(b"synthetic")
+            row = backend.read_result(save, LOG, 14, 12, 4, {7}, 1)
+            self.assertEqual((row["winner"], row["seed"]), (14,81))
+            self.assertEqual([row["sides"][n]["lost_units"] for n in (14,12)], [0,2])
+            self.assertTrue(row["warnings"])
+            self.assertEqual(row["summary_conflicts"]["end"], {14:own["end"], 12:other["end"]})
+            with self.assertRaisesRegex(backend.TrialError, "种子"):
+                backend.read_result(save, LOG, 14, 12, 4, {7}, 1)
+
     def test_unavailable_instrumentation_does_not_drop_a_scored_battle(self):
         counts = {14:{100:1}, 12:{100:1}}
         report = dict(REPORT, vcr=1, bcd=2, start=counts, end=counts, start_commanders=counts, end_commanders=counts)

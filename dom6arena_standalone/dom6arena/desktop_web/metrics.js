@@ -1,0 +1,259 @@
+"use strict";
+
+const Metrics = (() => {
+  const advanced = new Set(["sources","efficiency","attempts","accuracy","network","summons"]);
+  const names = {weapon:"武器",ranged:"远程",spell:"法术",effect:"附加效果",dot:"持续伤害",field:"战场",other:"独立记录",counter:"反击"};
+  const value = x => String(x?.textContent ?? x ?? "—");
+  const pct = (n,d) => d ? (100*n/d).toFixed(1)+"%" : "—";
+  function control(tag, text) {
+    const node = element(tag,text);
+    if (tag === "div") node.className = "metric-controls";
+    return node;
+  }
+  function button(label,fn) {
+    const node = element("button",label);
+    node.type = "button";
+    on(node,"click",fn);
+    return node;
+  }
+  function select(label, entries) {
+    const node = element("select");
+    node.setAttribute("aria-label",label);
+    options(node,entries);
+    return node;
+  }
+  function tsv(headers, rows) {
+    const safe = v => {
+      const s = value(v).replace(/[\t\r\n]+/g, " ");
+      return typeof v === "string" && /^\s*[=+@-]/.test(s) ? "'"+s : s;
+    };
+    return [headers,...rows].map(row => row.map(safe).join("\t")).join("\r\n");
+  }
+  function exportRows(title,headers,rows) {
+    const a = element("a");
+    a.href = URL.createObjectURL(new Blob(["\ufeff",tsv(headers,rows)], {type:"text/tab-separated-values;charset=utf-8"}));
+    a.download = title.replace(/[^\w\u4e00-\u9fff-]+/g,"-")+".tsv";
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  }
+  function download(title,headers,rows) {
+    return button("导出 TSV · "+rows.length,()=>exportRows(title,headers,rows));
+  }
+  function logExport(detailed, params, total) {
+    const b = button("导出筛选日志 TSV",async () => {
+      b.disabled = true;
+      try {
+        const rows = [];
+        while (rows.length < total) {
+          const page = await api(detailed ? "battle-journal":"battle-search",{...params,offset:rows.length});
+          if (page.total !== total || !page.lines.length) throw Error("日志已改变, 请刷新");
+          rows.push(...page.lines);
+        }
+        exportRows(params.game+"-log",detailed ? ["条目","层级","来源","目标","原文"]:["行号","原文"],rows);
+      } finally { b.disabled = false; }
+    });
+    return b;
+  }
+  function table(root,title,headers,rows,query="") {
+    const selected = query ? rows.filter(r => r.some(v=>value(v).toLowerCase().includes(query))) : rows;
+    const box = element("div"), t = element("table"), head = t.createTHead().insertRow();
+    box.className = "metric-table";
+    for (const text of headers) head.append(element("th",text));
+    const body = t.createTBody();
+    for (const r of selected.slice(0,500)) {
+      const tr = body.insertRow();
+      for (const x of r) tr.insertCell().textContent = value(x);
+    }
+    root.append(element("h3",title+" · "+selected.length+(selected.length>500?" (显示前 500 行)":"")));
+    if (selected.length) { box.append(t); root.append(download(title,headers,selected),box); }
+    else root.append(element("p","无匹配记录。"));
+  }
+  function index(data,people,estimate) {
+    const units = new Map(), reused = new Set(data.reused);
+    for (const u of people) if (!reused.has(u.uid)) units.set(u.uid,{...u,label:u.name+" #"+u.uid,nation:u.nation??"?",hp:0});
+    if (estimate) for (const hint of data.magic.summons) for (const uid of hint.ids) {
+      const u = units.get(uid);
+      if (u && u.nation === "?") u.nation = hint.nation;
+    }
+    const events = data.events.map(e => {
+      const src = units.get(e.a), dst = units.get(e.b), relation = CombatMetrics.direction(e,src,dst);
+      if (src) src.hp += e.hp || 0;
+      return {...e,side:src?.nation??"?",relation,enemy:relation==="enemy"?e.hp:0,
+        friendly:relation==="ally"?e.hp:0, uncertainDamage:relation==="unknown"?e.hp:0};
+    });
+    return {units,data:{...data,events},estimate};
+  }
+  function damage(s,mode,events) {
+    const map = new Map();
+    for (const e of events) {
+      if (e.cast || (e.hp == null && e.fatigue == null && e.poison == null)) continue;
+      const [key,label] = CombatMetrics.damageGroup(s,e,mode);
+      if (!map.has(key)) map.set(key,[mode==="source"?(names[e.kind]??e.kind)+" · "+label:label,0,0,0,0,0,0,0,0,0,0]);
+      const r = map.get(key);
+      r[1]++; r[2]+=e.hp||0;
+      r[{enemy:3,ally:4,self:5,unknown:6}[e.relation]]+=e.hp||0;
+      r[7]+=e.fatigue||0; r[8]+=e.poison||0; r[9]+=Number(!!e.kill); r[10]+=Number(!!e.type_estimate);
+    }
+    return [...map.values()].sort((a,b)=>b[2]-a[2]);
+  }
+  function show(root,view,data,battle,q) {
+    const c = control("div"), box = element("div"), group = select("分组",CombatMetrics.groups[view]??[]);
+    const nations = select("来源国家",[["","双方"],...[battle.result.player,battle.result.enemy].map(n=>[n,battle.nations[n]??n]),["?","未知"]]);
+    const est = element("input"), label = element("label","估计召唤归属");
+    est.type = "checkbox"; label.prepend(est);
+    const filters = ((battle.metricChoices ??= {})[view] ??= {});
+    group.value = filters.mode ?? group.value;
+    nations.value = filters.nation ?? "";
+    est.checked = !!filters.estimate;
+    if (group.options.length) c.append(group);
+    if (view !== "network") c.append(nations);
+    if (["sources","efficiency","summons"].includes(view)) c.append(label);
+    root.append(c,box);
+    function render() {
+      box.replaceChildren();
+      Object.assign(filters,{mode:group.value,nation:nations.value,estimate:est.checked});
+      const s = index(data,battle.data.participants,est.checked), mode=group.value, m=data.magic;
+      const name = uid=>s.units.get(uid)?.label ?? (uid>=0 ? "#"+uid+" (?)" : "未知");
+      const side = uid=>!nations.value || String(s.units.get(uid)?.nation??"?")===nations.value;
+      const events = s.data.events.filter(e=>side(e.a));
+      const add = (title,heads,rows)=>table(box,title,heads,rows,q);
+      box.append(element("small", `详细记录 ${data.count} 条 · 未解析伤害 ${data.unparsed.length} · 身份冲突 ${data.reused.length}。伤害按明确记录累计, 掷骰不重复计入。`));
+      if (data.truncated || !m.matched) box.append(element("p",view==="network" ?
+        "未采集完整详细日志或施法序列不一致。仅按已核对的主机施法行匹配分摊, 反噬和加入记录可能不全。" :
+        "日志截断或两份施法序列不一致。无法核实的脚本、落点与召唤归属不计。"));
+      if (view==="sources") {
+        add("伤害来源",["名称","记录","伤害","敌伤","友伤","自身","阵营未知","疲劳","毒量","致命","类型推定"],
+          damage(s,mode,events));
+      } else if (view==="efficiency") {
+        const groups = CombatMetrics.efficiency(s,mode,nations.value);
+        add("法术贡献与脚本执行",["名称","施放","准备","原定完成","改施","中断","未定","脚本吻合","完成率","缺施","敌伤","敌伤/次","友伤","伤害归属未知","疲劳","检定","击穿率","弱化","偏靶率","召唤伤害估计"],
+          groups.map(g=>[g.label,g.casts,g.prepared,g.completed,g.changed,g.interrupted,g.uncertain,m.matched?g.scriptLabel:null,
+            g.scriptRate==null?null:g.scriptRate+"%",m.matched&&g.planned?g.missing:null,g.enemy,g.average,g.friendly,g.unknown,g.fatigue,
+            g.checks,pct(g.passed,g.checks),g.reduced,pct(g.off,g.impacts),g.summonHp]));
+        add("脚本逐项核对",["施法者","位置","预定法术","结果","详细记录"],m.scripts.filter(u=>side(u.uid)).flatMap(u=>
+          u.orders.map(o=>[name(u.uid),o.slot,o.name,o.hit==null?"未匹配":"吻合",o.hit==null?null:o.hit+1])));
+      } else if (view==="attempts") {
+        add("施法准备",["施法者","预定","结果","实际","开始条目","结束条目"],m.attempts.filter(a=>side(a.a))
+          .map(a=>[name(a.a),a.name,CombatMetrics.results[a.result],a.actual,a.i+1,a.end==null?null:a.end+1]));
+      } else if (view==="accuracy") {
+        const grouped = new Map();
+        for (const e of events) if (e.impacts || CombatMetrics.rolls(e).length) {
+          if (!grouped.has(e.name)) grouped.set(e.name,[]);
+          grouped.get(e.name).push(e);
+        }
+        add("魔抗与落点",["来源","检定","未抵抗","抵抗","弱化","未抵抗率","落点","偏靶","偏靶率"],
+          [...grouped].map(([n,entries])=>{
+            const a=CombatMetrics.spellStats(entries);
+            return [n,a.checks,a.passed,a.checks-a.passed-a.reduced,a.reduced,pct(a.passed,a.checks),a.impacts,a.off,pct(a.off,a.impacts)];
+          }));
+        add("落点明细",["施法者","法术","瞄准","落点","横偏","纵偏","主机行"],events.flatMap(e=>
+          (e.impacts??[]).map(([x,y,l])=>[name(e.a),e.name,e.aim.join(","),[x,y].join(","),x-e.aim[0],y-e.aim[1],l+data.first-1])));
+      } else if (view==="network") {
+        const net=CombatMetrics.network(s);
+        box.append(element("p",`未识别成员 ${m.unresolved} · 不完整分摊 ${m.incomplete} · 未匹配分摊 ${m.skipped} · 未匹配疲劳行 ${m.unread}。峰值仅取分摊后有记录的疲劳。`));
+        if (mode==="matrix") {
+          const masters=[...new Set(net.edges.map(e=>e.master))], slaves=[...new Set(net.edges.map(e=>e.slave))];
+          add("分摊疲劳矩阵",["主人 / 奴隶",...slaves.map(name)],masters.map(a=>[name(a),...slaves.map(b=>net.byPair.get(a+"/"+b)?.received??null)]));
+        } else {
+          const cols=CombatMetrics.columns[mode].slice();
+          if (mode==="members") cols.push(["hot","≥100"]);
+          cols.push(["over","≥200"]);
+          const rows=mode==="links"?net.edges:net.nodes;
+          add("共鸣成员与联系",cols.map(x=>x[1]),rows.map(r=>{
+            const list=mode==="links"?r.transfers:r.personal;
+            return cols.map(([k])=>k==="over"?list.filter(x=>x.f.after>=200).length:r[k]);
+          }));
+        }
+        add("逐次分摊",["主人","法术","成员","增加","分摊后","匹配","主机行"],m.drains.flatMap(d=>
+          d.shares.map(f=>[name(d.master),d.name,f.uid==null?f.name:name(f.uid),f.gain,f.after,f.method,f.line+data.first-1])));
+      } else {
+        box.append(element("p","仅估计单一法术与阵营。排除开战已有同类、首现过早、来源冲突和无法确认的记录。不会把召唤伤害计作法术直接伤害。"));
+        add("潜在召唤来源",["法术","国家","召唤种类","出现数量","局内 ID","估计伤害"],m.summons.filter(h=>!nations.value||String(h.nation)===nations.value)
+          .map(h=>[h.spell,battle.nations[h.nation],h.kind,h.ids.length,h.ids.join(", "),est.checked?h.ids.reduce((n,i)=>n+(s.units.get(i)?.hp??0),0):null]));
+      }
+    }
+    group.onchange = nations.onchange = est.onchange = render;
+    render();
+  }
+
+  const actorKey = a=>[a.side,a.digest,a.source_nation,a.source_uid,a.type_id,Number(a.commander)].join("/");
+  function happened(t, event, spell) {
+    if (!t || t.state==="unmatched") return null;
+    if (event==="fought") return t.index != null ? true : t.state==="held" ? false : null;
+    if (t.index == null) return null;
+    if (event==="dead") return ["alive","retreated","dead"].includes(t.state) ? t.state==="dead" : null;
+    if (event==="script") return t.matches?.ordered && t.casts_known ? t.matches.matched === t.matches.ordered : null;
+    if (event==="retreated") return ["alive","retreated","dead"].includes(t.state) ? t.state==="retreated" : null;
+    const found = t.casts?.some(c=>!spell || c.name.toLowerCase().includes(spell));
+    return found ? true : t.casts_known ? false : null;
+  }
+  function conditional(rows,chosen,event,spell) {
+    const bins=[[],[],[]], seen=new Set();
+    const observations = [...chosen].map(a=>new Map(a.trials.map(t=>[t.game,t])));
+    for (const row of rows) {
+      if (!row.sides || ![row.player,row.enemy].includes(row.winner) || !Number.isInteger(row.seed) || seen.has(row.seed)) continue;
+      seen.add(row.seed);
+      const flags=observations.map(map=>map.get(row.game)).map(t=>t?.seed===row.seed?happened(t,event,spell):null);
+      bins[flags.includes(true)?0:flags.length && flags.every(x=>x===false)?1:2].push(row);
+    }
+    return bins.map((entries,i)=>{
+      const average = (s,k)=>{
+        const v=entries.map(r=>r.sides[r[s]]?.[k]);
+        if (!v.length || !v.every(Number.isFinite)) return null;
+        return +(v.reduce((a,b)=>a+b,0)/v.length).toFixed(2);
+      };
+      return [["发生","未发生","未知"][i],entries.length,pct(entries.filter(r=>r.winner===r.player).length,entries.length),
+        ...["player","enemy"].flatMap(s=>["lost_units","lost_commanders","gold_loss","unpriced_losses"].map(k=>average(s,k)))];
+    });
+  }
+  function groups({actors,rows,chosen,draw,pin,filter,side,search}) {
+    const panel=element("div"), bar=control("div"), actions=control("div"), output=element("div");
+    const title=element("input"), saved=select("已存追踪组",[]), spell=element("input");
+    title.placeholder="追踪组名称"; spell.placeholder="法术名 (留空为任意)";
+    let library=[], visible=[];
+    const event=select("条件事件",[["dead","阵亡"],["fought","参战"],["cast","施法"],["script","完整脚本"],["retreated","撤退"]]);
+    const update = list=>{
+      visible = list;
+      output.replaceChildren();
+      spell.hidden = event.value!=="cast";
+      if (!chosen.size) return;
+      table(output,"任一选中单位 · "+chosen.size+" 人 · 条件分组 (平均损失, 非因果效应)",
+        ["事件","场次","我方胜率",...["我方","敌方"].flatMap(s=>["总损失","指挥官","已计金币","未计价"].map(k=>s+k))],
+        conditional(rows,chosen,event.value,spell.value.trim().toLowerCase()));
+    };
+    function install(items) {
+      library = items;
+      options(saved,items.map((g,i)=>[i,g.name]),"选择已存组");
+    }
+    function choose(list) {
+      chosen.clear();
+      list.forEach(a=>chosen.add(a));
+      pin.checked=true; filter.value=side.value=search.value="";
+      draw();
+    }
+    function expand() {
+      const members = [...chosen];
+      choose(actors.filter(a=>members.some(m=>a.side===m.side && a.digest===m.digest && a.pick===m.pick &&
+        (a===m || (m.commander ? a.source_leader===m.source_uid :
+          m.source_leader!=null && a.source_leader===m.source_leader && a.source_slot===m.source_slot)))));
+    }
+    bar.append(title,button("保存追踪组",async()=>install(await api("groups",null,{name:title.value,members:[...chosen].map(actorKey)}))),saved,
+      button("载入组",()=>{
+        const g=library[saved.value];
+        if (!g) return;
+        const keys = new Set(g.members);
+        choose(actors.filter(a=>keys.has(actorKey(a))));
+        if (chosen.size!==keys.size) output.prepend(element("p","本批仅匹配 "+chosen.size+" / "+keys.size+" 人。"));
+      }));
+    actions.append(button("选中筛选结果",()=>choose(visible)),button("扩展为所属小队或所率部队",expand),
+      button("清空",()=>{chosen.clear(); pin.checked=false; draw();}),event,spell,
+      button("追踪 TSV",()=>exportRows("追踪",["来源","名字","试验","种子","结果","施法"],visible.flatMap(a=>
+        a.trials.map(t=>[actorKey(a),a.name,t.attempt,t.seed,t.state,t.casts?.map(c=>c.name).join(", ")])))));
+    spell.oninput=event.onchange=()=>update(visible);
+    api("groups",null,{}).then(install).catch(e=>status(e.message));
+    panel.append(bar,actions,output);
+    return {panel,update};
+  }
+  return {advanced,show,damage,index,tsv,happened,conditional,groups,download,logExport};
+})();
+if (typeof module !== "undefined") module.exports = Metrics;

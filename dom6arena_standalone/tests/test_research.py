@@ -84,6 +84,16 @@ class ResearchSources(unittest.TestCase):
         self.assertEqual(overview["research_conflicts"], [6])
         self.assertNotIn(6, overview["research"])
 
+    def test_partial_replay_conflict_keeps_independently_agreed_zeroes(self):
+        raw = turn(replay(), replay((4,) + MEKONE[1:]))
+        result = desktop_backend.research_overview(self.path, raw, 88, replays=True)
+        self.assertNotIn(6, result["research"])
+        partial = result["partial_research"][6]
+        self.assertEqual(partial["source"], "replay")
+        self.assertEqual(partial["levels"]["blood"], 0)
+        self.assertEqual(len(partial["levels"]), 6)
+        self.assertNotIn("conj", partial["levels"])
+
     def test_participants_without_replay_stay_visible_with_no_guessed_levels(self):
         designs = [{"nation": n, "god": name} for n, name in
                    [(1, "Special"), (5, ""), (6, "Alpha"), (70, "Beta"), (88, "Gamma")]]

@@ -3,6 +3,8 @@
 // Codes from the strategic command byte. The province argument is interpreted
 // only by the paired-order reader, never for a turn-start or replay record.
 const Strategy = (() => {
+  const identity = u => u?.uid == null ? null : [u.uid, u.id, Boolean(u.commander)].join("/");
+  const sameGod = (u, god) => Boolean(god && u?.uid === god.uid && u.commander && (u.pretender || u.id === god.id));
   const names = {
     0:"防守 / 围城", 1:"移动", 2:"隐匿", 3:"巡逻", 4:"研究", 5:"提升道系", 6:"传教",
     7:"搜索魔法地点", 8:"猎血", 9:"施放仪式", 10:"成为先知", 11:"锻造", 12:"招募",
@@ -79,8 +81,8 @@ const Strategy = (() => {
     for (const pick of picks) {
       const active = pick.units.filter(u => {
         if (u.uid == null) return !pick.excluded.includes(u.key);
-        const group = known.get(u.uid);
-        return group.winner === pick && !group.excluded && god?.uid !== u.uid;
+        const group = known.get(identity(u)) ?? known.get(u.uid);
+        return group.winner === pick && !group.excluded && !sameGod(u, god);
       });
       const leaders = new Set(active.filter(u => u.commander).map(u => u.key));
       if (god && pick.kind !== "battle" && pick.sourceId === primary) leaders.add("u" + god.uid);
@@ -135,22 +137,22 @@ const Strategy = (() => {
     for (const [before, after] of changes) {
       const old = new Set(before.excluded), current = new Set(after.excluded);
       for (const u of after.units) {
-        if (u.uid != null && old.has(u.key) !== current.has(u.key)) decisions.set(u.uid, current.has(u.key));
+        if (u.uid != null && old.has(u.key) !== current.has(u.key)) decisions.set(identity(u), current.has(u.key));
       }
     }
     return picks.map(pick => {
       if (changes.has(pick)) return changes.get(pick);
-      if (!decisions.size || !pick.units.some(u => decisions.has(u.uid))) return pick;
+      if (!decisions.size || !pick.units.some(u => decisions.has(identity(u)))) return pick;
       const excluded = new Set(pick.excluded);
       for (const u of pick.units) {
-        if (!decisions.has(u.uid)) continue;
-        if (decisions.get(u.uid)) excluded.add(u.key);
+        if (!decisions.has(identity(u))) continue;
+        if (decisions.get(identity(u))) excluded.add(u.key);
         else excluded.delete(u.key);
       }
       return {...pick, excluded:[...excluded]};
     });
   }
-  return {orderLabel, groups, roles, roleText, circles, totals, projected, reconcile, refreshedPicks};
+  return {identity, sameGod, orderLabel, groups, roles, roleText, circles, totals, projected, reconcile, refreshedPicks};
 })();
 
 if (typeof module !== "undefined") module.exports = Strategy;

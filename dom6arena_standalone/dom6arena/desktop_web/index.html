@@ -9,7 +9,8 @@
   <link rel="stylesheet" href="roster.css">
   <link rel="stylesheet" href="library.css">
   <link rel="stylesheet" href="tests-library.css">
-  <link rel="stylesheet" href="analysis.css">
+<link rel="stylesheet" href="analysis.css">
+<link rel="stylesheet" href="workbench.css">
   <script defer src="strategy.js"></script>
   <script defer src="options.js"></script>
   <script defer src="equipment.js"></script>
@@ -22,7 +23,10 @@
   <script defer src="tests-library.js"></script>
   <script defer src="map-tools.js"></script>
   <script defer src="views.js"></script>
-  <script defer src="analysis.js"></script>
+<script defer src="analysis.js"></script>
+<script defer src="workbench.js"></script>
+<script defer src="combat-metrics.js"></script>
+<script defer src="metrics.js"></script>
 </head>
 <body>
 <header class="masthead"><div class="heading-lockup">
@@ -379,6 +383,22 @@
     </details>
     <fieldset>
       <legend>测试设置</legend>
+      <details class="experiment" open>
+        <summary>战场来源与天平</summary>
+        <div class="bar"><select id="field-source" aria-label="战场来源"><option value="auto">自动匹配</option><option value="manual">手动设置</option></select>
+        <button type="button" id="field-apply">重新读取</button><button type="button" id="designs">各国神明与祝福</button></div>
+        <small id="field-note" role="status"></small>
+        <div class="field-grid" id="scales"></div>
+        <div class="bar"><label>神域国家 <select id="field-nation"><option value="">使用下方归属</option></select></label>
+        <label>人口类型 <input id="poptype" type="number" min="1" max="249" placeholder="默认"></label></div>
+      </details>
+      <details class="experiment"><summary>双方继承与战术方案</summary>
+        <div id="inherit"></div>
+        <div class="bar"><input id="plan-name" placeholder="方案名或新变体名" maxlength="100" aria-label="方案名">
+          <button type="button" id="plan-save">另存方案</button><button type="button" id="plan-refresh">刷新</button></div>
+        <div id="plan-list"></div><button type="button" id="plan-run">按顺序测试所选方案并比较</button>
+        <small id="plan-note" role="status"></small>
+      </details>
       <div class="test-settings">
         <label>战场地形
           <select id="terrain"><option value="plains">平原</option><option value="forest">森林</option><option value="mountains">山地</option><option value="swamp">沼泽</option><option value="waste">荒地</option><option value="farm">农田</option><option value="sea">海洋</option></select>
@@ -392,7 +412,7 @@
         <label>蜡烛数 <select id="dominion-candles" disabled></select></label>
         <small id="dominion-help">整批固定。神明只在己方神域内自动受祝福。</small>
         <div class="pd-settings">
-          <label>省份防御 <input id="pd" type="number" min="0" max="100" value="0" required></label>
+          <label>省份防御 <input id="pd" type="number" min="0" max="125" value="0" required></label>
           <span id="pd-presets" role="group" aria-label="常用省防等级"></span>
           <small id="pd-defender" role="status"></small>
         </div>
@@ -512,15 +532,6 @@
     <button type="button" id="roster-apply" class="primary">应用选择</button>
   </div>
 </dialog>
-<dialog id="attack-dialog" aria-labelledby="attack-title" aria-describedby="attack-note">
-  <h2 id="attack-title"></h2>
-  <p id="attack-note"></p>
-  <ul id="attack-list"></ul>
-  <div class="bar">
-    <button type="button" id="attack-back" autofocus>返回调整</button>
-    <button type="button" id="attack-all" class="primary">全部单独出战并开始测试</button>
-  </div>
-</dialog>
 <dialog id="gear-dialog" aria-labelledby="gear-title">
   <header class="bar battle-header">
     <h2 id="gear-title">调整装备</h2>
@@ -556,7 +567,8 @@
     <canvas id="formation-plot" aria-label="交战双方指挥官和小队的相对站位"></canvas>
     <div class="formation-key">● 指挥官　■ 小队　◎ 多支部队重叠</div>
     <label for="formation-choice">查看站位</label><select id="formation-choice"></select>
-    <ul id="formation-detail"></ul><p id="formation-notes" class="hint"></p>
+      <button type="button" id="formation-undo" disabled>撤销上次移除</button>
+      <ul id="formation-detail"></ul><p id="formation-notes" class="hint"></p>
   </div>
 </dialog>
 <dialog id="analysis-dialog" aria-labelledby="analysis-title">
@@ -662,5 +674,7 @@
     <p class="research-warning" role="status" hidden></p>
   </fieldset>
 </template>
+<dialog id="design-dialog"><form method="dialog"><button>关闭</button></form>
+<h2>神明与祝福 · 已载入的同局同回合视角</h2><div id="design-table"></div></dialog>
 </body>
 </html>

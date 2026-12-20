@@ -166,7 +166,7 @@ def _replay_snapshots(raw: bytes, owner: int):
             yield table, {"number": number, "province": province if 0 < province <= 65535 else None}
 
 
-def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None) -> tuple[dict[int, dict], set[int]]:
+def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None, partial=None) -> tuple[dict[int, dict], set[int]]:
     """Read verified profiles and distinguish conflicting replays from missing data."""
     name_end = raw.find(b"\x4f", 38, 166)
     if name_end <= 38:
@@ -174,6 +174,7 @@ def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None) -> tupl
     turn_key = raw[14:26]
     game_name = raw[38:name_end + 1]
     profiles, snapshots, conflicts = {}, {}, set()
+    consensus = {}
     sources = [turn, *(candidate for candidate in sorted(turn.parent.glob("*.trn"))
                        if candidate != turn and not candidate.is_symlink())]
     for source in sources:
@@ -196,6 +197,8 @@ def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None) -> tupl
         evidence = {"file": source.name, "sha256": hashlib.sha256(data).hexdigest()}
         profile = dict(evidence, source="turn", levels=dict(zip(ALIASES, record.levels)),
                        points=dict(zip(ALIASES, record.points)))
+        known = consensus.setdefault(nation, profile["levels"].copy())
+        consensus[nation] = {k: v for k, v in known.items() if profile["levels"][k] == v}
         # The chosen file is authoritative for its owner. Don't choose another
         # nation's conflicting copies by filename order after a rehost.
         first = profiles.setdefault(nation, profile)
@@ -217,6 +220,10 @@ def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None) -> tupl
             continue
         if len({levels for levels, points in variants}) != 1:
             conflicts.add(nation)
+            if partial is not None:
+                levels = next(iter(variants))[0]
+                partial[nation] = dict(source="replay", levels={
+                    k: levels[i] for i, k in enumerate(ALIASES) if all(v[i] == levels[i] for v, _ in variants)})
             continue
         # Two battle snapshots may agree on the completed levels but differ
         # in partial progress. Only expose counters confirmed by every view.
@@ -225,6 +232,8 @@ def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None) -> tupl
                  if all(other[i] == points[i] for _, other in variants)}
         profiles[nation] = dict(evidence, source="replay", levels=dict(zip(ALIASES, levels)), points=known)
     for nation in conflicts:
+        if partial is not None and nation in consensus:
+            partial[nation] = dict(source="turn", levels=consensus[nation])
         profiles.pop(nation, None)
     return profiles, conflicts
 

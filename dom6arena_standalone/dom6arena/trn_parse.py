@@ -825,7 +825,7 @@ def _looks_like_record(raw: bytes, pos: int, *, paired=False) -> bool:
     # the type/province/origin checks already filter out false matches.
     return (typ in VALID_UNITS and hp > 0
             and 1 <= here <= _province_max
-            and (1 <= origin <= _province_max or (paired and origin == 0xfffe)))
+            and (1 <= origin <= _province_max or origin == 0xfffe))
 
 
 def vcr_ranges(raw: bytes) -> list[tuple[int, int]]:

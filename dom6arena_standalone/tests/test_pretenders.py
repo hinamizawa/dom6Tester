@@ -49,6 +49,22 @@ class PretenderTests(unittest.TestCase):
             self.assertEqual((god['name'], god['unit']['uid'], god['com']['uid']), ('raven', uid, uid))
             self.assertEqual(god, pretenders.find(raw, nation, units=records, designs=designs))
 
+    def test_independent_god_mount_keeps_its_own_uid_type_and_state(self):
+        from dom6arena import combined
+        raw = bytearray(turn(master=-2, rider=True))
+        # Reuse the first ordinary body as a horse linked to the second.
+        struct.pack_into("<H", raw, 64+36, 3516)
+        struct.pack_into("<i", raw, 64+85, 42)
+        struct.pack_into("<H", raw, 64+44, 73)
+        raw[64+30] |= 1
+        god = participants.current_god(bytes(raw), 14)
+        mount, = god["mounts"]
+        self.assertEqual((mount["type"], mount["src_uid"], mount["master"], mount["state"].xp),
+                         (3516, 41, 42, 73))
+        leader, horse = combined._normalize([dict(god, source_index=-1, real_god=True)])
+        self.assertEqual(horse["spec"]["master"], leader["uid"])
+        self.assertNotEqual(leader["uid"], 42)
+
     def test_orders_update_only_the_owned_god(self):
         raw = turn()
         orders = bytes(50) + command(42, 12) + command(43, 13)
@@ -74,9 +90,10 @@ class PretenderTests(unittest.TestCase):
             participants.check_god(participants.current_god(raw, 14), chosen)
         participants.check_god(participants.current_god(raw, 14), dict(uid=42))
 
-    def test_missing_ambiguous_or_mounted_god_is_unavailable(self):
-        for raw, reason in [(turn(duplicate=True), '多个'), (turn(master=-2), '坐骑'),
-                            (turn(rider=True), '坐骑'),
+    def test_missing_or_ambiguous_god_is_unavailable(self):
+        for partial in (turn(master=-2), turn(rider=True)):
+            self.assertEqual(pretenders.find(partial, 14)["mounts"], [])
+        for raw, reason in [(turn(duplicate=True), '多个'),
                             (turn(commands=command(42) * 2), '不唯一'),
                             (turn(commands=b''), '指挥官'),
                             (turn(commands=trn_parse.VCR_MAGIC + command(42) + trn_parse.BCD_HEAD), '指挥官')]:

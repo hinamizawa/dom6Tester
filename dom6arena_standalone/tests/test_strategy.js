@@ -37,10 +37,12 @@ test("refresh preserves individual choices, manual gear, deployment and filters 
   assert.equal(pick.rosterHash, "old");
   const follow = Strategy.reconcile(pick, next, true);
   assert.deepEqual(follow.updated.excluded, ["u1","u2"]);
-  const older = {units:[{uid:2,key:"a"},{uid:3,key:"b"},{uid:null,key:"unknown"}],excluded:["b","unknown"]};
+  const older = {units:[{uid:2,id:538,key:"a"},{uid:3,id:538,key:"b"},{uid:null,key:"unknown"}],excluded:["b","unknown"]};
   const merged = Strategy.refreshedPicks([pick,older],new Map([[pick,follow.updated]]));
   assert.deepEqual(merged[1].excluded,["unknown","a"]);
   assert.deepEqual(older.excluded,["b","unknown"]);
+  const recycled = {...older, units:older.units.map(u => ({...u,id:999}))};
+  assert.deepEqual(Strategy.refreshedPicks([pick,recycled],new Map([[pick,follow.updated]]))[1].excluded,["b","unknown"]);
   assert.equal(merged[1].units,older.units);
   delete next.units[1].leader;
   assert.deepEqual(Strategy.reconcile(pick, next, true).updated.excluded, ["u1","u3","u2"]);

@@ -4,15 +4,17 @@
 // archer must stay independent of every other archer of the same type.
 function rosterSelection(picks, pick) {
   const known = new Map(), rows = [];
+  const priority = source => ({own:3, observed:2, scout:1})[source.kind] ?? 0;
   for (const source of picks) {
     const excluded = new Set(source.excluded);
     for (const unit of source.units) {
-      let group = known.get(unit.uid);
+      let group = known.get(Strategy.identity(unit));
       if (!group) {
         group = {winner: source, excluded: false, records: 0};
-        if (unit.uid != null) known.set(unit.uid, group);
+        if (unit.uid != null) known.set(Strategy.identity(unit), group);
       }
-      if (source.turn > group.winner.turn) group.winner = source;
+      if (source.turn > group.winner.turn ||
+          (source.turn === group.winner.turn && priority(source) > priority(group.winner))) group.winner = source;
       group.records++;
       if (excluded.has(unit.key)) group.excluded = true;
       if (source === pick) rows.push({unit, group});
@@ -25,7 +27,7 @@ function rosterSelection(picks, pick) {
       if (other === pick) continue;
       const excluded = new Set(other.excluded);
       for (const unit of other.units) {
-        const group = known.get(unit.uid);
+        const group = known.get(Strategy.identity(unit));
         if (!group || group.records < 2) continue;
         if (group.excluded) excluded.add(unit.key);
         else excluded.delete(unit.key);
@@ -37,11 +39,11 @@ function rosterSelection(picks, pick) {
 }
 
 function hasRosterLeader(leader, known, pick, god, primaryId) {
-  const group = known.get(leader?.uid);
+  const group = known.get(Strategy.identity(leader));
   if (group?.winner !== pick) return false;
   // A separately selected god keeps its current squads only. Its underlying
   // exclusion is suspended until the independent selection is cleared.
-  if (leader.uid === god?.uid) {
+  if (Strategy.sameGod(leader, god)) {
     return primaryId != null && pick.sourceId === primaryId && pick.kind !== "battle";
   }
   return !group.excluded;
@@ -55,8 +57,9 @@ function pruneAdjustments(picks, god, primaryId, notify = true) {
   let removed = 0;
   for (const pick of picks) {
     function active(uid) {
-      const group = known.get(uid);
-      return group?.winner === pick && !group.excluded && god?.uid !== uid;
+      const unit = pick.units.find(u => u.uid === uid);
+      const group = known.get(Strategy.identity(unit));
+      return group?.winner === pick && !group.excluded && !Strategy.sameGod(unit, god);
     }
     if (pick.adjustments) {
       const keep = pick.adjustments.filter(edit => active(edit.uid));
@@ -123,59 +126,13 @@ function soloEdit(unit, current, enabled) {
   return edit.items || edit.deploy ? edit : null;
 }
 
-function showAttackIssue(side, issue, unchanged) {
-  const dialog = id("attack-dialog"), list = id("attack-list"), all = id("attack-all");
-  const label = armies[side].label;
-  const candidates = issue.solo.map(({index, key, uid}) => {
-    const pick = selections[side][index];
-    const unit = pick.units.find(u => u.key === key && u.uid === uid);
-    if (!unit) throw new Error("参战名单已变化，请重新核对");
-    return {pick, unit};
-  });
-  id("attack-title").textContent = label + (candidates.length ? "进攻 · 确认单独出战" : "进攻 · 没有可出战的编队");
-  const note = id("attack-note");
-  if (candidates.length) {
-    note.textContent = `仅选中了 ${candidates.length} 名未带兵的指挥官。要让以下指挥官全部单独进攻吗？也可返回「筛选」逐人指定。`;
-  } else if (!issue.commanders) {
-    note.textContent = "进攻方缺少指挥官。请加入一名带兵的指挥官，或在「筛选」中为指挥官勾选「单独出战」。仅加派未编队士兵无法进攻。";
-  } else if (issue.soldiers) {
-    note.textContent = `已选 ${issue.commanders} 名指挥官和 ${issue.soldiers} 名士兵，没有保留完整编队。请在「筛选」中恢复编队，或勾选「单独出战」。未编队士兵需另行指定。`;
-  } else {
-    note.textContent = "部分指挥官缺少身份或命令记录，无法全部单独出战。请在「筛选」中逐人指定，或换用有完整指挥官记录的回合。";
-  }
-  list.replaceChildren();
-  for (const {pick, unit} of candidates) {
-    const name = unit.commander === unit.name ? unit.name : unit.commander + " · " + unit.name;
-    list.append(element("li", `${name} · ID ${unit.uid} · T${pick.turn} · 省 ${pick.province}`));
-  }
-  list.hidden = all.hidden = !candidates.length;
-  id("attack-back").onclick = () => dialog.close();
-  all.onclick = () => {
-    dialog.close();
-    try {
-      unchanged();
-      for (const {pick, unit} of candidates) {
-        const edits = pick.adjustments ??= [];
-        const i = edits.findIndex(e => e.key === unit.key);
-        edits[i < 0 ? edits.length : i] = soloEdit(unit, edits[i], true);
-      }
-      refreshArmies();
-      id("start").click();
-    } catch (error) {
-      status(error.message);
-    }
-  };
-  dialog.onclose = () => { all.onclick = null; };
-  status("未开始测试，请核对进攻方的出战选择");
-  dialog.showModal();
-}
 
 function editRoster(side, pick) {
   const dialog = id("roster-dialog"), list = id("roster-list");
   const query = id("roster-query"), role = id("roster-role"), type = id("roster-type"), squad = id("roster-squad");
   const {rows, apply, known} = rosterSelection(selections[side], pick);
   const god = armies[side].pretender.selected;
-  const independent = row => god && row.unit.uid === god.uid;
+  const independent = row => Strategy.sameGod(row.unit, god);
   const included = row => independent(row) || !row.group.excluded;
   const adopted = row => row.group.winner === pick && included(row) && !independent(row);
   const byKey = new Map(rows.map(row => [row.unit.key, row]));
@@ -265,7 +222,7 @@ function editRoster(side, pick) {
     if (rows.some(independent)) notes.push("单独加入的神明只出战一次，在主面板中调整装备或取消参战。");
     if (pick.kind === "scout" && rows.some(row => row.unit.uid == null)) {
       notes.push("匿名侦察估计按来源单独筛选，不支持指定未编队出战。");
-      if (side === "enemy" && removed.length) notes.push("应用排除会重置该省的手动人数。");
+      if (side === "enemy" && removed.length) notes.push("侦察人数调整后再按名单排除, 已确认的单位优先。");
     }
     if (removed.some(row => row.unit.commander)) notes.push("排除指挥官不会排除其士兵。");
     if (!contributing.length) notes.push("合并后本来源未加入任何单位。");

@@ -13,7 +13,7 @@ def _row(uid, source, *, commander=False, riding=False):
     com = None
     if commander:
         tail = bytearray(build.COM_TAIL)
-        struct.pack_into('<I', tail, build.T_UIDREF, uid + 1)
+        struct.pack_into('<I', tail, build.T_PERSONAL, uid + 1)
         tail[build.T_SPELL_SCRIPTS] = 4 + source
         com = dict(name='Iris', tail=bytes(tail), squads=[17],
                    slots=[assumptions.EMPTY, 17] + [assumptions.EMPTY] * 3)
@@ -38,7 +38,7 @@ class CombinedTests(unittest.TestCase):
             self.assertEqual(leader['com']['squads'], [member['report_squad']])
             tail = leader['com']['tail']
             self.assertEqual(tail[build.T_SPELL_SCRIPTS], spell)
-            self.assertEqual(struct.unpack_from('<I', tail, build.T_UIDREF)[0], member['uid'])
+            self.assertEqual(struct.unpack_from('<I', tail, build.T_PERSONAL)[0], 71 if spell == 4 else 21)
 
     def test_primary_orders_stay_local_and_no_fallback_after_exclusion(self):
         with tempfile.TemporaryDirectory() as name:
@@ -60,7 +60,7 @@ class CombinedTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             tail = rows[0]['com']['tail']
             self.assertEqual(tail[build.T_SPELL_SCRIPTS], 5)
-            self.assertEqual(struct.unpack_from('<I', tail, build.T_UIDREF)[0], 0)
+            self.assertEqual(struct.unpack_from('<I', tail, build.T_PERSONAL)[0], 71)
             picks[1]['excluded'] = ['u70']
             with patch.object(roster, 'records', side_effect=[old, new]), self.assertRaisesRegex(ValueError, '为空'):
                 combined.prepare(side, path)
@@ -78,8 +78,8 @@ class CombinedTests(unittest.TestCase):
                 rows, stats = combined.prepare(side, path)
                 self.assertEqual([r['type'] for r in rows], [33, 19, 3516])
                 self.assertEqual(stats['excluded'], 1)
-                with self.assertRaisesRegex(ValueError, '同时'):
-                    combined.prepare(side, path, model=model)
+                rows, _ = combined.prepare(side, path, model=model)
+                self.assertEqual(sum(r['type'] == 33 for r in rows), 4)
                 pick['excluded'] = []
                 rows, _ = combined.prepare(side, path, model=model)
                 self.assertEqual(sum(r['type'] == 33 for r in rows), 5)
@@ -105,7 +105,11 @@ class CombinedTests(unittest.TestCase):
         raw = bytearray(2 * build.STRIDE)
         for i, record in enumerate(selected):
             struct.pack_into('<H', raw, i * build.STRIDE + 32, record['type'])
-        splices = [(0, 1, build._com_record(5, 'Iris', 1, [], tail))]
+        struct.pack_into('<I', raw, build.STRIDE + 28, 17)
+        splices = [(0, 1, build._com_record(5, 'Iris', 1, [17], tail))]
+        with self.assertRaisesRegex(ValueError, '指挥官变化'):
+            combined.check_staged(raw, 0, build.STRIDE, [0, build.STRIDE], specs, selected,
+                                  [(0, 1, build._com_record(5, 'Iris', 1, [], tail))])
         args = raw, 0, build.STRIDE, [0, build.STRIDE], specs, selected
         combined.check_staged(*args, splices)
         tail[0] = 34

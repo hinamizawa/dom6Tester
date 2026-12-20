@@ -24,7 +24,7 @@ const reuseBatch = (() => {
       const scout = army.picks.find(p => p.kind === "scout" && String(p.province) === province);
       const source = scout && army.sources.find(t => t.id === scout.sourceId);
       const units = source?.scout_counts[province];
-      requireValue(units && !scout.excluded.length && rows && typeof rows === "object" && !Array.isArray(rows),
+      requireValue(units && rows && typeof rows === "object" && !Array.isArray(rows),
         "无法核实省 " + province + " 的侦察来源");
       for (const [key, n] of Object.entries(rows)) {
         requireValue(units.some(u => u.editable && String(u.id) === key) && integer(n, 0, 5000),
@@ -68,6 +68,8 @@ const reuseBatch = (() => {
       Object.assign(pick, report);
       pick.title = "战报 " + (report.seq + 1) + " · " + source.nations[nation] +
         (copy === "attacker" ? "（攻）" : "（守）");
+    } else if (kind === "observed") {
+      pick.title = "当前已知 · " + source.nations[nation] + " (可能不全)";
     } else if (kind === "scout") {
       pick.title = "侦察估计 · " + source.nations[nation];
     }
@@ -110,19 +112,22 @@ const reuseBatch = (() => {
       preview.pretenders[side] = {...pretender};
       // Pending orders are never archived. Validate against the newly read
       // historical script on the next preview/run, like a restored roster.
-      if (side === "player" && settings.orders_hash) delete preview.pretenders[side].originalScript;
+      if (side === "player" && (settings.orders_hash || settings.recheck_orders)) delete preview.pretenders[side].originalScript;
     }
     for (const item of saved.picks) {
       const index = item.file_index ?? primary;
       const source = files[index];
       requireValue(Number.isInteger(index) && source, "找不到历史部队来源");
       if (!sources.includes(source)) sources.push(source);
-      const ordered = side === "player" && source === main && item.kind === "own" && settings.orders_hash;
+      const ordered = side === "player" && source === main && item.kind === "own" &&
+        (settings.orders_hash || settings.recheck_orders);
       picks.push(await preparePick(side, nation, source, item, ordered));
     }
     requireValue(!pruneAdjustments(picks, god, main.id, false), "归档回合的编队或出战调整与原配置有冲突");
     requireValue(god || picks.some(p => p.excluded.length < p.units.length) ||
-      (side !== settings.attacker && settings.pd > 0 && !picks.length), armies[side].label + "缺少可用的参战单位");
+      (side !== settings.attacker && settings.pd > 0) ||
+      (side === "enemy" && (saved.assumptions?.extra?.length || Object.keys(saved.assumptions?.counts ?? {}).length)),
+      armies[side].label + "缺少可用的参战单位");
     preview[side] = picks.map(({units, ...pick}) => pick);
     return {nation, main, sources, picks, research, god, pretender};
   }
@@ -178,17 +183,20 @@ const reuseBatch = (() => {
     const panel = armies[side];
     panel.nation.value = nation;
     fillResearch(panel);
-    for (const [key, input] of Object.entries(panel.inputs)) input.value = research[key] ?? "";
+    for (const [key, input] of Object.entries(panel.inputs)) {
+      if (key in research) input.value = research[key];
+    }
     syncResearch(panel);
     if (god) panel.pretender.restore(main, pretender, god);
   }
 
-  return async batch => {
+  return async (batch, recipe = null) => {
     requireValue(!running, "请先完成或取消当前测试");
-    const {settings, sources, warnings = []} = await api("test-reuse", null, {batch, keep: keepIds()});
+    const {settings, sources, warnings = []} = recipe ?? await api("test-reuse", null, {batch, keep: keepIds()});
+    Workbench.terrainOption(settings.terrain);
     const {attacker, terrain, pd = 0, dominion = 0, count = 1, mode, retention = "all"} = settings;
     requireValue(option("attacker", attacker) && option("terrain", terrain) && option("retention", retention) &&
-      integer(dominion, -10, 10) && integer(pd, 0, 100) && !(pd && terrain === "sea") && integer(count, 1, 500) &&
+      integer(dominion, -10, 10) && integer(pd, 0, 125) && integer(count, 1, 500) &&
       (mode === "auto" || mode === "prebattle" && count === 1), "历史战场或结算设置无效");
     requireValue(sources.length >= 2 && sources.every(s => s.archive && !s.map_error && s.planes.length),
       "回合档案缺少地图或 Mod，无法恢复战斗配置");
@@ -213,7 +221,7 @@ const reuseBatch = (() => {
       warnings.push("原配置使用过回放科研。将沿用已保存的等级，读取回放科研仍关闭。");
     }
     if (settings.dominion === undefined) warnings.push("旧批次未固定战场神域，本次载入设为中立。");
-    if (!await confirmDraft(draft, warnings, settings)) return false;
+    if (!recipe && !await confirmDraft(draft, warnings, settings)) return false;
 
     id("linked").checked = id("enemy-row").hidden = files[0] === files[1];
     document.querySelector('input[name="side"][value="player"]').checked = true;
@@ -224,11 +232,12 @@ const reuseBatch = (() => {
     id("mode").value = count > 1 ? "batch" : mode;
     id("count").value = count;
     id("retention").value = retention;
-    id("capture-journal").checked = false;
+    id("capture-journal").checked = Boolean(settings.journal);
     id("count-group").hidden = id("retention-group").hidden = count === 1;
     retentionHint();
     loadArmy("player", draft.player);
     loadArmy("enemy", draft.enemy);
+    Workbench.restore(settings);
     refreshArmies();
     battleOptions.restore(enemy);
     await showSource({prepared});

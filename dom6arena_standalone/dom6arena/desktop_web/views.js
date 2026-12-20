@@ -97,6 +97,7 @@ function positionName(group) {
 async function openFormation() {
   if (!info) return;
   const version = ++formationVersion;
+  if (!id("formation-dialog").open) Workbench.resetUndo();
   const attacker = id("attacker").value, defender = attacker === "player" ? "enemy" : "player";
   const order = [attacker,defender];
   const pretenders = {};
@@ -111,7 +112,7 @@ async function openFormation() {
   });
   id("formation-view").hidden = true;
   id("formation-status").textContent = "正在读取编队命令…";
-  id("formation-dialog").showModal();
+  if (!id("formation-dialog").open) id("formation-dialog").showModal();
   try {
     const data = await api("preview",null,payload);
     if (version !== formationVersion) return;
@@ -133,7 +134,8 @@ async function openFormation() {
         for (const mark of source.marks) {
           const key = [side,mark.x,mark.y].join('/');
           if (!groups.has(key)) groups.set(key,{side,label,right:i===1,x:mark.x,y:mark.y,marks:[]});
-          groups.get(key).marks.push({...mark, turn: source.turn, name: source.pretender ? "神明 " + mark.name : mark.name});
+          groups.get(key).marks.push({...mark, side, pick:source.pick, turn:source.turn,
+            name: source.pretender ? "神明 " + mark.name : mark.name});
         }
       }
     }
@@ -199,6 +201,7 @@ function paintFormation(updateDetails = true) {
     const troops = Object.entries(m.units).map(([name,n])=>name+" × "+n).join("，");
     const row = element("li","省 "+m.province+" · "+title+m.name+(m.held ? "（自动进攻时留守）" : "")+"　"+troops);
     if (m.kind === "commander") row.append(battleScript(m.script, m.turn));
+    Workbench.editMark(row, m);
     return row;
   }));
 }

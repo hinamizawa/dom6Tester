@@ -14,7 +14,7 @@ def current_god(raw, nation, orders=None):
     unit, com = found["unit"], found["com"]
     spec, = build._army_unitspecs(raw, [unit])
     return dict(id=unit["type"], uid=unit["uid"], key=f"u{unit['uid']}",
-                commander=found["name"], com=com, spec=spec, mounts=[],
+                commander=found["name"], com=com, spec=spec, mounts=found.get("mounts", []),
                 province=unit["province"], pos=unit["pos"], squad=None)
 
 
@@ -73,7 +73,8 @@ def apply_selection(rows, picks, side, primary, orders, *, read_turn=None):
         god = current_god(raw, side["nation"], orders)
         god["intent"] = check_god(god, chosen)
         # Reuse this pick's squad namespace only for a matching current army.
-        same = next((r for r in rows if r["uid"] == god["uid"]), None)
+        same = next((r for r in rows if r["uid"] == god["uid"] and
+                     (r.get("real_god") or (r["id"] == god["id"] and r["commander"]))), None)
         index = same["source_index"] if same else -1
         if index >= 0 and (not picks[index]["_primary"] or picks[index]["kind"] == "battle"):
             index = -1

@@ -39,6 +39,54 @@ def terrain_types(mask):
     return types
 
 
+# Adapted from TerwalEast/dom6tester (230f88a), with local format and staging checks.
+def terrain_name(mask):
+    return "、".join(TERRAIN[i][1] for i in terrain_types(mask))
+
+
+def terrain_key(mask):
+    """Keep compound terrain, excluding province size, start and other flags."""
+    return "+".join(terrain_types(mask)) if not mask & CAVE_WALL else None
+
+
+def battle_mask(key):
+    if not isinstance(key, str):
+        raise ValueError("战场地形无效")
+    mask = 0
+    for kind in key.split("+"):
+        if kind not in TERRAIN or kind == "wall":
+            raise ValueError("战场地形无效")
+        mask |= TERRAIN[kind][0]
+    if terrain_key(mask) != key:
+        raise ValueError("战场地形组合无效")
+    return mask
+
+
+@dataclass(frozen=True)
+class TerrainAnchor:
+    coordinates: bytes
+    mask: int
+
+
+def terrain_anchors(image, map_path, first):
+    """Index raw map coordinates without loading the full province pixel grid."""
+    with Path(image).open("rb") as f:
+        header = f.read(HEADER.size)
+        if len(header) != HEADER.size:
+            return {}
+        magic, version, _, _, count = HEADER.unpack(header)
+        if (magic, version) != (0xDB775, 3) or not 0 < count <= 65535:
+            return {}
+        records = f.read(count * ANCHOR.size)
+    if len(records) != count * ANCHOR.size:
+        return {}
+    # Arena copies share .d6m geometry but change #terrain in the text map.
+    overrides = {int(i): int(value) for i, value in re.findall(
+        r"^\s*#terrain[ \t]+(\d+)[ \t]+(\d+)\b", Path(map_path).read_text(encoding="latin1"), re.M)}
+    return {first + i - 1: TerrainAnchor(struct.pack("<HH", x, y), overrides.get(i, mask))
+            for i, (x, y, mask, _) in enumerate(ANCHOR.iter_unpack(records), 1)}
+
+
 @dataclass
 class Plane:
     width: int

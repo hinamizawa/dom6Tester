@@ -45,7 +45,12 @@ def sources(values, prepared, orders, moved, attacker, warn):
                 sources[path] = raw, hashlib.sha256(raw).hexdigest()
             raw, digest = sources[path]
             commands = orders if side == "player" and pick.get("file_index", 0) == 0 else None
-            for row in roster.records(raw, pick, commands):
+            observed = roster.records(raw, pick, commands)
+            by_squad = {s: (u["uid"], i) for u in observed if u.get("com")
+                         for i, s in enumerate(u["com"]["slots"]) if s != 0xffffffff}
+            for row in observed:
+                if not row["commander"] and row.get("squad") in by_squad:
+                    row["source_leader"], row["source_slot"] = by_squad[row["squad"]]
                 if row["uid"] is not None and row["key"] not in pick.get("excluded", ()):
                     candidates[row["uid"]].append((index, digest, pick["province"], pick["nation"], row))
         choice = spec.get("_pretender")
@@ -53,12 +58,15 @@ def sources(values, prepared, orders, moved, attacker, warn):
             from . import config
             raw = (config.save_dir(spec["save"]) / spec["trn"]).read_bytes()
             god = participants.current_god(raw, nation, orders if side == "player" else None)
-            candidates[god["uid"]] = [(-1, hashlib.sha256(raw).hexdigest(), god["province"], nation, god)]
+            candidates[god["uid"]].append((-1, hashlib.sha256(raw).hexdigest(), god["province"], nation, god))
         staged = prepared["battle_rosters"][nation]
         ambiguous = 0
         seen = set()
         for uid, (original, pick_index) in prepared["origins"].get(side, {}).items():
             options = [x for x in candidates.get(original, ()) if pick_index is None or x[0] in (pick_index, -1)]
+            if choice and original == choice["uid"] and uid in staged:
+                kind, _, leader = staged[uid]
+                options = [o for o in options if (o[0] == -1) == (leader and kind == god["id"])]
             if len(options) != 1 or uid not in staged:
                 ambiguous += 1
                 continue
@@ -71,10 +79,43 @@ def sources(values, prepared, orders, moved, attacker, warn):
             seen.add((index, original))
             actors.append(dict(side=side, nation=nation, uid=uid, type_id=kind, commander=leader,
                                name=row["commander"] or row["name"], source_uid=original, source_nation=owner,
+                               source_leader=row.get("source_leader"), source_slot=row.get("source_slot"),
                                pick=index, digest=digest, province=province, sent=nation != attacker or uid in moved))
         if ambiguous:
             warn(f"{side} 有 {ambiguous} 个来源身份或兵种无法核对, 已跳过个人追踪")
     return actors
+
+
+def verify_links(raw, report, actors, nation, units, warn):
+    """Join original identities to opening squads, independently of the staged squad numbers."""
+    from . import binary_records
+    selected = [a for a in actors if a["nation"] == nation and a["sent"]]
+    leaders = {(a["digest"], a["pick"], a["source_uid"]): a["uid"]
+               for a in selected if a["commander"]}
+    linked = [a for a in selected if a.get("source_leader") is not None]
+    if not linked:
+        return
+    table = binary_records.replay(raw, report["vcr"], report["bcd"])
+    if table is None:
+        warn(f"国家 {nation} 无法独立核对回放指挥官和原小队.")
+        return
+    slots = {}
+    missing = defaultdict(list)
+    for a in linked:
+        key = a["digest"], a["pick"], a["source_leader"]
+        leader = leaders.get(key, leaders.get((key[0], -1, key[2])))
+        if leader is None:  # An explicitly excluded or held commander.
+            continue
+        if leader not in slots:
+            com = table.commander(raw, leader) if leader in table.commanders and leader in units else None
+            slots[leader] = com["slots"] if com else []
+        squad = units.get(a["uid"], {}).get("squad", 0xffffffff)
+        slot = a["source_slot"]
+        if squad == 0xffffffff or slot >= len(slots[leader]) or slots[leader][slot] != squad:
+            missing[key[2], slot].append(a["source_uid"])
+    for (original, slot), changed in missing.items():
+        warn(f"国家 {nation} 原指挥官 {original} 第 {slot+1} 队有 {len(changed)} 人开战归属或位置不符"
+             f" (来源 ID {changed[:5]}), 按实际名单继续.")
 
 
 def outcome(world, table, actor, row, province):
@@ -163,6 +204,10 @@ def summarize(job):
                 detail = json.load(stream)
             if not detail.get("tracking") or not matches_trial(detail, trial):
                 raise ValueError("缺少可核对的个人记录")
+            comparison = detail.get("cast_check", {})
+            casts_known = (detail.get("log_matched") is True and "combat" in detail
+                           and comparison.get("detailed") == comparison.get("matched")
+                           and not any(c.get("unit") is None for c in detail["combat"].get("casts", ())))
             observed = {}
             for actor in detail["tracking"]:
                 key = tuple(actor[k] for k in ("side", "digest", "source_nation", "source_uid", "type_id", "commander", "pick"))
@@ -176,7 +221,8 @@ def summarize(job):
                             or any(row[k] != actor[k] for k in ("nation", "uid", "type_id", "commander"))):
                         raise ValueError("个人记录与开战身份不符")
                     observation.update(index=row["id"], casts=row.get("casts", []), death=row.get("death"),
-                                       script=row.get("script"), matches=row.get("matches"))
+                                       script=row.get("script"), matches=row.get("matches"),
+                                       casts_known=casts_known)
                 observed[key] = (actor, observation)
             for key, (actor, observation) in observed.items():
                 if key not in groups:

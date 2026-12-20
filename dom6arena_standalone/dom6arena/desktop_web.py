@@ -32,6 +32,10 @@ SETTINGS_PATH = PROJECT / "desktop_settings.json"
 ASSETS = {
     "": ("index.html", "text/html; charset=utf-8"),
     "app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "workbench.js": ("workbench.js", "text/javascript; charset=utf-8"),
+    "metrics.js": ("metrics.js", "text/javascript; charset=utf-8"),
+    "combat-metrics.js": ("combat-metrics.js", "text/javascript; charset=utf-8"),
+    "workbench.css": ("workbench.css", "text/css; charset=utf-8"),
     "library.js": ("library.js", "text/javascript; charset=utf-8"),
     "library.css": ("library.css", "text/css; charset=utf-8"),
     "tests-library.js": ("tests-library.js", "text/javascript; charset=utf-8"),
@@ -127,6 +131,24 @@ def default_engine(local):
         except ValueError:
             continue
     return ""
+
+
+def web_defaults():
+    """Expose only the portable Web defaults, without engine or local save paths."""
+    try:
+        settings = json.loads(config.CONFIG_PATH.read_text(encoding="utf-8-sig")).get("web_defaults")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(settings, dict):
+        return {}
+    result = {side: {k: values.get(k) is not False for k in ("xp", "health", "hero")}
+              for side in ("player", "enemy") if isinstance(values := settings.get(side), dict)}
+    if settings.get("retention") in ("all", "reports_only", "typical", "representative"):
+        result["retention"] = settings["retention"]
+    if settings.get("battlefield") in ("manual", "auto"):
+        result["battlefield"] = settings["battlefield"]
+    result["journal"] = settings.get("journal") is True
+    return result
 
 
 def native_picker_available():
@@ -315,7 +337,7 @@ def checked_picks(info, picks):
     seen = set()
     for pick in picks:
         province = pick["province"]
-        identity = (province, pick.get("kind"), pick.get("seq"), pick.get("copy"))
+        identity = (province, pick.get("kind"), pick.get("seq"), pick.get("copy"), pick.get("phase"))
         if identity in seen or not any(p["first"] <= province <= p["last"] for p in info["planes"]):
             raise ValueError("所选省份无效")
         seen.add(identity)
@@ -336,6 +358,9 @@ def checked_picks(info, picks):
         elif pick["kind"] == "own":
             if pick["nation"] != info["nation"] or not land.get("own_units"):
                 raise ValueError("当前回合没有该国部队")
+        elif pick["kind"] == "observed":
+            if not land.get("observed", {}).get(str(pick["nation"])):
+                raise ValueError("该省没有所选国家的当前单位记录")
         elif pick["kind"] != "scout" or not land.get("scout"):
             raise ValueError("当前回合没有该侦察记录")
     return picks
@@ -389,8 +414,7 @@ class Handler(BaseHTTPRequestHandler):
             if source.get("map_error"):
                 raise ValueError(f"{path.name} 缺少地图或 Mod，请补齐依赖后重新导入原回合")
             if expected:
-                compatible_sources(expected, source["signature"])
-            expected = source["signature"]
+                compatible_sources(expected, source["signature"], opponents=path != paths[0])
             keep += "," + source["id"]
             loaded[path] = source
         # The editor can reuse scenario values, never saved commands, paths or an engine.
@@ -435,7 +459,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("回合选择已过期，请重新读取") from None
         if left[1].get("map_error") or right[1].get("map_error"):
             raise ValueError("可查看科研和档案战报. 如需取兵, 请补齐地图和 Mod 后重新载入")
-        compatible_sources(left[1]["signature"], right[1]["signature"])
+        compatible_sources(left[1]["signature"], right[1]["signature"], opponents=True)
         if left[0] == right[0] and left[1]["turn_hash"] != right[1]["turn_hash"]:
             raise ValueError("同一路径的回合已被改写，请重新读取或选择独立的历史文件")
         return {"player": left, "enemy": right}
@@ -467,7 +491,7 @@ class Handler(BaseHTTPRequestHandler):
                     sources.append((path, meta))
                 elif sources[index][1]["turn_hash"] != meta["turn_hash"]:
                     raise ValueError("同一路径的回合已被改写，请重新读取或选择独立的历史文件")
-                pick.update(file_index=index, turn=meta["turn"])
+                pick.update(file_index=index, turn=meta["turn"], observer=meta["nation"])
                 groups.setdefault(index, []).append(pick)
                 if pick["kind"] == "scout":
                     if pick["province"] in scouts:
@@ -530,6 +554,7 @@ class Handler(BaseHTTPRequestHandler):
                 primary = sources[0 if side == "player" else 1]
                 response = self.deployment(primary, side, [], data["attacker"],
                                            side == "player" and not primary[1]["archive"], god=chosen)
+                god_type = response.get("god_type")
                 result[side].extend(dict(group, turn=primary[1]["turn"]) for group in response[side])
                 result["stale_orders"] |= response["stale_orders"]
             def inspect_group(group, describe=False):
@@ -542,13 +567,15 @@ class Handler(BaseHTTPRequestHandler):
                 dropped = roster.exclusions(picks, rows, [p["turn"] for p in picks])
                 for pick, keys in zip(picks, dropped):
                     pick["excluded"] = sorted(keys)
-            for pick in picks:
+            for pick_index, pick in enumerate(picks):
                 if chosen is not None:
                     pick["_god_uid"] = chosen["uid"]
+                    if god_type is not None:
+                        pick["_god_type"] = god_type
                     pick["_god_current"] = (sources[pick["file_index"]][0] == primary[0]
                                             and pick["kind"] != "battle")
                 response = inspect_group([pick])
-                result[side].extend(dict(group, turn=pick["turn"]) for group in response[side])
+                result[side].extend(dict(group, turn=pick["turn"], pick=pick_index) for group in response[side])
                 result["stale_orders"] |= response["stale_orders"]
         return result
 
@@ -600,7 +627,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(combat_review.journal_page(journal, args.get("q", [""])[0], int(args.get("offset", [0])[0]),
                                                   int(args.get("level", [0])[0]), uid))
             return
-        if action == "battle-search" or (action == "battle-detail" and not detail.get("combat") and logs.is_file()):
+        if action in ("battle-search", "battle-metrics") or (action == "battle-detail" and not detail.get("combat") and logs.is_file()):
             try:
                 side = settings.get("attacker")
                 if side not in ("player", "enemy") or any(k not in trial for k in ("seed", "province", "winner")):
@@ -608,6 +635,17 @@ class Handler(BaseHTTPRequestHandler):
                 other = "player" if side == "enemy" else "enemy"
                 report = dict(attacker=trial[side], defender=trial[other], seed=trial["seed"], winner=trial["winner"])
                 log = "\n".join(read_battle_log(logs, logs.stat().st_mtime_ns, detail.get("log_sha256")))
+                if action == "battle-metrics":
+                    from . import combat_analysis
+                    if detail.get("journal"):
+                        journal = combat_review.checked_journal(detail, trial)
+                    elif detail.get("log_matched") and tracking.matches_trial(detail, trial):
+                        journal = dict(rows=[], truncated=True)
+                    else:
+                        raise ValueError("无法核对本场的主机记录")
+                    lines, first = combat_review.block(log, report, trial["province"])
+                    self.reply(combat_analysis.analyze(journal, detail["participants"], lines, first))
+                    return
                 if action == "battle-search":
                     lines, first = combat_review.block(log, report, trial["province"])
                     self.reply(combat_review.search(lines, first, args.get("q", [""])[0], int(args.get("offset", [0])[0])))
@@ -617,7 +655,7 @@ class Handler(BaseHTTPRequestHandler):
                 combat_review.enrich(indexed, log, report, trial["province"])
                 detail = indexed
             except (OSError, EOFError, ValueError, KeyError, IndexError, TypeError) as exc:
-                if action == "battle-search":
+                if action in ("battle-search", "battle-metrics"):
                     raise
                 detail = dict(detail, analysis_warning=str(exc))
         if action == "battle-detail":
@@ -658,7 +696,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply({**paths, "preferred": self.server.game or paths["preferred"],
                             "default_data": str(self.server.default_data),
                             "default_root": self.server.default_root, "native_picker": native_picker_available(),
-                            "forest": (STATIC / "forest.jpg").is_file(),
+                            "forest": (STATIC / "forest.jpg").is_file(), "web_defaults": web_defaults(),
                             "setup_required": not Path(paths["root"]).is_dir() or not Path(paths["engine"]).is_file(),
                             "flags": sorted(int(path.stem) for path in FLAGS.glob("*.png")
                                             if path.stem.isascii() and path.stem.isdecimal())})
@@ -726,7 +764,7 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "tracking":
                 from . import tracking
                 self.reply(tracking.summarize(self.batch(args.get("batch", [None])[0], allow_active=True)))
-            elif action in ("battle-detail", "battle-events", "battle-log", "battle-search", "battle-journal"):
+            elif action in ("battle-detail", "battle-events", "battle-log", "battle-search", "battle-journal", "battle-metrics"):
                 self.read_battle(action, args)
             else:
                 self.failure("未知操作", 404)
@@ -753,6 +791,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.library()  # Reject overlapping output/archive paths, including manually edited settings.
                 test_library.annotate(directory, data)
                 self.reply({"ok": True})
+            elif action in ("plans", "groups"):
+                from . import plans
+                library = self.server.library()
+                with self.server.state_lock:
+                    result = (plans.manage if action == "plans" else plans.groups)(library, data)
+                self.reply(result)
             elif action == "test-reuse":
                 self.reuse(data)
             elif action in ("test-plan", "test-export"):
@@ -817,10 +861,8 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "run":
                 request = data["request"]
                 sources = self.selection(data, {side: request[side]["picks"] for side in ("player", "enemy")})
-                issue = self.check_attack(request, sources)
-                if issue:
-                    self.reply({"started": False, "attack": issue})
-                    return
+                # Whether the selected units would march this month does not
+                # gate a hypothetical battle. The worker reports actual movers.
                 (path, info), (enemy, other) = sources[:2]
                 engine = engine_file(entered_path(request["engine"]))
                 output = entered_path(data["output"])

@@ -42,8 +42,9 @@ class Script:
 
 
 # Two u16s immediately after the five spell IDs hold the heroic ability
-# and its strength. The following four bytes are an arena-local reference.
+# and its strength. Native code reads the following word and two bytes separately.
 HERO = slice(122, 126)
+PERSONAL = slice(126, 130)
 GEMS = slice(141, 150)
 
 
@@ -83,7 +84,7 @@ def check_commander(script, tail, uid, where, *, warn=None):
     if script.tail is None:
         return
     for label, field in (('装备', slice(0, 46)), ('英雄能力', HERO),
-                         ('魔法路径', slice(130, 140)), ('宝石', GEMS),
+                         ('个人字段 126–129', PERSONAL), ('魔法路径', slice(130, 140)), ('宝石', GEMS),
                          ('编队战术', slice(152, 181))):
         if tail[field] != script.tail[field]:
             message = f'{where} 指挥官 {uid} 的{label}与战前配置不一致'
@@ -168,6 +169,7 @@ def restore(buf, filename, plans, *, warn=None):
     for _, script, pos in _records(buf, filename, plans, warn):
         if script.tail is not None:
             buf[pos + HERO.start:pos + HERO.stop] = script.tail[HERO]
+            buf[pos + PERSONAL.start:pos + PERSONAL.stop] = script.tail[PERSONAL]
             # The extra preparation month can generate gems. Restore carried
             # amounts before applying any requested enemy gem changes.
             buf[pos + GEMS.start:pos + GEMS.stop] = script.tail[GEMS]

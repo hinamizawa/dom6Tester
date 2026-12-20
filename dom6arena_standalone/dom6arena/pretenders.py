@@ -48,6 +48,11 @@ def named_commander(raw, name, uid, start=4, end=None, *, replay=False):
 
 def current_commander(raw, unit, design, orders=None):
     """Use one source rule for the independent panel, roster and unfiltered army."""
+    if binary_records.current(raw) is not None and build._god_marker(raw, unit["pos"]):
+        # The marked unit in the current table is authoritative. Design
+        # text may be missing or refer to a different name.
+        owned = orders if orders and research.file_nation(raw) == unit["nation"] else None
+        return build._source_com(owned, raw, unit["uid"])
     if not design or not design["god"]:
         return None
     name, uid = design["god"], unit["uid"]
@@ -97,9 +102,10 @@ def find(raw: bytes, nation: int, orders: bytes | None = None, *, units=None, de
         raise ValueError('无法识别神明形态, 请检查本回合使用的 Mod')
     uid = unit['uid']
     spec, = build._army_unitspecs(raw, [unit])
-    if (spec['rider'] or body.mount or spec['master'] == -2
-            or any(struct.unpack_from('<i', raw, r['pos'] + 85)[0] == uid for r in own)):
-        raise ValueError('暂不支持带独立坐骑的神明')
+    mounts = [r for r in own if struct.unpack_from('<i', raw, r['pos'] + 85)[0] == uid]
+    if (spec['rider'] or spec['master'] == -2) and not mounts:
+        from .trial_errors import notice
+        notice('神明带有骑乘标记但没有对应的坐骑记录, 请核对实际参战状态.')
 
     name = design['god']
     com = current_commander(raw, unit, design, orders)
@@ -109,4 +115,4 @@ def find(raw: bytes, nation: int, orders: bytes | None = None, *, units=None, de
         display = name.encode('latin1').decode('utf-8')
     except UnicodeError:
         display = name
-    return dict(unit=unit, com=com, name=display)
+    return dict(unit=unit, com=com, name=display, mounts=build._army_unitspecs(raw, mounts))

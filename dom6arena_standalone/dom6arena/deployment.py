@@ -35,7 +35,7 @@ def placements(records, unknown, province, attacking):
             if squad == 0xffffffff or squad not in squads:
                 continue
             troops = squads.pop(squad)
-            groups.append(dict(kind="squad", slot=slot, name=com["name"], province=province,
+            groups.append(dict(kind="squad", slot=slot, squad=squad, name=com["name"], province=province,
                                x=struct.unpack_from("b", tail, 152 + slot)[0],
                                y=struct.unpack_from("b", tail, 157 + slot)[0],
                                count=sum(troops.values()), units=dict(troops)))
@@ -43,7 +43,7 @@ def placements(records, unknown, province, attacking):
         if stays:
             held += 1
         if not com.get("separate_mark"):
-            marks.append(dict(kind="commander", name=com["name"], province=province,
+            marks.append(dict(kind="commander", key=com.get("roster_key"), name=com["name"], province=province,
                               script=battle_scripts.describe(com),
                               x=x, y=y, count=1, held=stays, units={unit_name(kind): 1}))
         marks.extend(groups)
@@ -91,12 +91,13 @@ def preview(turn, query, engine=None):
         participants.check_god(god, choice)
         group = placements([(god["id"], dict(god["com"], name=god["commander"], deploy=True), None)],
                            0, god["province"], side == query["attacker"])
-        return {side: [dict(group, pretender=True)], "stale_orders": stale_orders}
+        return {side: [dict(group, pretender=True)], "god_type": god["id"], "stale_orders": stale_orders}
     if "describe" in query:
         pick = query["describe"]
         fingerprint = roster.fingerprint(pick, query["hash"], orders_hash)
         return {"units": roster.describe(raw, pick, orders, planes=query["planes"]),
-                "rosterHash": fingerprint, "stale_orders": stale_orders}
+                "rosterHash": fingerprint, "with_orders": bool(orders_hash and pick["kind"] == "own"),
+                "stale_orders": stale_orders}
     result = {"stale_orders": stale_orders}
     for side in ("player", "enemy"):
         sources = []
@@ -106,7 +107,8 @@ def preview(turn, query, engine=None):
             rows = roster.records(raw, pick, orders if side == "player" else None)
             excluded, = roster.exclusions([pick], [rows], [0])
             kept = [row for row in rows if row["key"] not in excluded
-                    and ("_god_uid" not in pick or row["uid"] != pick["_god_uid"])]
+                    and not (row["commander"] and "_god_uid" in pick and row["uid"] == pick["_god_uid"]
+                             and (row.get("real_god") or row["id"] == pick.get("_god_type", row["id"])))]
             chosen = roster.troop_choices(pick, kept)
             if pick.get("adjustments"):
                 commanders = {row["key"]: row for row in kept if row.get("com")}
@@ -139,7 +141,8 @@ def preview(turn, query, engine=None):
                     continue
                 if squad is None and row["uid"] is not None and not row["commander"]:
                     squad = 0xffffffff
-                records.append((row["id"], row["com"], squad))
+                com = dict(row["com"], roster_key=row["key"]) if row.get("com") else None
+                records.append((row["id"], com, squad))
             placement = placements(records, 0, province, attacking)
             placement["unplaced"] += forced
             sources.append(dict(province=province, **placement))

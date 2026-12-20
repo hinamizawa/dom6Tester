@@ -46,26 +46,22 @@ function setupBattleOptions() {
   for (const side of Object.values(armies)) side.nation.addEventListener("change", refreshArmies);
 
   function refreshDefense() {
-    const sea = id("terrain").value === "sea";
+    const sea = /(^|\+)(sea|deep)(\+|$)/.test(id("terrain").value);
     const side = defender(), {label, nation} = armies[side];
     const independent = armies.enemy.nation.value === "0";
-    const noDefense = independent && side === "enemy";
-    id("dominion-side").querySelector('[value="-1"]').disabled = independent;
-    if (independent && dominion() < 0) setDominion(0);
-    if (noDefense) pdInput.value = 0;
-    pdInput.disabled = noDefense;
-    pdInput.setCustomValidity(sea && pdInput.valueAsNumber > 0 ? "海洋战场暂不支持省防，请设为 0" : "");
+    const proxy = independent && side === "enemy";
+    pdInput.setCustomValidity("");
     const owner = nation.value ? nation.selectedOptions[0].text : "请选择国家";
     const only = hasForce(side) && !selections[side].length && !armies[side].pretender.selected;
-    const hint = noDefense ? "独立军不额外生成国家省防" :
-      sea ? "海洋不设置省防" : (only ? "仅省防出战" : "测试地图省防");
+    const hint = proxy ? "独立军 · 额外省防按占位国家模拟" :
+      sea ? "海洋省防按引擎实测" : (only ? "仅省防出战" : "测试地图省防");
     const notice = id("pd-defender");
     notice.textContent = pdInput.validity.valid ? `${label}防守 · ${owner} · ${hint}` :
-      pdInput.validity.customError ? pdInput.validationMessage : "省防等级须为 0 到 100 的整数";
+      pdInput.validity.customError ? pdInput.validationMessage : "省防等级须为 0 到 125 的整数";
     notice.classList.toggle("invalid", !pdInput.validity.valid);
-    notice.title = sea ? "" : "省防使用测试地图人口类型 27，实际兵种请查看战斗详情。";
+    notice.title = "人口类型可单独设置, 实际兵种请查看战斗详情。";
     for (const button of id("pd-presets").children) {
-      button.disabled = noDefense;
+      button.disabled = false;
       button.setAttribute("aria-pressed", Number(button.textContent) === pdInput.valueAsNumber);
     }
     for (const [key, army] of Object.entries(armies)) {
@@ -101,11 +97,7 @@ function setupBattleOptions() {
     heading.className = "assumption-heading";
     group.append(heading);
     scoutRows.append(group);
-    if (pick.excluded?.length) {
-      group.dataset.filtered = "1";
-      group.append(element("small", "已逐个筛选单位。请先在名单中全部恢复，再调整人数。"));
-      return;
-    }
+    group.append(element("small", "可见记录优先。先调估计数, 再排除个人。"));
     for (const unit of pickInfo(pick).scout_counts[province]) {
       const row = element("div");
       row.className = "assumption-row";
@@ -206,8 +198,7 @@ function setupBattleOptions() {
       p => p.units.length && p.units.every(u => u.uid == null && !u.commander));
     for (const group of [...scoutRows.children]) {
       const pick = scouts.get(Number(group.dataset.province));
-      if (pick && group.dataset.source === pick.sourceId &&
-          Boolean(group.dataset.filtered) === Boolean(pick.excluded?.length)) scouts.delete(pick.province);
+      if (pick && group.dataset.source === pick.sourceId) scouts.delete(pick.province);
       else group.remove();
     }
     for (const pick of scouts.values()) addScout(pick);

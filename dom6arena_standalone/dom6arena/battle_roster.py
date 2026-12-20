@@ -27,7 +27,7 @@ def _source_reference(side, read_turn, primary, orders):
     from . import arena_build, participants, roster
 
     picks = side.get('_battle_report_picks', [])
-    if any(not p.get('_source') or p['kind'] == 'scout' for p in picks):
+    if any(not p.get('_source') for p in picks):
         return None
     nation = 0 if side.get('_independent') else side['nation']
     lists, turns, sources = [], [], []
@@ -35,11 +35,28 @@ def _source_reference(side, read_turn, primary, orders):
         raw = read_turn(Path(pick['_source']))
         sources.append(raw)
         turns.append(struct.unpack_from('<I', raw, 14)[0])
+        if pick["kind"] == "battle" and binary_records.national(raw):
+            from . import research
+            pick["observer"] = research.file_nation(raw)
+        if pick["kind"] == "scout" and not roster.is_visible_scout(raw, pick):
+            # Never certify a rounded count as an independently observed army.
+            # Compare the known portion against current records only.
+            observed = roster.scouts(raw, pick)
+            known = {r["uid"] for r in observed if r.get("uid") is not None}
+            current = arena_build._without_debug(raw, arena_build._province_records(raw, [pick["province"]], nation))
+            direct = {u["uid"] for u in current if struct.unpack_from("<i", raw, u["pos"] + 85)[0] <= 0}
+            if direct != known:
+                notice(f"省 {pick['province']} 侦察中可识别单位与当前表不同, 请核对来源.")
+            notice(f"省 {pick['province']} 侦察仅可独立核对 {len(known)} 名已知单位, 估计部分以实际参战为准.")
+            return None
         lists.append(roster.records(raw, pick, orders if pick.get('file_index', 0) == 0 else None))
     omitted = roster.exclusions(picks, lists, turns)
     types, leaders = Counter(), Counter()
     god = side.get('_pretender')
+    kind_of_god = participants.current_god(primary, nation, orders)['id'] if god else None
     for pick, raw, rows, skip in zip(picks, sources, lists, omitted, strict=True):
+        if rows and all(r["key"] in skip for r in rows):
+            continue
         province = pick['province']
         ids = None
         if pick['kind'] == 'battle':
@@ -71,16 +88,16 @@ def _source_reference(side, read_turn, primary, orders):
             if ids != observed:
                 notice(f'省 {province} 原始记录与导入名单不同, 缺少 {len(ids - observed)} 人, 多出 {len(observed - ids)} 人.')
         for row in rows:
-            if row['key'] in skip or (god and row['uid'] == god['uid']):
+            if row['key'] in skip or (god and row['uid'] == god['uid'] and row['commander']
+                                      and (row.get("real_god") or row["id"] == kind_of_god)):
                 types[row['id']] -= 1
                 if row['commander']:
                     leaders[row['id']] -= 1
     for extra in side.get('assumptions', {}).get('extra', []):
         types[extra['id']] += extra['count']
     if god:
-        kind = participants.current_god(primary, nation, orders)['id']
-        types[kind] += 1
-        leaders[kind] += 1
+        types[kind_of_god] += 1
+        leaders[kind_of_god] += 1
     return +types, +leaders
 
 

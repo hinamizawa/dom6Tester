@@ -64,7 +64,8 @@ class DefenseTests(unittest.TestCase):
     def test_range_and_pd_only(self):
         for value in (0, 1, 11, 16, 19, 20, 30, 100):
             self.assertEqual(defense.level(value), value)
-        for value in (-1, 101, "11", True, 1.0, None):
+        self.assertEqual(defense.level(125), 125)
+        for value in (-1, 126, "11", True, 1.0, None):
             with self.assertRaises(ValueError):
                 defense.level(value)
         attacker, defender = {"nation": 14}, {"nation": 12, "pd_only": True}
@@ -88,7 +89,8 @@ class DefenseTests(unittest.TestCase):
                                            candles=abs(value)))
             for defender in (12, 14):
                 defense.validate(dict(defender=defender, dominion=setting), {"nation": 14}, {"nation": 12})
-        for nation, candles in ((14, 0), (None, 1), (10, 1), (12, 11), (12, True)):
+        defense.validate(dict(dominion=dict(nation=10, candles=1)), {"nation": 14}, {"nation": 12})
+        for nation, candles in ((14, 0), (None, 1), (65535, 1), (12, 11), (12, True)):
             with self.assertRaises(ValueError):
                 defense.validate(dict(dominion=dict(nation=nation, candles=candles)), {"nation": 14}, {"nation": 12})
 

@@ -29,7 +29,7 @@ class AssumptionTests(unittest.TestCase):
                 dict(counts={'7': {'33': 5000}}, extra=[dict(id=33, count=1)]),
                 dict(extra=[dict(id=33, count=True)]), dict(extra=[dict(id=33, count=0)]),
                 dict(extra=[dict(id=426, count=1)]),  # scout
-                dict(extra=[dict(id=19, count=1)]),  # rider with a separate mount
+                dict(extra=[dict(id=19, count=-1)]),  # mounted additions also require valid counts
                 dict(extra=[dict(id=100000, count=2)]),
                 dict(extra=[dict(id=33, count=5, as_commander=True)])):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
@@ -66,9 +66,13 @@ class AssumptionTests(unittest.TestCase):
                     assumptions=dict(counts={'7': {'33': 2}}))
         report = trn_parse.ScoutReport([(33, 1)], total=1)
         with patch.object(trn_parse, 'scout_report', return_value=report), \
-                patch.object(build, '_visible_enemy_units', return_value=([{'type': 33}], 0)), \
-                self.assertRaisesRegex(ValueError, '驻军'):
+                patch.object(build, '_god_marker', return_value=False), \
+                patch.object(build, '_checked_trn_com', return_value=None), \
+                patch.object(build, '_visible_enemy_units', return_value=([dict(
+                    type=33, src_uid=11, source_pos=0, source_squad=12, master=-1)], 0)), \
+                collect_notices() as messages:
             build._enemy_army(b'', side, model=assumptions.parse(side))
+            self.assertIn('保留直接可见的驻军', next(iter(messages)))
         with self.assertRaises(ValueError):
             assumptions.override([[33, 1]], {'17': 1})
 

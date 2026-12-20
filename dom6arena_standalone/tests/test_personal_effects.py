@@ -18,6 +18,7 @@ class PersonalEffectTests(unittest.TestCase):
     def test_read_skips_chassis_and_unverified_attributes(self):
         source = b'HEAD' + unit((636, 250), (802, 1), (261, 2), (604, 3))
         self.assertEqual(effects.read(source, 4), ((802, 1), (261, 2)))
+        self.assertEqual(effects.unresolved(source, 4), ((604, 3),))
 
     def test_replace_donor_effects_and_preserve_arena_fields(self):
         buf = bytearray(b'HEAD') + unit((636, 251), (802, 1), (604, -2))

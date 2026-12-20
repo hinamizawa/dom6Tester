@@ -38,8 +38,8 @@ def _dominion_fields(setting: dict) -> tuple[int, int]:
 
 
 def level(value: int) -> int:
-    if type(value) is not int or not 0 <= value <= 100:
-        raise ValueError("省份防御须为 0–100 的整数")
+    if type(value) is not int or not 0 <= value <= 125:
+        raise ValueError("省份防御须为 0–125 的整数")
     return value
 
 
@@ -47,8 +47,8 @@ def validate(field: dict, player: dict, enemy: dict) -> None:
     pd = level(field.get("pd", 0))
     if "dominion" in field:
         nation, _ = _dominion_fields(field["dominion"])
-        if nation not in (NEUTRAL, player["nation"], enemy["nation"]):
-            raise ValueError("战场神域须属于参战方或为中立")
+        if nation != NEUTRAL and nation not in gamedata.nations() and nation not in (player["nation"], enemy["nation"]):
+            raise ValueError("战场神域归属国家无效")
     for side in (player, enemy):
         if not side.get("pd_only"):
             continue
@@ -91,12 +91,20 @@ def _offset(raw: bytes, province: int, defender: int, pd_only: bool = False) -> 
     return candidates[0]
 
 
-def verify_dominion(raw: bytes, report: dict, province: int, defender: int, setting: dict, *, pd=None) -> None:
+def verify_dominion(raw: bytes, report: dict, province: int, defender: int, setting: dict, *,
+                    pd=None, conditions=None) -> None:
     """Read the battle's own province snapshot, independent of post-host spread."""
     snapshot = raw[report["vcr"] + len(trn_parse.VCR_MAGIC):report["bcd"]]
     index = _offset(snapshot, province, defender)
     if pd is not None and snapshot[index] != pd:
         raise TrialError("defense", f"回放中省份 {province} 的省防为 {snapshot[index]}，设置为 {pd}")
+    if conditions:
+        from .battlefield import SCALES
+        observed = dict(zip(SCALES, struct.unpack_from("6b", snapshot, index + 1)),
+                        poptype=struct.unpack_from("<H", snapshot, index + 7)[0])
+        for key, value in observed.items():
+            if key in conditions and conditions[key] != value:
+                raise TrialError("defense", f"开战 {key} 为 {value}, 设置为 {conditions[key]}")
     actual = struct.unpack_from("<H", snapshot, index - 6)[0], snapshot[index + 9]
     if actual != _dominion_fields(setting):
         raise TrialError("dominion", f"回放中省份 {province} 的神域归属或强度与设置不一致")
@@ -130,9 +138,10 @@ def prepare(save: Path, field: dict, pd_only: bool) -> None:
                 if kind and hp and here == province and struct.unpack_from("<H", raw, offset + 64)[0] == defender:
                     raise TrialError("garrison", "仅省防模式下仍有常备军驻守测试省份")
         index = _offset(raw, province, defender, pd_only)
-        if pd and not is_turn and struct.unpack_from("<H", raw, index + 7)[0] != LAND_POPTYPE:
-            raise ValueError("省防测试的地面人口类型与设置不一致")
+        from .battlefield import _write
+        conditions = field.get("conditions", {})
         buf = bytearray(raw)
+        _write(buf, index - 44, conditions, None, None)
         if pd_only:
             struct.pack_into("<HH", buf, index - 10, defender, defender)
         if pd is not None:
@@ -152,7 +161,7 @@ def prepare(save: Path, field: dict, pd_only: bool) -> None:
 
 
 def result(reports: list[dict], log: str, province: int, defender: int, pd: int,
-           pd_only: bool = False) -> dict:
+           pd_only: bool = False, poptype: int = LAND_POPTYPE) -> dict:
     """Check the actual host setting and both views of the generated defense."""
     from .battle_details import battle_block
 
@@ -170,7 +179,7 @@ def result(reports: list[dict], log: str, province: int, defender: int, pd: int,
     report = reports[0]
     if pd_only and (not pd or report["start"][defender]):
         raise ValueError("仅省防模式的战报中出现常备军或省防为零")
-    data = {"level": pd, "defender": defender, "poptype": LAND_POPTYPE if pd else None}
+    data = {"level": pd, "defender": defender, "poptype": poptype if pd else None}
     for role in ("troops", "commanders"):
         start, end = report["pd_start"][role], report["pd_end"][role]
         rows = []

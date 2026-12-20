@@ -96,6 +96,32 @@ def write(buf, off, state, *, warn=None):
     buf[off + 75] = state.attrition
 
 
+def inherit(row, options):
+    """Apply per-side simulation choices to detached records, including mounts."""
+    if not options:
+        return
+    for spec in [row["spec"], *row.get("mounts", ())]:
+        state = spec.get("state")
+        if options.get("xp") is False:
+            spec["xp"] = 0
+            if state:
+                state = state._replace(xp=0)
+        if options.get("health") is False:
+            kind = gamedata.units().get(spec["type"])
+            if kind:
+                spec["hp"] = kind.hp
+                if state:
+                    state = state._replace(hp=kind.hp, conditions=state.conditions & ~PERSISTENT,
+                                           attrition=0, effects=tuple(p for p in state.effects if p[0] not in (800, 802)))
+        if state:
+            spec["state"] = state
+    if options.get("hero") is False and row.get("com"):
+        tail = bytearray(row["com"]["tail"])
+        tail[122:126] = bytes(4)
+        row["com"] = dict(row["com"], tail=bytes(tail))
+
+
+
 def initial(spec, *, preparing=False):
     """Clean staging state for a borrowed non-god slot.
 
@@ -148,7 +174,7 @@ def bind(raw, base, stride, armies, gods):
     return expected
 
 
-def _world(raw, expected):
+def _world(raw, expected, warn=None):
     from . import arena_build as build
 
     table = build._ftherlnd_unit_table(raw)
@@ -160,7 +186,11 @@ def _world(raw, expected):
         if (not 1 <= uid <= count or struct.unpack_from('<I', raw, off)[0] != uid
                 or struct.unpack_from('<H', raw, off + 32)[0] != entry.kind
                 or struct.unpack_from('<H', raw, off + 64)[0] != entry.nation):
-            raise TrialError('prepared.identity', f'准备回合后单位 {uid} 的身份与来源不一致 (国家 {entry.nation}, 兵种 {entry.kind})')
+            message = f'准备回合后单位 {uid} 的身份与来源不一致 (国家 {entry.nation}, 兵种 {entry.kind})'
+            if warn is None:
+                raise TrialError('prepared.identity', message)
+            warn(message + ', 跳过该单位的状态写入与核对')
+            continue
         yield uid, off, entry
 
 
@@ -177,7 +207,7 @@ def restore(buf, expected, *, turn, warn=None):
     """Undo the synthetic month, including healing, aging and new XP."""
     if not expected:
         return
-    for uid, off, entry in (_visible if turn else _world)(buf, expected):
+    for uid, off, entry in (_visible(buf, expected) if turn else _world(buf, expected, warn)):
         # A god's HP depends on the arena dominion. Use the engine's value
         # for both views, then let the equipment editor apply its delta once.
         if entry.god and not turn:
@@ -234,7 +264,7 @@ def verify_prepared(save, expected, participants, *, warn=None):
                 state = entry.state._replace(hp=entry.state.hp + row['hp_delta'])
                 expected[uid] = entry._replace(state=state)
     raw = (save / 'ftherlnd').read_bytes()
-    for uid, off, entry in _world(raw, expected):
+    for uid, off, entry in _world(raw, expected, warn):
         _check(uid, entry, read(raw, off), '战前存档', warn=warn)
         if entry.master is not None and struct.unpack_from('<i', raw, off + 81)[0] != entry.master:
             message = f'准备回合后单位 {uid} 的骑乘关系改变'

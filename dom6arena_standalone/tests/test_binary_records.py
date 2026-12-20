@@ -4,7 +4,7 @@ from pathlib import Path
 import struct
 import unittest
 
-from dom6arena import arena_build as build, battle_roster, battle_scripts, binary_records
+from dom6arena import arena_build as build, battle_roster, battle_scripts, binary_records, saveedit
 from dom6arena import combined, gamedata, orders as pending, pretenders, roster, trn_parse, unit_state
 from dom6arena.trial_errors import collect_notices, notice
 
@@ -144,6 +144,31 @@ class BinaryTests(unittest.TestCase):
                         for off in used[1:]:
                             self.assertEqual(struct.unpack_from('<HH', world, off + 36), (5, expected))
                         self.assertEqual(unit_state.read(world, used[1]).xp, 1)
+
+    def test_world_reader_uses_location_not_home(self):
+        rows = [body(1, 748, origin=65534), body(2, 749, origin=65534, squad=0),
+                body(3, 19, origin=5), body(4, 18, province=5)]
+        rows.extend(body(k, province=7) for k in range(5, 12))
+        raw = b''.join(rows)
+        self.assertEqual(saveedit.province_composition(raw, 3), [748, 749, 19])
+        self.assertEqual([r.unit_type for r in saveedit.find_province_squads(raw, 3)], [748, 19])
+
+    def test_contract_is_not_a_commander_counter_or_a_spare_slot(self):
+        company = (body(1, 292, nation=2, province=1989, origin=65534, master=-2) +
+                   body(2, 3516, nation=2, province=1989, origin=65534, master=1))
+        raw = bytearray(company + body(3, 18, nation=0) + body(4, 748, origin=65534))
+        raw += command(1, "Rider")
+        trailer = END + b'other data' + b'CompanyO' + struct.pack('<I', 1) + END
+        boundary = len(raw)
+        raw += trailer
+        slots = build._contract_slots(raw, 0, 173, 4)
+        self.assertEqual(slots, {0, 173})
+        cleared = build._clear_independents(raw, 0, 173, 4, {67}, reserved=slots)
+        self.assertEqual(cleared, [346])
+        added = build._scrub_commanders(raw, 0, 173, 4, {3,4}, set(), limit=boundary, required=3)
+        self.assertEqual([s[0] for s in added], [2,3,4])
+        self.assertTrue(raw.endswith(trailer))
+        self.assertTrue(raw.startswith(company))
 
     def test_mercenary_status_comes_from_the_selected_replay_and_cannot_leak(self):
         raw = turn([body(7, 749)]) + report([body(7, 749, nation=0, origin=65534)], [], (0, 749, 1, 0))

@@ -147,8 +147,8 @@ async function loadReplayResearch(sources = [...loadedTurns(), ...libraryResearc
       continue;
     }
     if (!id("replay-research").checked || nationalResearch.has(source)) continue;
-    const {research, participants, research_conflicts} = source;
-    nationalResearch.set(source, {research, participants, research_conflicts});
+    const {research, participants, research_conflicts, partial_research} = source;
+    nationalResearch.set(source, {research, participants, research_conflicts, partial_research});
     Object.assign(source, result);
   }
 }
@@ -204,7 +204,7 @@ function selectedPicks(key) {
     // An independently selected god takes precedence over a source filter.
     // Keep the underlying filter intact if the user later unticks the god.
     if (god) {
-      const copy = units.find(unit => unit.uid === god.uid);
+      const copy = units.find(unit => Strategy.sameGod(unit, god));
       if (copy) pick.excluded = pick.excluded.filter(k => k !== copy.key);
     }
     return pick;
@@ -613,6 +613,11 @@ function refreshProvince() {
     if (p.own_units) {
       choices.push({ kind: "own", province, nation: info.nation, copy: "own", title: `现有军队 · ${p.own_units} 单位` });
     }
+    for (const [owner, count] of Object.entries(p.observed ?? {})) {
+      const nation = Number(owner);
+      choices.push({kind:"observed", province, nation, copy:"observed",
+        title:`当前已知 · ${nationLabel(nation)} · ${count} 单位 (可能不全)`});
+    }
     for (const pick of info.reports[province] ?? []) {
       const name = nationLabel(pick.nation), role = pick.copy === "attacker" ? "攻" : "守";
       choices.push({ ...pick, title: `战报 ${pick.seq + 1} · ${name}（${role}，${pick.counts.join(" → ")}）` });
@@ -672,6 +677,10 @@ async function refreshOrders() {
         id("gear-dialog").open || picks.some((p, i) => p !== orderPicks()[i]))
       return status("刷新期间选择有变化, 已保留原名单, 请重新刷新");
     const changes = picks.map((p, i) => Strategy.reconcile(p, data.groups[i], follow && !!data.orders_hash));
+    for (const [i, {updated}] of changes.entries()) {
+      updated.turnStartFallback = !data.orders_hash && (picks[i].with_orders || picks[i].turnStartFallback);
+      updated.with_orders = !!data.orders_hash;
+    }
     const replacement = new Map(changes.map((item, i) => [picks[i], item.updated]));
     const next = Strategy.refreshedPicks(selections.player, replacement);
     let reset = changes.reduce((n, item) => n + item.reset, 0);
@@ -692,6 +701,7 @@ async function refreshOrders() {
 on(id("refresh-orders"), "click", refreshOrders);
 
 function refreshArmies() {
+  window.workbench?.refresh();
   for (const [side, panel] of Object.entries(armies)) {
     panel.role.textContent = id("attacker").value === side ? "进攻" : "防守";
     const info = turns[side];
@@ -715,14 +725,14 @@ function refreshArmies() {
     counts.textContent = forecast ? "预计出战 · " + forecast : "";
     const note = panel.list.nextElementSibling;
     const all = picks.flatMap(p => p.units);
-    const ids = all.map(u => u.uid).filter(uid => uid != null);
+    const ids = all.map(Strategy.identity).filter(uid => uid != null);
     const duplicates = ids.length - new Set(ids).size;
     const removed = new Set();
     for (const p of picks) {
-      for (const key of p.excluded) removed.add(key.startsWith("u") ? key : picks.indexOf(p) + "/" + key);
+      for (const key of p.excluded) removed.add(Strategy.identity(p.units.find(u => u.key === key)) ?? picks.indexOf(p) + "/" + key);
     }
     note.hidden = picks.length < 2;
-    note.textContent = `合并重复 ${duplicates} 条 · 排除 ${removed.size} 个 · 来源保留 ${all.length - duplicates - removed.size} 个（不含手动调数）。相同 ID 优先新回合，同回合取先加入的记录。无 ID 的单位单独计数。`;
+    note.textContent = `合并重复 ${duplicates} 条 · 排除 ${removed.size} 个 · 来源保留 ${all.length - duplicates - removed.size} 个（不含手动调数）。相同 ID、兵种和身份取新回合。无 ID 的单位单独计数。`;
     for (const pick of picks) {
       const phase = pick.kind === "battle" ? (pick.phase === "before" ? " · 战前" : " · 战后") : "";
       const item = element("li");
@@ -754,18 +764,29 @@ function refreshArmies() {
 }
 
 async function addPick(key) {
-  const source = info, picks = selections[key];
-  const choice = choices[Number(id("pick").value)];
+  let source = info, picks = selections[key];
+  let choice = choices[Number(id("pick").value)];
   if (!choice || addingPick || id("add-" + key).disabled) return;
   if (armies[key].pretender.selected && Number(armies[key].nation.value) !== choice.nation) {
     throw new Error("所选部队与已加入的神明不属于同一国家，请先取消神明参战");
   }
   if (selections[key].some(p => p.nation !== choice.nation)) throw new Error("同一方的部队须来自同一国家");
-  if (picks.some(p => p.province === choice.province && p.kind === choice.kind &&
-      (choice.kind === "scout" || (p.sourceId === source.id && p.seq === choice.seq && p.copy === choice.copy)))) {
-    throw new Error(choice.kind === "scout" ? "同一省份只能加入一份侦察估计" : "已经选择了该部队来源");
-  }
   const phase = id("phase").value;
+  if (choice.kind === "battle") {
+    addingPick = true;
+    try { ({source, choice} = await Workbench.preferred(source, choice, key)); }
+    finally { addingPick = false; }
+    if (selections[key] !== picks) return;
+  }
+  const previous = picks.find(p => choice.kind === "battle" ?
+    Workbench.sameReport(p, choice) && p.turn === source.turn && p.phase === phase :
+    p.province === choice.province && p.kind === choice.kind &&
+    (choice.kind === "scout" || p.sourceId === source.id));
+  if (previous && (previous.sourceId === source.id || choice.kind === "own" ||
+      (choice.kind === "battle" && source.nation !== choice.nation))) {
+    status("已合并同一来源, 现有筛选保持不变。");
+    return;
+  }
   if (choice.kind === "battle" && phase === "after" && !choice.counts[1]) {
     throw new Error("本方在该战报中没有战后存活部队");
   }
@@ -774,18 +795,23 @@ async function addPick(key) {
   refreshPhase();
   status("正在核对部队名单…");
   try {
-    const {units, rosterHash, stale_orders} = await api("roster", null,
+    const {units, rosterHash, stale_orders, with_orders} = await api("roster", null,
       { id: source.id, primaryId: turns[key].id, side: key, pick });
     if (picks !== selections[key] || !pickInfo(pick)) return;
-    if (picks.some(p => p.sourceId === pick.sourceId && p.province === pick.province && p.kind === pick.kind && p.seq === pick.seq)) return;
+    if (previous && !picks.includes(previous)) return;
     if (!units.length) throw new Error("选定来源没有可复制的单位");
     if (picks.some(p => p.nation !== pick.nation)) throw new Error("同一方的部队须来自同一国家");
-    const excluded = new Set(picks.flatMap(p => p.units.filter(u => u.uid != null && p.excluded.includes(u.key)).map(u => u.uid)));
+    const excluded = new Set(picks.flatMap(p => p.units.filter(u => u.uid != null && p.excluded.includes(u.key)).map(Strategy.identity)));
     pick.units = units;
     pick.rosterHash = rosterHash;
-    pick.excluded = units.filter(u => u.uid != null && excluded.has(u.uid)).map(u => u.key);
-    picks.push(pick);
-    status(`${armies[key].label}已加入第 ${pick.turn} 回合省 ${pick.province} 的部队` +
+    pick.with_orders = with_orders;
+    pick.excluded = units.filter(u => u.uid != null && excluded.has(Strategy.identity(u))).map(u => u.key);
+    if (previous) {
+      Workbench.keepChanges(previous, pick);
+      picks.splice(picks.indexOf(previous), 1, pick);
+    } else picks.push(pick);
+    status((previous ? "同一来源只计一次, 已切换视角或日期, 请复核筛选。 " : "") +
+      `${armies[key].label}已加入第 ${pick.turn} 回合省 ${pick.province} 的部队 · ${source.filename}` +
       (stale_orders ? "。已忽略不匹配或无法核实的 .2h，使用 .trn 回合初命令。" : "，点击「筛选」可查看脚本、伤病、装备或调整出战名单"));
   } finally {
     addingPick = false;
@@ -850,6 +876,8 @@ function request() {
     count: mode === "batch" ? Number(id("count").value) : 1 };
   if (!body.engine) throw new Error("请在路径设置中填写 Dominions 6 游戏程序");
   if (!Number.isInteger(body.count) || body.count < 1 || body.count > 500) throw new Error("场数须为 1–500");
+  body.pd = battleOptions.pd();
+  const assumptions = battleOptions.assumptions();
   for (const [side, panel] of Object.entries(armies)) {
     const nation = Number(panel.nation.value);
     if (!battleOptions.hasForce(side) || selections[side].some(pick => pick.nation !== nation)) {
@@ -862,16 +890,18 @@ function request() {
       } else if (input.value) research[school] = Number(input.value);
     }
     const pretender = panel.pretender.request();
-    if (!pretender && selections[side].length && !selections[side].some(pick => pick.excluded.length < pick.units.length)) {
+    const additional = side === "enemy" && (assumptions.extra.length || Object.keys(assumptions.counts).length);
+    if (!pretender && !(body.pd && side !== body.attacker) && !additional &&
+        selections[side].length && !selections[side].some(pick => pick.excluded.length < pick.units.length)) {
       throw new Error(panel.label + "已移除全部单位，请重新筛选或移除部队来源");
     }
     body[side] = { nation, picks: selectedPicks(side), research, researchEvidence: evidence };
     if (pretender) body[side].pretender = pretender;
   }
   if (body.player.nation === body.enemy.nation) throw new Error("双方须选择不同的国家");
-  body.pd = battleOptions.pd();
   body.dominion = battleOptions.dominion();
-  body.enemy.assumptions = battleOptions.assumptions();
+  body.enemy.assumptions = assumptions;
+  Workbench.apply(body);
   return body;
 }
 
@@ -1169,6 +1199,8 @@ async function showUnitEvents(offset) {
 
 async function run() {
   if (running) return;
+  if (orderPicks().length || armies.player.pretender.selected) await refreshOrders();
+  if (running) return;
   const body = request();
   const mode = id("mode").value;
   const nations = { ...turns.player.nations, ...turns.enemy.nations };
@@ -1181,8 +1213,8 @@ async function run() {
     return [...sources].join(" + ") + (pretender ? " · 神明参战" : "") + (edited ? ` · 调整 ${edited} 人` : "");
   };
   let settings = [`我方 ${turnSummary("player")} · 敌方 ${turnSummary("enemy")}`,
-    dominionLabel(body.dominion),
-    body.terrain === "sea" ? "海洋" : `测试省防 ${body.pd}`, id("assumption-summary").textContent,
+    body.conditions.dominion_nation ? "神域 #" + body.conditions.dominion_nation + " × " + body.dominion : dominionLabel(body.dominion),
+    body.terrain + " · 测试省防 " + body.pd, id("assumption-summary").textContent,
     mode === "batch" && body.count > 1 ? id("retention").selectedOptions[0].text : ""].filter(Boolean).join(" · ");
   running = true;
   id("start").disabled = true;
@@ -1192,19 +1224,7 @@ async function run() {
   try {
     status(body.mode === "auto" ? "正在核对进攻方编队…" : "正在启动测试…");
     const submission = { ...sourceIds(), request: body, output: paths.output };
-    const snapshot = JSON.stringify(submission);
-    const launch = await api("run", null, submission);
-    if (!launch.started) {
-      // The check may have taken long enough for the user to switch sources.
-      const unchanged = () => {
-        if (JSON.stringify({ ...sourceIds(), request: request(), output: paths.output }) !== snapshot) {
-          throw new Error("测试配置已变化，请重新生成测试");
-        }
-      };
-      unchanged();
-      showAttackIssue(body.attacker, launch.attack, unchanged);
-      return;
-    }
+    await api("run", null, submission);
     id("run-settings").textContent = settings;
     id("cancel").disabled = false;
     id("batch-summary").hidden = true;
@@ -1254,7 +1274,7 @@ async function run() {
             (event.excluded ? `共试跑 ${event.attempts} 次 · 已排除 ${event.excluded} 次 · ` : "") +
             `保留 ${rows.filter(row => row.retained).length} 个存档 · ${label}`);
         }
-        if (event.cancelled) status("已取消，已完成的战报和选定存档已保留");
+        if (event.cancelled) { Workbench.stop(); status("已取消，已完成的战报和选定存档已保留"); }
         else if (event.exit) status(error || "生成失败");
       }
       if (next.events.some(event => event.result)) drawResults(rows, nations, itemNames);
@@ -1264,7 +1284,8 @@ async function run() {
       }
       if (!done) await new Promise(resolve => setTimeout(resolve, 500));
     }
-    if (mode === "auto" && rows.length === 1) await showBattle(rows[0], nations, 1, itemNames);
+    if (mode === "auto" && rows.length === 1 && !Workbench.queued()) await showBattle(rows[0], nations, 1, itemNames);
+    return rows.length ? job.split(/[\\/]/).pop() : null;
   } finally {
     running = false;
     if (done && rows.some(row => row.retention_reasons?.includes("候选战例"))) drawResults(rows, nations, itemNames);
@@ -1550,6 +1571,13 @@ on(id("quit"), "click", async () => {
 });
 
 document.addEventListener("DOMContentLoaded", () => api("settings").then(settings => {
+  const defaults = settings.web_defaults ?? {};
+  if (defaults.retention) id("retention").value = defaults.retention;
+  id("capture-journal").checked = defaults.journal === true;
+  id("field-source").value = defaults.battlefield ?? "auto";
+  for (const s of ["player","enemy"]) for (const k of ["xp","health","hero"])
+    id(s+"-"+k).checked = defaults[s]?.[k] !== false;
+  retentionHint();
   new ResizeObserver(() => plane ? fit() : render()).observe(id("viewport"));
   document.documentElement.classList.toggle("local-forest", Boolean(settings.forest));
   flagNations = new Set(settings.flags);

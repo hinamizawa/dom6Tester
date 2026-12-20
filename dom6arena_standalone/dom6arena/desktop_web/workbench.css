@@ -1,0 +1,25 @@
+.experiment { margin: 8px 0; padding: 8px; border: 1px solid #87978966; border-radius: 6px }
+.experiment summary { cursor: pointer; font-weight: 600 }
+.experiment .bar, #inherit div, #plan-list label, .metric-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:7px 0 }
+.experiment select { max-width: 275px }
+.experiment small { display:block; margin:4px 0; line-height:1.5 }
+.field-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:4px }
+.field-grid label, #inherit label { display:flex; align-items:center; justify-content:space-between; gap:3px; white-space:nowrap }
+.field-grid input, #poptype { width:5em }
+#plan-list { max-height:220px; overflow:auto }
+#plan-list button { margin-left:auto }
+#design-dialog { max-width:94vw; max-height:85vh; overflow:auto }
+#design-table td, .metric-table td { max-width:440px; white-space:normal; padding:7px; border-bottom:1px solid #8884 }
+#formation-detail button, #formation-detail select { margin-left:6px; max-width:16em }
+.metric-table { overflow:auto; max-height:54vh }
+.metric-table table { width:max-content; min-width:100%; border-collapse:separate; border-spacing:0; font-variant-numeric:tabular-nums }
+.metric-table table td, .metric-table table th { white-space:nowrap; text-align:right; padding:7px 10px }
+.metric-table table :is(th,td):first-child { position:sticky; left:0; z-index:1; text-align:left }
+.metric-table table td:first-child { background:#f6f3e9 }
+.metric-table table th:first-child { z-index:2 }
+.metric-table table td:first-child, .metric-table table td:last-child { white-space:normal; overflow-wrap:anywhere }
+.metric-controls label { display:flex; gap:6px; align-items:center }
+.metric-controls input[type=checkbox] { width:16px; height:16px; min-height:0; margin:0 }
+.metric-table th { position:sticky; top:0; background:#374a42; color:white; padding:6px }
+.metric-controls select { max-width:260px }
+.metric-controls input { max-width:190px }

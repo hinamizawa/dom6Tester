@@ -156,31 +156,11 @@ def map_assets(save, raw):
     raise ValueError("找不到本回合引用的 .d6m 地图。请确认地图文件已下载到本机。")
 
 
-def land_info(raw, provinces):
-    """Read visible land records outside the archived battles."""
+def land_info(raw, provinces, anchors=None):
+    from .battlefield import current_land
     spans = trn_parse.vcr_ranges(raw)
-    found = {}
-    for province in provinces:
-        pos = 0
-        key = struct.pack("<I", province)
-        while (start := raw.find(key, pos)) >= 0:
-            pos = start + 1
-            if any(left <= start < right for left, right in spans):
-                continue
-            name_at = start + 4
-            end = raw.find(b"O", name_at, name_at + 90)
-            if end - name_at < 2:
-                continue
-            name = raw[name_at:end + 1]
-            body = end + 1 + len(name)
-            if raw[end + 1:body] != name or body + 38 > len(raw):
-                continue
-            decoded = bytes(value ^ 79 for value in name[:-1]).decode("latin1")
-            owner, fort = struct.unpack_from("<HH", raw, body + 34)
-            if decoded.isprintable() and (owner in (0, 65535) or owner in gamedata.nations()):
-                found[str(province)] = {"name": decoded, "owner": None if owner == 65535 else owner}
-                break
-    return found
+    return {str(number): record for number in provinces
+            if (record := current_land(raw, number, spans, (anchors or {}).get(number)))}
 
 
 def source_signature(raw, planes, installed):
@@ -201,14 +181,22 @@ def source_signature(raw, planes, installed):
     }
 
 
-def compatible_sources(left, right):
+def compatible_sources(left, right, *, opponents=False):
+    if opponents:
+        # Each army has its own coordinates and nation namespace.
+        if left["campaign"][:8] != right["campaign"][:8]:
+            raise ValueError("双方回合格式不同")
+        if left["mods"] != right["mods"]:
+            raise ValueError("双方的 Mod 内容或顺序不一致")
+        return
     for key, label in (("campaign", "游戏或文件版本"), ("maps", "地图"), ("mods", "Mod 内容或顺序")):
         if left[key] != right[key]:
             raise ValueError(f"双方的{label}不一致，请选择同一局游戏的兼容回合")
 
 
 def research_overview(turn, raw, own, *, replays=False, backup=None):
-    profiles, conflicts = research.turn_profiles(turn, raw, replays=replays, backup=backup)
+    partial = {}
+    profiles, conflicts = research.turn_profiles(turn, raw, replays=replays, backup=backup, partial=partial)
     participants = set(profiles) | conflicts | {own}
     # Named designs also identify participants on turns with no battle reports.
     try:
@@ -217,7 +205,7 @@ def research_overview(turn, raw, own, *, replays=False, backup=None):
         designs = []
     participants.update(d["nation"] for d in designs if d["nation"] >= 5 and d["god"].strip())
     return {"research": profiles, "participants": sorted(participants),
-            "research_conflicts": sorted(conflicts)}
+            "research_conflicts": sorted(conflicts), "partial_research": partial}
 
 
 def replay_research(turn, expected_hash, *, backup=None):
@@ -249,10 +237,29 @@ def inspect(turn, engine=None, *, backup=None, expected=None):
     equipment.configure(installed)
     moddata.apply([path.name for path in installed], {path.name: [path] for path in installed})
     current = arena_build._without_debug(raw, trn_parse.current_unit_records(raw))
-    units = Counter(record["province"] for record in current if record["nation"] == own)
-    provinces = land_info(raw, sorted(ids))
-    for province, amount in units.items():
-        provinces.setdefault(str(province), {})["own_units"] = amount
+    units = Counter((record["province"], record["nation"]) for record in current
+                    if record["province"] in ids and struct.unpack_from("<i", raw, record["pos"] + 85)[0] <= 0)
+    from . import desktop_map, pretender_info
+    from .battlefield import reported_land
+    anchors = {}
+    for plane in planes:
+        try:
+            anchors.update(desktop_map.terrain_anchors(plane["image"], plane["map"], plane["first"]))
+        except (KeyError, OSError, ValueError, struct.error):
+            continue
+    provinces = land_info(raw, sorted(ids), anchors)
+    try:
+        snapshot["designs"] = pretender_info.read(raw, own, turn.name)
+    except (ValueError, struct.error, IndexError, OverflowError) as exc:
+        snapshot["design_warning"] = str(exc)
+    for (province, owner), amount in units.items():
+        land = provinces.setdefault(str(province), {})
+        if owner == own:
+            land["own_units"] = amount
+        elif owner in gamedata.nations():
+            # Public companies can be present without a scout report. Keep
+            # these individuals separate from estimates and from land ownership.
+            land.setdefault("observed", {})[str(owner)] = amount
     for province in trn_parse._intel_index(raw):
         if province not in ids:
             continue
@@ -265,13 +272,22 @@ def inspect(turn, engine=None, *, backup=None, expected=None):
         for seq, report in enumerate(trn_parse.battle_reports(raw, province)):
             if struct.unpack_from("<I", raw, report["vcr"] + 31)[0]:
                 continue
+            field, terrain = reported_land(raw, report["vcr"], province, anchors.get(province))
             for role in ("attacker", "defender"):
                 nation = report[role]
                 if nation not in gamedata.nations():
                     continue
                 counts = [sum(report[phase][nation].values()) for phase in ("start", "end")]
-                if counts[0]:
+                # The summary can omit a side. A delimited replay still gives
+                # its opening individuals, never its post-battle survivors.
+                if not counts[0]:
+                    from . import binary_records
+                    if binary_records.replay(raw, report["vcr"], report["bcd"]) is not None:
+                        units_at_open = arena_build._scan_vcr_snapshots(raw, report["vcr"], report["bcd"], nation)
+                        counts[0] = sum(u["master"] <= 0 for u in units_at_open.values())
+                if any(counts):
                     picks.append({"kind": "battle", "province": province, "seq": seq,
+                                  "field": field, "terrain": terrain, "observer": own,
                                   "nation": nation, "copy": role, "attacker": report["attacker"],
                                   "defender": report["defender"], "seed": report["seed"], "counts": counts})
         if picks:
@@ -335,19 +351,22 @@ def arena_request(request):
     levels.update(enemy.get("research", {}))
     enemy = dict(enemy, nation=slot, source_nation=0, research=levels)
     enemy.pop("pretender", None)
-    result = dict(request, enemy=enemy)
-    if result["attacker"] == "player":
-        result["pd"] = 0
-    if result.get("dominion", 0) < 0:
-        result["dominion"] = 0
-    return result
+    # Requested battlefield values are independent of the roster's source.
+    # Any national effects of this arena slot are disclosed in the result.
+    return dict(request, enemy=enemy)
 
 
 def arena_parameters(request, game, source, mods, job=None):
     request = arena_request(request)
     terrain = request["terrain"]
-    if terrain not in TERRAINS:
-        raise ValueError("战场地形无效")
+    from . import desktop_map
+    from .battlefield import validate
+    mask = desktop_map.battle_mask(terrain)
+    sea = bool(mask & 4)
+    conditions = dict(request.get("conditions", {}))
+    validate(dict(conditions, dominion=request.get("dominion", 0)))
+    if {"pd", "dominion"} & conditions.keys():
+        raise ValueError("省防与神域请使用独立设置")
     player, enemy = (int(request[key]["nation"]) for key in ("player", "enemy"))
     if player == enemy:
         raise ValueError("双方需选择不同的国家")
@@ -355,18 +374,19 @@ def arena_parameters(request, game, source, mods, job=None):
     if attacker not in ("player", "enemy"):
         raise ValueError("进攻方无效")
     pd = defense.level(request.get("pd", 0))
-    if pd and terrain == "sea":
-        raise ValueError("海洋战场暂不支持设置省份防御")
+    # Sea PD is an experiment too. Warn on observed discrepancies after hosting.
     start_a = 5 if player in arena_build._SEA_NATIONS else 1
     start_b = 6 if enemy in arena_build._SEA_NATIONS else 2
-    place_a, place_b = (5, 6) if terrain == "sea" else (4, 3)
+    place_a, place_b = (5, 6) if sea else (4, 3)
     battlefield = place_b if attacker == "player" else place_a
     settings = {"name": game, "map": "ww21duel", "era": 2, "preserve_formations": True, "source_staged": True,
-                "battlefield": {"province": battlefield, "mask": scenario.terrain(terrain),
+                "battlefield": {"province": battlefield, "mask": mask, "conditions": conditions,
                                 "dominion": defense.dominion(request.get("dominion", 0), player, enemy),
                                 "defender": enemy if attacker == "player" else player,
                                 "owners": {place_a: player, place_b: enemy}}}
-    if terrain != "sea":
+    if "dominion_nation" in conditions:
+        settings["battlefield"]["dominion"]["nation"] = conditions["dominion_nation"]
+    if not sea or pd:
         settings["battlefield"]["pd"] = pd
     config_data = {"arena": settings, "mods": mods,
                    "debug_mod": "Debug6_normal_research.dm"}
@@ -406,7 +426,7 @@ def arena_parameters(request, game, source, mods, job=None):
                             "target_province": place, "_picks_ui": True,
                             "_battle_report_picks": options}
         if independent:
-            config_data[key].update(_combine=True, _independent=True)
+            config_data[key].update(_combine=bool(options), _independent=True)
             for item in options:
                 item.setdefault("_source", str(source / name))
         if god is not None:
@@ -414,14 +434,10 @@ def arena_parameters(request, game, source, mods, job=None):
         if not options and god is None:
             config_data[key]["pd_only"] = True
         elif job is not None and not independent:
-            # Simple current garrisons use the original transplant, including
-            # the player's pending orders. Other mixes need per-record identities.
-            primary = 1 if separate else 0
-            combined = (len(options) > 1 and not all(p["kind"] == "own" for p in options))
-            config_data[key]["_combine"] = god is not None or combined or any(
-                p.get("excluded") or p.get("adjustments") or p.get("deployTroops")
-                or p.get("file_index", primary) != primary
-                or (p["kind"] == "battle" and p["phase"] == "after") for p in options)
+            # All Web selections share the identical import and squad assignment path.
+            config_data[key]["_combine"] = True
+        config_data[key]["inherit"] = {k: side.get("inherit", {}).get(k) is not False
+                                       for k in ("xp", "health", "hero")}
         if key == "enemy":
             config_data[key]["assumptions"] = side.get("assumptions", {})
         if side["research"]:
@@ -432,7 +448,7 @@ def arena_parameters(request, game, source, mods, job=None):
 
 
 def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced_troops=(), *,
-           reinforcements=None, warn=None):
+           reinforcements=None, estimated=None, warn=None):
     world = save / "ftherlnd"
     raw = bytearray(world.read_bytes())
     base, stride, count = arena_build._ftherlnd_unit_table(raw)
@@ -446,6 +462,9 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
                           arena_build._find_com(raw, base, stride, count, uid))
     occupied = {squad for _, squad, commander in units.values() if squad != EMPTY and not commander}
     volunteers = set(volunteers)
+    for uid, kind in (estimated or {}).items():
+        if uid in units and units[uid][2] and struct.unpack_from("<H", raw, units[uid][0] + 32)[0] == kind:
+            volunteers.add(uid)
     leaders = {uid for uid, (_, _, commander) in units.items()
                if uid != placeholder and commander
                and (uid in volunteers or occupied.intersection(commander[4]))}
@@ -455,7 +474,14 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
             raise ValueError(message)
         warn(message)
     forced = set(forced_troops)
-    if forced and not leaders:
+    if not leaders and warn is not None:
+        # A hypothetical attack can include the selected unassigned survivors
+        # without inventing a commander or reassigning a single recorded squad.
+        leaders = {i for i, (_, _, com) in units.items() if com and i != placeholder}
+        forced.update(i for i, (off, _, com) in units.items() if not com and i != placeholder
+                      and struct.unpack_from("<i", raw, off + 81)[0] <= 0)
+        warn("没有可自动带队的编队, 按假设让已选部队直接进攻. 请核对实际参战名单.")
+    elif forced and not leaders:
         raise ValueError("指定士兵自动进攻时至少需要一名出战指挥官")
     for uid in tuple(forced):
         if (uid not in units or uid == placeholder or units[uid][2]
@@ -495,10 +521,13 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
 
 
 def read_result(save, log, attacker, defender, province, moved, leader_count, detail_path=None,
-                *, pd=None, pd_only=False, dominion=None, enemy_defense=None, plans=None, forced_troops=(),
-                expected_units=None, commanders=None, battle_rosters=None, actors=None, identity=None, journal=None):
+                *, pd=None, pd_only=False, dominion=None, conditions=None, enemy_defense=None, plans=None, forced_troops=(),
+                expected_units=None, commanders=None, battle_rosters=None, actors=None, identity=None, journal=None,
+                terrain=None):
     reports = []
-    viewers = set()
+    fields = {}
+    anchor = None
+    views = {}
     replay = None
     # The two national views usually describe the same changes. Report each
     # difference once, without charging it to the failed-host retry budget.
@@ -520,11 +549,24 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
             if (report["attacker"], report["defender"]) != (attacker, defender):
                 continue
             viewer = research.file_nation(raw)
-            if viewer not in (attacker, defender) or viewer in viewers:
+            if viewer not in (attacker, defender) or viewer in views:
                 raise TrialError("result", "必须从攻守双方各核实一份战斗回放")
-            viewers.add(viewer)
+            views[viewer] = report
             if dominion is not None:
-                compare(defense.verify_dominion, raw, report, province, defender, dominion, pd=pd)
+                compare(defense.verify_dominion, raw, report, province, defender, dominion, pd=pd, conditions=conditions)
+            if terrain is not None:
+                from . import battlefield, desktop_map
+                try:
+                    if anchor is None:
+                        folder = save.parent.parent / "maps" / save.name
+                        anchor = desktop_map.terrain_anchors(folder / (save.name + ".d6m"),
+                                                             folder / (save.name + ".map"), 1).get(province)
+                    values, ground = battlefield.reported_land(raw, report["vcr"], province, anchor)
+                    fields[viewer] = dict(terrain=ground, field=values)
+                    if terrain != ground:
+                        warn(f"开战地形为 {ground or '未知'}, 设置为 {terrain}, 请核对回放.")
+                except (OSError, ValueError, struct.error, IndexError) as exc:
+                    warn(f"缺少可核对的开战地形 ({exc})")
             snapshots = arena_build._scan_vcr_snapshots(raw, report["vcr"], report["bcd"], attacker)
             actual = {uid for uid, unit in snapshots.items() if unit["province"] == province}
             if actual != moved or sum(report["start_commanders"][attacker].values()) != leader_count:
@@ -537,6 +579,12 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
                         compare(battle_roster.verify_start, report, nation, province, units, battle_rosters[nation], sent)
                     scripts = commanders.get(nation, {}) if commanders else {}
                     compare(battle_scripts.verify_replay, raw, report, scripts, units if sent is None else sent, warn=warn)
+                    if actors:
+                        from . import tracking
+                        try:
+                            tracking.verify_links(raw, report, actors, nation, units, warn)
+                        except (ValueError, KeyError, IndexError, TypeError, struct.error) as exc:
+                            warn(f"国家 {nation} 原始编队核对不完整 ({exc})")
                     if expected_units:
                         compare(unit_state.verify_replay, expected_units, nation, units, province, sent, warn=warn)
             for troop in forced_troops:
@@ -550,10 +598,18 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
             reports.append(report)
             if replay is None:
                 replay = raw
-    if len(reports) != 2 or any(reports[0][key] != reports[1][key]
-                               for key in ("seed", "start", "end", "start_commanders", "end_commanders")):
-        raise TrialError("result", "双方回放数据不一致, 保留记录并补跑")
-    report = reports[0]
+    if len(reports) != 2 or reports[0]["seed"] != reports[1]["seed"]:
+        raise TrialError("result", "双方回放的场次或种子不一致, 保留记录并补跑")
+    report = dict(reports[0])
+    discrepancies = {}
+    for key in ("start", "end", "start_commanders", "end_commanders"):
+        if reports[0][key] != reports[1][key]:
+            # Both sides identify this fight. Keep both original tables for
+            # inspection and use each nation's own view for its casualty rows.
+            discrepancies[key] = {viewer: view[key] for viewer, view in views.items()}
+            report[key] = {nation: view[key][nation] for nation, view in views.items()}
+    if discrepancies:
+        warn("双方回放的兵力或战损汇总有差异, 采用各自本国记录估算战损, 请复核原始数据.")
     # A host log may include a different battle in the same province.
     lines, _ = battle_details.battle_block(log, report, province)
     winners = battlelog.WINNER.findall("\n".join(lines))
@@ -600,14 +656,25 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
                 elif analysis.get("combat"):
                     check = combat_review.cast_check(analysis["journal"], analysis["participants"], analysis["combat"])
                     analysis["cast_check"] = check
-                    if check["matched"] != check["ordinary"] or check["matched"] != check["detailed"]:
+                    unresolved = len(analysis["combat"]["casts"]) - check["ordinary"]
+                    if (unresolved > 0 and check["matched"] == check["ordinary"]
+                            and check["detailed"] == check["ordinary"] + unresolved):
+                        warn(f"普通日志有 {unresolved} 次施法未能确认施法者, 两份日志施法总数一致, 其余已识别记录相符.")
+                    elif check["matched"] != check["ordinary"] or check["matched"] != check["detailed"]:
                         warn("详细日志与普通日志的施法者或法术记录有差异, 请核对原文")
             except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, struct.error) as exc:
                 warn(f"详细日志不可用, 保留普通日志和战果 ({exc})")
         battle_details.write(detail_path, {"losses": losses, **analysis})
     result = {"seed": report["seed"], "winner": winner, "province": province, "sides": sides}
+    if discrepancies:
+        result["summary_conflicts"] = discrepancies
+    if fields:
+        result["opening_fields"] = fields
+        if len(fields) == 2 and fields[attacker] != fields[defender]:
+            warn("两个国家记录的开战条件不一致, 请复核.")
     if pd is not None:
-        defense_report = compare(defense.result, reports, log, province, defender, pd, pd_only)
+        defense_report = compare(defense.result, reports, log, province, defender, pd, pd_only,
+                                 (conditions or {}).get("poptype", defense.LAND_POPTYPE))
         if defense_report is not None:
             result["pd"] = defense_report
     if warnings:
@@ -620,11 +687,12 @@ def research_warnings(nation, side, actual):
     evidence = side.get("researchEvidence") or {}
     if side.get("source_nation") == 0:
         yield (f"独立军使用 {gamedata.nations()[nation].name} (#{nation}) 作为游戏内占位国家，"
-               "不复制其战役祝福或神明。七系默认 8 级，手动修改优先。")
+               "不复制其战役祝福或神明。若设置了敌方神域或防守省防, 按占位国家模拟。七系默认 8 级，手动修改优先。")
     elif evidence.get("fallback") == 8:
         reason = "科研记录冲突" if evidence.get("status") == "conflict" else "无国家存档或可用回放科研"
         edited = " 手动修改的项目按输入值结算。" if evidence.get("changed") else ""
-        yield f"国家 {nation} T{evidence.get('turn', '?')} {reason}，七系默认按 8 级模拟。{edited}"
+        base = "保留一致等级, 其余按 8 级模拟" if evidence.get("original") else "七系默认按 8 级模拟"
+        yield f"国家 {nation} T{evidence.get('turn', '?')} {reason}，{base}。{edited}"
     for school, expected in side["research"].items():
         if school in evidence.get("corrected", ()):
             yield f"国家 {nation} 科研 {school} 输入无效，按 {expected} 级模拟。"
@@ -676,6 +744,8 @@ def worker(job, attempt):
         prepared = arena_build.main(path, player_orders=orders, staged=True)
     save = config.save_dir(name)
     warnings = [*notices, *prepared.get("warnings", [])]
+    if request.get("turn_start_warning"):
+        warnings.append("当前采用回合初的编队与命令. 原方案或选择时的命令不再可用, 请核对脚本和装备.")
     try:
         levels = research.read_levels(save)
     except ValueError as exc:
@@ -701,6 +771,14 @@ def worker(job, attempt):
         result["participants"] = prepared["participants"]
     field = values["arena"]["battlefield"]
     result["dominion"] = field["dominion"]
+    result["conditions"] = field.get("conditions", {})
+    if request["mode"] == "prebattle":
+        from . import prebattle_orders
+        try:
+            prebattle_orders.ensure_prebattle(save, result, fresh=True)
+            result["synthetic_orders"] = True
+        except (OSError, ValueError, struct.error) as exc:
+            warnings.append(f"未能为双方生成战前命令, 请在测试局核对 ({exc})")
     if "pd" in field:
         result["pd"] = {"level": field["pd"], "defender": field["defender"]}
     if request["mode"] != "prebattle":
@@ -715,7 +793,7 @@ def worker(job, attempt):
         moved, leader_count, held = deploy(save, attacker, origin, province, prepared["placeholder_gods"][attacker],
                                            [c["uid"] for c in prepared["participants"][side] if c["deploy"]],
                                            [r["uid"] for r in forced], reinforcements=(model or {}).get("troop_uids"),
-                                           warn=warnings.append)
+                                           estimated=(model or {}).get("estimated_leaders"), warn=warnings.append)
         if forced:
             result["deployed_troops"] = forced
         plans = {prepared[f"{key}_nation"]: rows for key, rows in prepared["participants"].items()}
@@ -747,11 +825,12 @@ def worker(job, attempt):
                                   work / "battle.json.gz", pd=field.get("pd"), plans=plans, forced_troops=forced,
                                   actors=actors, journal=journal,
                                   identity=dict(game=name, player=result["player"], enemy=result["enemy"]),
-                                  dominion=field["dominion"],
+                                  dominion=field["dominion"], conditions=field.get("conditions"),
+                                  terrain=request["terrain"],
                                   expected_units=prepared.get("expected_units"),
                                   battle_rosters=prepared["battle_rosters"],
                                   commanders=prepared.get("bound_scripts"),
-                                  pd_only=values[other].get("pd_only", False),
+                                  pd_only=values[other].get("pd_only", False) or prepared.get("filtered_garrison", False),
                                   enemy_defense=prepared["assumptions"] if other == "enemy" else None))
         try:
             if levels and research.read_levels(save) != levels:
@@ -857,9 +936,13 @@ def stage_inputs(req, turn, enemy, job, engine):
         planes = map_assets(path.parent, raw)
         mods = turn_mods(path, raw, engine)
         signature = source_signature(raw, planes, mods)
-        if "signature" in req:
-            compatible_sources(req["signature"], signature)
-        req["signature"] = signature
+        compatible_sources(req.setdefault("signature", signature), signature, opponents=side != "player")
+        if side:
+            req[side]["signature"] = signature
+        else:
+            for key in ("player", "enemy"):
+                if any(p.get("file_index") == int(directory[5:]) for p in req[key].get("picks", [])):
+                    compatible_sources(req[key].get("signature", req["signature"]), signature)
         if side:
             req[side]["turn"] = struct.unpack_from("<I", raw, 14)[0]
     if enemy == turn:
@@ -869,7 +952,17 @@ def stage_inputs(req, turn, enemy, job, engine):
             index = pick.get("file_index", 0 if side == "player" else 1)
             path = inputs[index][1]
             orders = digests.get(str(turn.with_suffix(".2h"))) if side == "player" and path == turn else None
-            roster.fingerprint(pick, digests[str(path)], orders)
+            try:
+                roster.fingerprint(pick, digests[str(path)], orders)
+            except ValueError:
+                # A previously paired order disappeared. The editor has a
+                # separately checked turn hash. Keep compatible keys only.
+                if (side != "player" or path != turn or orders is not None or pick["kind"] != "own"
+                        or not pick.get("with_orders") or req.get("turn_hash") != digests[str(path)]):
+                    raise
+                pick.pop("rosterHash", None)
+                pick["rosterHash"] = roster.fingerprint(pick, digests[str(path)])
+                req.update(use_orders=False, ignored_orders=True, turn_start_warning=True)
     req["enemy_turn_name"] = enemy.name
     req["enemy_source_turn"] = str(enemy)
     return digests

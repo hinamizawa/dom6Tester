@@ -103,18 +103,16 @@ class HostFailureTests(unittest.TestCase):
         self.assertIsNone(arena._staging_battle(log, dict(player_nation=14, player_province=1,
                                                        enemy_nation=12, enemy_province=2)))
 
-    def test_friendly_reinforcements_without_a_battle_rebuild_either_side(self):
+    def test_friendly_reinforcements_without_a_battle_warn_and_continue(self):
         for nation in (12, 14):
             with self.subTest(nation=nation):
-                result, _ = self.run_preparation([ACCEPTED, ACCEPTED], staged=True, reinforce=nation)
-                retry, = result['preparation_retries']
-                self.assertIn(f'国家 {nation}', retry['error'])
-                self.assertIn('High Priest × 1', retry['error'])
-                self.assertIn('Militia × 50', retry['error'])
+                result, _ = self.run_preparation([ACCEPTED], staged=True, reinforce=nation)
+                self.assertNotIn('preparation_retries', result)
+                warning = next(w for w in result['warnings'] if f'国家 {nation}' in w)
+                self.assertIn('High Priest × 1', warning)
+                self.assertIn('Militia × 50', warning)
                 self.assertEqual(len(result['battle_rosters'][12]), 250)
                 self.assertFalse(result['battle_rosters'][14])
-        with self.assertRaisesRegex(arena.PreparationFailure, '250.*301'):
-            self.run_preparation([ACCEPTED], staged=True, reinforce=12)
 
     def test_clean_preparation_keeps_original_result_shape(self):
         result, _ = self.run_preparation([ACCEPTED])

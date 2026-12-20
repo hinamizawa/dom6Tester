@@ -1,5 +1,12 @@
 {
   "_说明": "游戏界面读的是 .trn 而不是 ftherlnd，只有 host 一回合引擎才会用改好的 ftherlnd 重新生成 .trn，复制的军队/指挥官/squad/脚本才能在游戏里看到。host 后存档在第 2 回合，兵力不变（双方不下令，只结算收入）",
+  "web_defaults": {
+    "battlefield": "auto",
+    "retention": "reports_only",
+    "journal": false,
+    "player": {"xp": true, "health": true, "hero": true},
+    "enemy": {"xp": true, "health": true, "hero": true}
+  },
   "arena": {
     "_说明": "save 填要拷贝文档的名字；测试存档名固定为 save + \"Arena\"",
     "map": "ww21duel",

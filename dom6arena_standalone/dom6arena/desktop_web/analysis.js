@@ -99,13 +99,16 @@ const Analysis = (() => {
       "场均首发": pair("starting_units"), "场均损失": pair("lost_units"), "场均将损": pair("lost_commanders"),
       "场均金币": pair("gold_loss"), "场均未估价": pair("unpriced_losses"),
       "进攻": sideName[s.attacker], "地形": id("terrain").querySelector("option[value='" + CSS.escape(s.terrain ?? "") + "']")?.textContent ?? s.terrain,
-      "省防 / 神域": (s.pd ?? "—") + " / " + (s.dominion ?? "—"),
+      "省防 / 神域": (s.pd ?? "—") + " / " + (s.conditions?.dominion_nation ? "#" + s.conditions.dominion_nation + " × " : "") + (s.dominion ?? "—"),
+      "人口类型": s.conditions?.poptype ?? "默认",
+      "天平 (乱、懒、寒、死、厄、枯)": ["turmoil","sloth","cold","death","misfortune","drain"].map(k=>s.conditions?.[k]??"—").join(" / "),
       "命令摘要": s.orders_hash?.slice(0, 12) ?? (s.ignored_orders ? "已回退" : "无"),
       "模组": (s.mods ?? []).join(" · ") || "—"
     };
     for (const side of ["player", "enemy"]) {
       const name = sideName[side], army = s[side], picks = army.picks ?? [];
       fields[name + "国家"] = (entry.nations[entry[side]] ?? entry[side]) + " · T" + (army.turn ?? "—");
+      fields[name + "继承 (经验、伤病、英雄)"] = ["xp","health","hero"].map(k=>army.inherit?.[k]===false?"关":"开").join(" / ");
       fields[name + "来源"] = picks.map(p => {
         const phase = p.kind === "battle" ? (p.phase === "after" ? "战后" : "战前") + " " + p.seed : p.kind === "own" ? "现有" : "侦察";
         return `T${p.turn ?? "?"} 省 ${p.province} ${phase} · ${p.rosterHash?.slice(0, 10) ?? "无摘要"}`;
@@ -182,7 +185,8 @@ const Analysis = (() => {
     label.append(pin, " 只看已选");
     content.replaceChildren(note(`本批 ${data.total} 场. 生还率以战后去向明确的参战场次为分母, 包含撤出生还. 未核对上开战身份的单位与参战后去向不明的单位分列. 缺少身份的估计兵、省防和坐骑不单独追踪.`));
     if (data.warnings.length) content.append(note(`${data.warnings.length} 场缺少可用追踪. ${data.warnings[0]}`, true));
-    content.append(tools(search, filter, side, label), body, details);
+    const groups = Metrics.groups({actors, rows, chosen, draw, pin, filter, side, search});
+    content.append(tools(search, filter, side, label), groups.panel, body, details);
     function show(actor) {
       const trials = actor.trials.map(t => {
         const pair = byGame.get(t.game);
@@ -206,6 +210,7 @@ const Analysis = (() => {
       const visible = actors.filter(a => (!side.value || a.side === side.value) && (!pin.checked || chosen.has(a)) &&
         (!filter.value || a.commander === (filter.value === "commander")) &&
         (!q || [String(a.source_uid), String(a.type_id)].includes(q) || a.name.toLowerCase().includes(q)));
+      groups.update(visible);
       const stats = visible.map(a => {
         const box = element("input");
         box.type = "checkbox";
@@ -214,7 +219,7 @@ const Analysis = (() => {
         box.onchange = () => {
           if (box.checked) chosen.add(a);
           else chosen.delete(a);
-          if (pin.checked) draw();
+          draw();
         };
         const count = state => a.trials.filter(t => t.state === state).length;
         const alive = count("alive"), back = count("retreated"), dead = count("dead"), known = alive + back + dead;
@@ -244,6 +249,8 @@ const Analysis = (() => {
     for (const key of ["view-losses","view-timeline","view-combat"])
       id(key).setAttribute("aria-pressed", String(key === "view-combat"));
     const view = selector("分析类别", [["casts","施法与落点"],["scripts","脚本与击杀"],["attacks","攻防与伤害"],
+      ["sources","伤害来源"],["efficiency","法术贡献与效率"],["attempts","准备与中断"],["accuracy","魔抗与偏靶"],
+      ["network","共鸣分摊"],["summons","召唤归因估计"],
       ["circles","法阵与疲劳"],["deaths","死亡记录"],["hp","双方生命变化"],["log","主机原文"],
       ["rolls","命中与魔抗"],["journal","详细战斗日志"]]);
     const input = searchBox("单位、法术、武器或日志原文"), result = element("div");
@@ -268,10 +275,18 @@ const Analysis = (() => {
       const detailed = view.value === "journal";
       level.hidden = unit.hidden = !detailed || !journal;
       result.replaceChildren();
+      if (Metrics.advanced.has(view.value)) {
+        if (!journal && view.value !== "network") return result.append(note("本场没有已核对的详细日志, 可查看普通主机记录。", true));
+        try {
+          const data = await (battle.metrics ??= api("battle-metrics",battleRef(battle.result,battle.batch)));
+          if (ticket === token && activeBattle === battle) Metrics.show(result,view.value,data,battle,q);
+        } catch (error) { if (ticket === token) result.textContent = error.message; }
+        return;
+      }
       function section(label, headers, rows) {
         const filtered = rows.filter(r => !q || r.some(x => String(x?.textContent ?? x ?? "").toLowerCase().includes(q)));
         result.append(element("h3", label + " · " + filtered.length));
-        if (filtered.length) result.append(grid(headers, filtered));
+        if (filtered.length) result.append(Metrics.download(label, headers, filtered), grid(headers, filtered));
         else result.append(note(q ? "无匹配记录" : "无可用记录"));
       }
       if (detailed || view.value === "rolls") {
@@ -310,7 +325,8 @@ const Analysis = (() => {
             const i = response.lines.findIndex(r => r[0] === highlight);
             if (i >= 0) rows.firstChild.tBodies[0].rows[i].classList.add("selected");
           }
-          result.replaceChildren(tools(previous,next,element("span", `${response.total ? offset + 1 : 0}–${offset + response.lines.length} / ${response.total} 行`)), rows);
+          const download = Metrics.logExport(detailed, params, response.total);
+          result.replaceChildren(tools(previous,next,download,element("span", `${response.total ? offset + 1 : 0}–${offset + response.lines.length} / ${response.total} 行`)), rows);
           if (detailed && journal.truncated) result.prepend(note("日志可能已滚动, 仅显示保留片段.", true));
         } catch (error) { if (token === ticket) result.textContent = error.message; }
         return;

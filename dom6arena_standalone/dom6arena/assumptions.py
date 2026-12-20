@@ -19,7 +19,7 @@ def ordinary(uid: int) -> bool:
     from . import arena_build as build
     unit = gamedata.units().get(uid)
     return bool(unit and 0 < uid < 65535 and (uid <= LAST_BASE_UNIT or uid in moddata.active_unit_ids)
-                and not (unit.mount or unit.immobile or unit.unique or unit.fixedname)
+                and not (unit.immobile or unit.unique or unit.fixedname)
                 and uid not in build.DEBUG_TYPES and build._unit_role(uid) == 'unit')
 
 
@@ -31,7 +31,8 @@ def inspect(raw: bytes, provinces: dict) -> dict:
     counts = {}
     scouted = [p for p, info in provinces.items() if info.get('scout')]
     visible = Counter((r['province'], r['nation'])
-                      for r in trn_parse.current_unit_records(raw)) if scouted else {}
+                      for r in build._without_debug(raw, trn_parse.current_unit_records(raw))
+                      if struct.unpack_from('<i', raw, r['pos'] + 85)[0] <= 0) if scouted else {}
     for key in scouted:
         province = int(key)
         report = trn_parse.scout_report(raw, province)
@@ -39,7 +40,7 @@ def inspect(raw: bytes, provinces: dict) -> dict:
         build._estimate_scout_counts(entries, report.total)
         owner = provinces[key].get('owner')
         n = visible.get((province, owner), 0) if owner else 0
-        exact = n and (report.total is None or n >= report.total * 0.9)
+        exact = n and (report.total is None or n >= report.total)
         occurrences = Counter(uid for uid, _ in entries)
         counts[str(province)] = [
             dict(id=uid, name=gamedata.units()[uid].name, count=count,
@@ -125,6 +126,8 @@ def assign(raw, table, slots, specs, commanders, splices, model, attacking, *, w
     from .arena_build import COM_BODY, COM_TAIL
 
     base, stride, count = table
+    model['estimated_leaders'] = {(off - base) // stride + 1: spec['type']
+                                  for off, spec in zip(slots, specs, strict=True) if spec.get('estimated_leader')}
     model['troop_uids'] = {(off - base) // stride + 1: spec['type']
                            for off, spec in zip(slots, specs, strict=True) if 'assumed' in spec}
     # Keep already formed independent squads with their own scout source.

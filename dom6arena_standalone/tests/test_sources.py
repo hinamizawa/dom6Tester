@@ -60,11 +60,20 @@ class SourceTests(unittest.TestCase):
                 actual, = cfg['enemy']['_battle_report_picks']
                 self.assertEqual(actual['_source'], str(self.root / 'EnemySource' / 'other.trn'))
                 self.assertEqual((actual['nation'], actual['excluded']), (0, ['s18.1']))
-                self.assertEqual(cfg['arena']['battlefield']['pd'], 0)
-                self.assertEqual(cfg['arena']['battlefield']['dominion']['candles'], 0)
+                self.assertEqual(cfg['arena']['battlefield']['pd'], 12)
+                self.assertEqual(cfg['arena']['battlefield']['dominion'], dict(nation=slot, candles=3))
                 self.assertEqual(cfg['research_levels']['enemy'], 'conj=8,alt=8,evo=8,cons=8,enc=8,thau=8,blood=0')
                 self.assertEqual(req['enemy']['nation'], 0)
                 self.assertNotIn('_source', scout)
+
+    def test_foreign_current_records_are_selectable_without_scouting(self):
+        info = dict(planes=[dict(first=1, last=3)], provinces={"2": {"observed":{"67":31}}}, nation=14)
+        company = dict(pick("current", 67), kind="observed", copy="observed")
+        self.assertEqual(web.checked_picks(info, [company]), [company])
+        with self.assertRaises(ValueError):
+            web.checked_picks(info, [dict(company, nation=75)])
+        with self.assertRaises(ValueError):
+            web.checked_picks(info, [dict(company, kind="scout")])
 
     def test_independent_report_preserves_zero_owner_and_battle_phase(self):
         report = dict(pick('current', 0), kind='battle', copy='defender', phase='after')
@@ -162,7 +171,9 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(observed, [(36, True, []), (34, False, ['u2'])])
 
     def test_incompatible_and_expired_turns_are_rejected(self):
-        for key in ('campaign', 'maps', 'mods'):
+        with patch.dict(self.turns['previous'][1]['signature'], {'maps': 'other'}):
+            self.handler.sources(self.ids)
+        for key in ('campaign', 'mods'):
             with self.subTest(key=key), patch.dict(self.turns['previous'][1]['signature'], {key: 'other'}):
                 with self.assertRaises(ValueError):
                     self.handler.sources(self.ids)
@@ -193,6 +204,26 @@ class SourceTests(unittest.TestCase):
             self.assertTrue(warnings)
             self.assertEqual(paired.read_bytes(), wrong)
 
+    def test_disappearing_pending_orders_keep_the_selected_turn_and_filters(self):
+        from dom6arena import roster
+        source, meta = self.turns['current']
+        army = dict(pick('current'), excluded=['u17'], file_index=0, with_orders=True)
+        digest = meta['turn_hash']
+        army['rosterHash'] = roster.fingerprint(army, digest, 'previous-order-hash')
+        req = dict(player=dict(picks=[army]), enemy=dict(picks=[]), turn_hash=digest,
+                   enemy_turn_hash=digest, use_orders=True)
+        job = self.root / 'missing-orders'
+        job.mkdir()
+        with patch.object(backend, 'map_assets', return_value=[]), \
+                patch.object(backend, 'turn_mods', return_value=[]), \
+                patch.object(backend, 'paired_orders', return_value=(None, False)):
+            backend.stage_inputs(req, source, source, job, None)
+        self.assertTrue(req['turn_start_warning'] and req['ignored_orders'])
+        self.assertFalse(req['use_orders'])
+        self.assertEqual(army["excluded"], ["u17"])
+        self.assertEqual(army['rosterHash'], roster.fingerprint(army, digest))
+        self.assertFalse(list(job.rglob("*.2h")))
+
     def test_dominion_defaults_to_neutral_and_tracks_sides_when_attacker_changes(self):
         request = dict(player=dict(nation=14, picks=[pick('current')], research={}),
                        enemy=dict(nation=12, picks=[pick('previous', 12)], research={}),
@@ -209,6 +240,7 @@ class SourceTests(unittest.TestCase):
         cfg = backend.arena_parameters(request, 'Trial', self.root, [])
         self.assertTrue(cfg['enemy']['pd_only'])
         self.assertEqual(cfg['arena']['battlefield']['pd'], 11)
-        for changes in ({'pd': 0}, {'pd': 101}, {'attacker': 'enemy'}, {'terrain': 'sea'}):
+        self.assertTrue(backend.arena_parameters(dict(request, terrain='sea'), 'Trial', self.root, [])['enemy']['pd_only'])
+        for changes in ({'pd': 0}, {'pd': 126}, {'attacker': 'enemy'}):
             with self.assertRaises(ValueError):
                 backend.arena_parameters(dict(request, **changes), 'Trial', self.root, [])

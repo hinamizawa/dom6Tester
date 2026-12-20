@@ -45,17 +45,22 @@ function armyResearch(panel, nation = Number(panel.nation.value)) {
         other.signature.campaign === main.signature.campaign &&
         JSON.stringify(other.signature) === JSON.stringify(main.signature)) current.push(other);
   }
-  const national = current.filter(t => t.research[nation]?.source === "turn");
-  const candidates = national.length ? national :
-    current.filter(t => replayResearch.checked && t.research[nation]?.source === "replay");
-  const source = candidates[0] ?? current[0];
-  const levels = source.research[nation]?.levels;
-  const conflict = candidates.some(t => schoolKeys.some(k => t.research[nation].levels[k] !== levels[k])) ||
-    (!national.length && current.some(t => t.research_conflicts.includes(nation)));
-  if (candidates.length && !conflict) return {source, row: researchRecord(source, nation), levels};
+  const evidence = current.map(t => ({t, profile:t.research[nation] ?? t.partial_research?.[nation]}));
+  const national = evidence.filter(r=>r.profile?.source === "turn");
+  const candidates = national.length ? national : evidence.filter(r=>replayResearch.checked && r.profile?.source === "replay");
+  const source = candidates[0]?.t ?? current[0];
+  const agreed = {};
+  const levels = candidates[0]?.profile.levels ?? {};
+  for (const k of schoolKeys) if (Number.isInteger(levels[k]) &&
+    candidates.every(r => r.profile.levels[k] === levels[k])) agreed[k] = levels[k];
+  if (Object.keys(agreed).length === schoolKeys.length && source.research[nation]) {
+    return {source, row: researchRecord(source, nation), levels};
+  }
+  const conflict = candidates.length > 0 || current.some(t => t.research_conflicts.includes(nation));
   const origin = conflict ? "科研记录冲突" : "无可用科研记录";
-  return {source, levels: fallbackResearch, row: {conflict, origin,
-    details: origin + "。七系按 8 级模拟，可手动调整。"}};
+  const count = Object.keys(agreed).length;
+  return {source, levels: {...fallbackResearch, ...agreed}, agreed, row: {conflict, origin, ...agreed,
+    details: origin + `。保留 ${count} 系一致记录, 其余按 8 级模拟, 可手动调整。`}};
 }
 
 function researchEvidence(panel, basis = armyResearch(panel)) {
@@ -66,7 +71,7 @@ function researchEvidence(panel, basis = armyResearch(panel)) {
   const changed = schoolKeys.filter(k => !corrected.includes(k) &&
     panel.inputs[k].value !== String(levels[k]) && (profile || panel.inputs[k].value !== ""));
   return {turn: source.turn, nation, source: profile?.source ?? null, file: profile?.file,
-    sha256: profile?.sha256, replay: profile?.replay, original: profile?.levels, changed,
+    sha256: profile?.sha256, replay: profile?.replay, original: profile?.levels ?? basis.agreed, changed,
     status: basis.row.independent ? "independent" : profile ? "known" : conflict ? "conflict" : "missing",
     fallback: profile ? undefined : 8, corrected};
 }
@@ -128,15 +133,15 @@ function syncResearch(panel, touched = "all") {
   else panel.drafts.delete(nation);
   panel.restore.disabled = !panel.drafts.has(nation);
   panel.restore.textContent = "还原";
-  panel.restore.title = row?.profile ? "恢复原始科研等级" : "恢复七系 8 级";
+  panel.restore.title = "恢复来源等级及未确认项的模拟值";
   panel.source.title = row ? `T${source.turn} · ${row.details}` : "";
   panel.source.textContent = (row ? `T${source.turn} · ${row.origin}` : "留空用默认值") +
     (changes.length ? ` · 已改 ${changes.length} 项` : "");
   const warnings = [];
   if (row?.independent) {
-    warnings.push("七系默认 8 级，游戏内使用占位国家。独立军没有国家祝福、神明、神域或额外省防。");
+    warnings.push("七系默认 8 级。独立军不复制占位国家的战役祝福和神明。敌方神域及防守省防如有设置, 按占位国家模拟。");
   } else if (row && !row.profile) {
-    warnings.push(`${row.origin}，七系默认按 8 级模拟。` +
+    warnings.push(row.details +
       (changes.length ? "手动修改的项目按输入值结算。" : "可手动调整。"));
   }
   for (const key of corrected) warnings.push(`${schools[key]}输入无效，按 ${basis.levels[key]} 级模拟。`);

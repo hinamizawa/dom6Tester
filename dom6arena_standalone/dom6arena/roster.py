@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 
 from . import arena_build as build, battle_scripts, binary_records, gamedata, pretenders, research, trn_parse, unit_state
+from .trial_errors import notice
 
 
 def fingerprint(pick, turn_hash, orders_hash=None):
@@ -39,32 +40,49 @@ def _row(kind, key, uid=None, com=None, squad=None, commander=False):
                 squad=None if squad == 0xffffffff else squad, slots=squads, squads=squads)
 
 
+def visible_count(visible):
+    return sum(s.get("master", -1) <= 0 for s in visible)
+
+
 def is_visible_scout(raw, pick):
-    """Use the same garrison threshold as the arena's existing scout reader."""
+    """True for a complete known garrison. Partial observations are reconciled below."""
     if pick["kind"] != "scout":
         return False
+    visible, _ = build._visible_enemy_units(raw, pick["province"], pick["nation"])
+    total = trn_parse.scout_report(raw, pick["province"]).total
+    return bool(visible) and (total is None or visible_count(visible) >= total)
+
+
+def scouts(raw, pick, changes=None):
+    """Keep actual bodies first. Only the residual of a sighting is estimated."""
+    from . import assumptions
     province = pick["province"]
-    visible, _ = build._visible_enemy_units(raw, province, pick["nation"])
-    if not visible:
-        return False
-    total = trn_parse.scout_report(raw, province).total
-    return total is None or len(visible) >= total * 0.9
-
-
-def scouts(raw, pick):
-    """Intel counts have no persistent IDs. Number each type within this pick."""
-    report = trn_parse.scout_report(raw, pick["province"])
+    report = trn_parse.scout_report(raw, province)
+    if not getattr(report, "units", None):
+        return _current(raw, pick, None)
     entries = [list(pair) for pair in report.units]
     build._estimate_scout_counts(entries, report.total)
-    indices = Counter()
-    rows = []
+    if changes:
+        assumptions.override(entries, changes)
+    known = _current(raw, pick, None)
+    amounts = Counter()
     for kind, quantity in entries:
-        role = build._unit_role(kind)
-        for _ in range(quantity):
-            key = f"s{kind}.{indices[kind]}"
-            indices[kind] += 1
-            rows.append(_row(kind, key, commander=role != "unit"))
+        amounts[kind] += quantity
+    remaining = amounts - Counter(row["id"] for row in known)
+    # A named commander or uncommon troop can already be part of the rounded total.
+    budget = max(0, sum(amounts.values()) - len(known))
+    if known and report.total and not changes:
+        budget = max(0, report.total - len(known))
+    if known:
+        notice(f"省 {province} 保留 {len(known)} 名可识别单位, 另估计 {min(budget, sum(remaining.values()))} 人. 侦察与可见记录可能覆盖不同部队.")
+    rows = list(known)
+    for kind in sorted(remaining, key=lambda k: build._unit_role(k) == "unit"):
+        count = min(budget, remaining[kind])
+        budget -= count
+        for index in range(count):
+            rows.append(_row(kind, f"s{kind}.{index}", commander=build._unit_role(kind) != "unit"))
     return rows
+
 
 
 def _current(raw, pick, orders):
@@ -162,18 +180,20 @@ def _battle(raw, pick):
                    if r["nation"] == nation and snaps.get(r["uid"], {}).get("type") == r["type"]}
         if not all(r and r.get("historical") for r in details):
             details = _survivors(raw, report, nation, snaps, kinds, details, current)
+    live_mounts = defaultdict(list)
+    if phase == "after":
+        for u in trn_parse.current_unit_records(raw):
+            if u["nation"] == nation and "pos" in u:
+                master, = struct.unpack_from("<i", raw, u["pos"] + 85)
+                if master > 0 and master in current:
+                    live_mounts[master].extend(build._army_unitspecs(raw, [u]))
     mounted = defaultdict(list)
     for uid, snap in snaps.items():
-        if snap["master"] > 0:
-            if phase == "after":
-                live = current.get(uid)
-                if not live or struct.unpack_from("<i", raw, live["pos"] + 85)[0] != snap["master"]:
-                    continue
-                mount, = build._army_unitspecs(raw, [live])
-            else:
-                mount = dict(type=snap["type"], hp=snap["hp"], xp=snap.get("xp"),
-                             state=snap.get("state"), src_uid=uid, master=snap["master"], rider=0)
-            mounted[snap["master"]].append(mount)
+        if snap["master"] > 0 and phase != "after":
+            mounted[snap["master"]].append(dict(type=snap["type"], hp=snap["hp"], xp=snap.get("xp"),
+                                               state=snap.get("state"), src_uid=uid,
+                                               unresolved=snap.get("unresolved"),
+                                               master=snap["master"], rider=0))
     rows = []
     for index, (kind, detail) in enumerate(zip(kinds, details, strict=True)):
         record = detail or {}
@@ -202,12 +222,24 @@ def _battle(raw, pick):
         elif "real_god" in record:
             row["real_god"] = record["real_god"]
         source = (snap if phase == "before" else record) if uid is not None else {}
-        mounts = mounted[uid]
+        mounts = live_mounts[uid] if phase == "after" else mounted[uid]
         unit = gamedata.units().get(kind)
-        if uid is None and unit and unit.mount:
+        if phase == "after" and uid in current and "pos" in current[uid]:
+            live, = build._army_unitspecs(raw, [current[uid]])
+            source = dict(source, master=live["master"], rider=live["rider"], unresolved=live.get("unresolved"))
+            if not mounts and (live["master"] == -2 or live["rider"]):
+                # Preserve a confirmed rider even in a limited view missing the mount body.
+                kind_hint = next((s["type"] for s in snaps.values() if s["master"] == uid),
+                                 unit.mount if unit else None)
+                if kind_hint:
+                    mounts = [{"type": kind_hint}]
+                    notice(f"单位 {uid} 仍有骑乘标记, 缺少坐骑记录, 按兵种 {kind_hint} 估计坐骑.")
+        elif uid is None and unit and unit.mount:
             mounts = [{"type": unit.mount}]
+        elif phase == "after" and uid is not None and snap.get("master") == -2:
+            notice(f"省 {pick['province']} 部分战后骑手没有当前记录, 无法确认其坐骑是否存活.")
         spec = dict(type=kind, src_uid=uid, hp=source.get("hp"),
-                    state=source.get("state"), xp=source.get("xp"),
+                    state=source.get("state"), xp=source.get("xp"), unresolved=source.get("unresolved"),
                     master=-2 if mounts else source.get("master", -1),
                     rider=1 if mounts else source.get("rider", 0))
         rows.append(dict(row, spec=spec, com=com, mounts=mounts))
@@ -217,7 +249,7 @@ def _battle(raw, pick):
 def records(raw, pick, orders=None):
     if pick["kind"] == "battle":
         return _battle(raw, pick)
-    if pick["kind"] == "own" or is_visible_scout(raw, pick):
+    if pick["kind"] in ("own", "observed") or is_visible_scout(raw, pick):
         return _current(raw, pick, orders)
     if pick["kind"] == "scout":
         return scouts(raw, pick)
@@ -246,6 +278,8 @@ def describe(raw, pick, orders=None, *, planes=()):
     owners = {}
     for row in records(raw, pick, orders):
         public = {k: v for k, v in row.items() if k not in ("spec", "com", "mounts", "pos", "real_god")}
+        if row.get("real_god"):
+            public["pretender"] = True
         public["spells"] = None
         state = row.get("spec", {}).get("state")
         if state is not None:
@@ -295,31 +329,63 @@ def troop_choices(pick, kept):
     return chosen
 
 
-def exclusions(picks, rosters, turns):
-    """One exclusion set per pick, within a single nation and campaign.
+def identity(row):
+    """A recycled UID must not transfer a filter between incompatible observations."""
+    if row.get("uid") is None:
+        return None
+    return row["uid"], row.get("id"), bool(row.get("commander"))
 
-    A manual exclusion also suppresses older appearances of that unit.
-    The newest turn wins conflicts. Earlier picks win ties within a turn.
-    """
-    blocked = []
-    removed = set()
-    winners = {}
+
+def report_key(pick, turn):
+    if pick.get("kind") != "battle" or any(pick.get(k) is None for k in ("seed", "attacker", "defender")):
+        return None
+    return (turn, pick["province"], pick["attacker"], pick["defender"], pick["seed"],
+            pick["nation"], pick.get("copy"), pick.get("phase", "before"))
+
+
+def exclusions(picks, rosters, turns):
+    """Choose one national copy per battle side before counting anonymous survivors."""
+    views = {}
+    for i, (pick, rows, turn) in enumerate(zip(picks, rosters, turns, strict=True)):
+        key = report_key(pick, turn)
+        if key is not None:
+            rank = (pick.get("observer") == pick["nation"],
+                    sum(bool(r.get("health") or r.get("spec", {}).get("state")) for r in rows))
+            if key not in views or rank > views[key][0]:
+                views[key] = rank, i
+    # Select one snapshot per individual. At equal turn prefer current
+    # records over earlier observations, regardless of selection order.
+    priority = {"own": 3, "observed": 2, "scout": 1}
+    ranks = [(turn, priority.get(p.get("kind"), 0)) for p, turn in zip(picks, turns, strict=True)]
+    blocked, removed, winners, seen = [], set(), {}, {}
     for i, (pick, rows, turn) in enumerate(zip(picks, rosters, turns, strict=True)):
         keys = pick.get("excluded", [])
         if not isinstance(keys, list) or any(not isinstance(key, str) for key in keys):
             raise ValueError("排除的单位编号无效")
-        by_key = {row["key"]: row["uid"] for row in rows}
+        by_key = {row["key"]: identity(row) for row in rows}
         if len(by_key) != len(rows) or set(keys) - by_key.keys():
             raise ValueError("单位列表已变更，请重新选择部队")
+        key = report_key(pick, turn)
+        if key is not None and views[key][1] != i:
+            # An explicit exclusion of an identified actor survives the switch
+            # to a better observer. Never project an anonymous row by ordinal.
+            removed.update(by_key[k] for k in keys if by_key[k] is not None)
+            blocked.append(set(by_key))
+            notice(f"省 {pick['province']} 同一场战斗的多个视角已合并, 只计一次. 请在保留视角核对筛选.")
+            continue
         blocked.append(set(keys))
-        removed.update(by_key[key] for key in keys if by_key[key] is not None)
-        for uid in by_key.values():
-            if uid is not None and (uid not in winners or turn > turns[winners[uid]]):
-                winners[uid] = i
+        removed.update(by_key[k] for k in keys if by_key[k] is not None)
+        for ident in by_key.values():
+            if ident is None:
+                continue
+            if seen.setdefault(ident[0], ident) != ident:
+                notice(f"单位编号 {ident[0]} 对应不同兵种或身份, 分别保留, 请核对是否变形或编号重用.")
+            if ident not in winners or ranks[i] > ranks[winners[ident]]:
+                winners[ident] = i
     for i, rows in enumerate(rosters):
         for row in rows:
-            uid = row["uid"]
-            if uid is not None and (uid in removed or winners[uid] != i):
+            ident = identity(row)
+            if ident is not None and (ident in removed or winners.get(ident) != i):
                 blocked[i].add(row["key"])
     return blocked
 
@@ -348,6 +414,8 @@ def attack_issue(army, rosters):
         for row in kept:
             if row["commander"]:
                 commanders += 1
+                if row.get("uid") is None and pick.get("kind") == "battle":
+                    return None
                 if row["uid"] is not None and row.get("equipment") is not None:
                     if (row["key"], row["uid"]) in volunteers:
                         return None
@@ -369,9 +437,9 @@ def attack_issue(army, rosters):
                 solo=solo if not soldiers and len(solo) == commanders else [])
 
 
-def prepare(picks, nation, player_orders=None, *, read_turn=None):
-    """Merge exact rosters from staged turn files. Estimated scouts stay separate."""
-    files, source_indices, turns, rosters = {}, [], [], []
+def prepare(picks, nation, player_orders=None, *, read_turn=None, estimates=None):
+    """Merge known identities once, including the known part of partial scouts."""
+    files, turns, rosters = {}, [], []
     for i, pick in enumerate(picks):
         if pick["nation"] != nation:
             raise ValueError("同一方的部队须来自同一国家")
@@ -379,21 +447,21 @@ def prepare(picks, nation, player_orders=None, *, read_turn=None):
         if path not in files:
             files[path] = (read_turn or Path.read_bytes)(path)
         raw = files[path]
-        if pick["kind"] == "scout" and not is_visible_scout(raw, pick):
-            troop_choices(pick, [])
-            continue
-        orders = player_orders if pick.get("_primary") else None
-        rows = (_current(raw, pick, None) if pick["kind"] == "scout"
-                else records(raw, pick, orders))
-        source_indices.append(i)
+        if pick.get("kind") == "battle" and binary_records.national(raw):
+            pick["observer"] = research.file_nation(raw)
+        if estimates is not None and i in estimates:
+            rows = estimates[i]
+        else:
+            orders = player_orders if pick.get("_primary") else None
+            rows = records(raw, pick, orders)
         turns.append(struct.unpack_from("<I", raw, 14)[0])
         rosters.append(rows)
-    skip = exclusions([picks[i] for i in source_indices], rosters, turns)
+    skip = exclusions(picks, rosters, turns)
     selected = []
-    for i, rows, omitted in zip(source_indices, rosters, skip, strict=True):
+    for i, (rows, omitted) in enumerate(zip(rosters, skip, strict=True)):
         kept = [row for row in rows if row["key"] not in omitted]
-        chosen = troop_choices(picks[i], kept)
+        chosen = troop_choices(picks[i], kept) if kept else set()
         selected.extend(dict(row, source_index=i, deploy_troop=row["key"] in chosen) for row in kept)
-    ids = [row["uid"] for rows in rosters for row in rows if row["uid"] is not None]
+    ids = [identity(row) for rows in rosters for row in rows if row["uid"] is not None]
     duplicates = len(ids) - len(set(ids))
     return selected, dict(excluded=sum(map(len, skip)) - duplicates, duplicates=duplicates)
