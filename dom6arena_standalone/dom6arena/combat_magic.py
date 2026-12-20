@@ -184,6 +184,12 @@ def _read_shares(lines, index, count):
                                after=int(m[4]), line=j+1, raw=raw))
             if len(shares) == count:
                 break
+        elif (re.fullmatch(r"[0-9]{1,5}", raw)
+              and lines[j-1].strip().startswith("host status: Resolving battle")
+              and j+1 < len(lines) and FATIGUE.fullmatch(lines[j+1].strip())):
+            # A status update can overwrite the start of a fatigue line.
+            # Skip only its numeric remnant. The missing share stays unknown.
+            continue
         elif not raw.startswith(("expirebattleenches ", "host status: Resolving battle")):
             break
     return shares

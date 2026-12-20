@@ -278,8 +278,8 @@ def describe(raw, pick, orders=None, *, planes=()):
     owners = {}
     for row in records(raw, pick, orders):
         public = {k: v for k, v in row.items() if k not in ("spec", "com", "mounts", "pos", "real_god")}
-        if row.get("real_god"):
-            public["pretender"] = True
+        if "real_god" in row:
+            public["pretender"] = row["real_god"]
         public["spells"] = None
         state = row.get("spec", {}).get("state")
         if state is not None:
@@ -333,7 +333,8 @@ def identity(row):
     """A recycled UID must not transfer a filter between incompatible observations."""
     if row.get("uid") is None:
         return None
-    return row["uid"], row.get("id"), bool(row.get("commander"))
+    return (row["uid"], row.get("id"), bool(row.get("commander")),
+            bool(row.get("real_god", row.get("pretender"))))
 
 
 def report_key(pick, turn):

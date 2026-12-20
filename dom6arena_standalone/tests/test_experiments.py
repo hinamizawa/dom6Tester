@@ -213,6 +213,22 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(sum("hit" in x for x in data["magic"]["scripts"][0]["orders"]),1)
         self.assertFalse(combat_analysis.analyze(dict(rows=rows,truncated=True),people,host)["magic"]["matched"])
 
+    def test_interrupted_share_keeps_later_records_and_reports_the_gap(self):
+        status = "host status: Resolving battle (round 10) (tcpserver 0)"
+        host = ["castspell: cnr1 spl22 (Call)",
+                "drain communion 2 mbrs, 15 -> 5 fat (Iris, comlevel 2)",
+                "Bee (lvl 1) got 4 fat -> 201", status, "2",
+                "Iris (lvl 2) got 5 fat -> 30", "castspell: aoe 1, prec 10, hit 3,2",
+                "Unrelated (lvl 1) got 1 fat -> 14"]
+        people = [dict(uid=1, name="Iris", nation=14, casts=[dict(line=1, name="Call")]),
+                  dict(uid=2, name="Bee", nation=14)]
+        magic = combat_analysis.analyze(dict(rows=[], truncated=True), people, host)["magic"]
+        self.assertEqual((magic["incomplete"], magic["unresolved"], magic["skipped"]), (1, 0, 0))
+        shares = magic["drains"][0]["shares"]
+        self.assertEqual([(s["uid"], s["line"]) for s in shares], [(2, 3), (1, 6)])
+        for pause in (["2"], [status, "unknown"], [status, "2", "another cast"]):
+            self.assertEqual(len(combat_magic._read_shares(host[:3] + pause + host[5:], 1, 3)), 1)
+
     def test_transfer_preserves_ambiguous_links_and_summons_are_conservative(self):
         rows = [(2,-1,1,0,"Bee casts Communion Slave"),(1,-1,1,0,"Iris casts Call"),
                 (3,4,3,0,"Wolf hit Doe with Bite for 3 points of damage")]

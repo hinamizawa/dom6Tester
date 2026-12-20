@@ -106,9 +106,10 @@ def preview(turn, query, engine=None):
             roster.fingerprint(pick, query["hash"], orders_hash if side == "player" else None)
             rows = roster.records(raw, pick, orders if side == "player" else None)
             excluded, = roster.exclusions([pick], [rows], [0])
-            kept = [row for row in rows if row["key"] not in excluded
-                    and not (row["commander"] and "_god_uid" in pick and row["uid"] == pick["_god_uid"]
-                             and (row.get("real_god") or row["id"] == pick.get("_god_type", row["id"])))]
+            copies = {row["key"] for row in rows if "_god_uid" in pick
+                      and participants.same_god(row, pick["_god_uid"], pick.get("_god_type", row["id"]))}
+            excluded.update(copies)
+            kept = [row for row in rows if row["key"] not in excluded]
             chosen = roster.troop_choices(pick, kept)
             if pick.get("adjustments"):
                 commanders = {row["key"]: row for row in kept if row.get("com")}
@@ -124,8 +125,7 @@ def preview(turn, query, engine=None):
             records = []
             # The independent marker already represents the god. Still group
             # troops from its own current province under its original orders.
-            if pick.get("_god_current") and any(row["uid"] == pick["_god_uid"]
-                                                and row["key"] not in excluded for row in rows):
+            if pick.get("_god_current") and copies:
                 god = participants.current_god(raw, pick["nation"], orders if side == "player" else None)
                 records.append((god["id"], dict(god["com"], name=god["commander"],
                                                 deploy=True, separate_mark=True), None))

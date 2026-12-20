@@ -3,8 +3,8 @@
 // Codes from the strategic command byte. The province argument is interpreted
 // only by the paired-order reader, never for a turn-start or replay record.
 const Strategy = (() => {
-  const identity = u => u?.uid == null ? null : [u.uid, u.id, Boolean(u.commander)].join("/");
-  const sameGod = (u, god) => Boolean(god && u?.uid === god.uid && u.commander && (u.pretender || u.id === god.id));
+  const identity = u => u?.uid == null ? null : [u.uid, u.id, Boolean(u.commander), Boolean(u.pretender)].join("/");
+  const sameGod = (u, god) => Boolean(god && u?.uid === god.uid && u.commander && (u.pretender ?? u.id === god.id));
   const names = {
     0:"防守 / 围城", 1:"移动", 2:"隐匿", 3:"巡逻", 4:"研究", 5:"提升道系", 6:"传教",
     7:"搜索魔法地点", 8:"猎血", 9:"施放仪式", 10:"成为先知", 11:"锻造", 12:"招募",
@@ -107,7 +107,7 @@ const Strategy = (() => {
     for (const unit of next.units) {
       const old = previous.get(unit.key);
       if (!old || seen.has(unit.key) || old.uid !== unit.uid || old.id !== unit.id ||
-          Boolean(old.commander) !== Boolean(unit.commander)) throw Error("单位身份有变化, 请重读回合");
+          Boolean(old.commander) !== Boolean(unit.commander) || Boolean(old.pretender) !== Boolean(unit.pretender)) throw Error("单位身份有变化, 请重读回合");
       seen.add(unit.key);
       if (!unit.commander && unit.leader !== old.leader) {
         transfers++;

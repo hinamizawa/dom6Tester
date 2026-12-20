@@ -44,6 +44,9 @@ class ParticipantTests(unittest.TestCase):
             raw[offset - 20:offset] = b"\xff" * 20
             raw[offset:offset + 6] = build._enc("Raven") + b"O"
             raw[offset + 6] = level
+            # The area before a real name can include actual province IDs.
+            struct.pack_into('<H', raw, offset - 12, 167)
+            struct.pack_into('<I', raw, offset + 5 + build.CHUNK_TAIL, 500)
         self.assertEqual(build._god_slots(raw, "Raven", 79)["blurb"], 4800)
         self.assertEqual(build._path_vector(raw, "Raven", 79)[0], 2)
         self.assertEqual(build._path_vector(raw, "Raven", 67)[0], 5)
@@ -63,6 +66,33 @@ class ParticipantTests(unittest.TestCase):
         self.assertEqual([(r["uid"], r["source_uid"], r["pretender"], r["hp_delta"]) for r in intents],
                          [(1, 44, False, 4), (2, 31, True, 0)])
         self.assertEqual(rows[0]["com"]["tail"], bytes(build.COM_TAIL))
+
+    def test_god_switch_rejoins_filtered_primary_guards_only(self):
+        side = dict(nation=79, _pretender=dict(uid=31, nation=79))
+        god = leader()
+        god['com'].update(squads=[0], slots=[0] + [0xffffffff] * 4)
+        squad = dict(id=35, uid=7, key="u7", commander="", spec=dict(type=35), mounts=[],
+                     source_index=0, com=None, squad=0)
+        for primary, kind, leads in ((True, 'own', True), (True, 'observed', True),
+                                      (False, 'own', False), (True, 'battle', False)):
+            picks = [dict(_primary=primary, kind=kind, province=4, excluded=['u31'])]
+            rows = [squad.copy()]
+            with patch.object(participants, 'current_god', return_value=god.copy()):
+                participants.apply_selection(rows, picks, side, Path('turn.trn'), None, read_turn=lambda p: b'')
+            troop, chosen = combined._normalize(rows)
+            self.assertEqual(troop['original_leader'] == chosen['uid'], leads)
+            self.assertEqual(picks[0]['excluded'], ['u31'])
+
+    def test_independent_pretender_keeps_explicitly_ordinary_namesake(self):
+        side = dict(nation=79, _pretender=dict(uid=31, nation=79))
+        ordinary = dict(leader(), real_god=False)
+        rows = [ordinary, dict(leader(kind=252), source_index=1, real_god=True)]
+        picks = [dict(_primary=False, kind='battle'), dict(_primary=False, kind='own')]
+        with patch.object(participants, 'current_god', return_value=leader()):
+            participants.apply_selection(rows, picks, side, Path('turn.trn'), None, read_turn=lambda p: b'')
+        self.assertEqual([r['real_god'] for r in rows], [False, True])
+        self.assertIs(rows[0], ordinary)
+        self.assertEqual(rows[1]['source_index'], -1)
 
     def test_excluded_merged_or_stale_edits_are_rejected(self):
         edit = dict(uid=31, key="u31", items=gear(), original=[0] * 23)

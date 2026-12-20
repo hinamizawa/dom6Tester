@@ -59,14 +59,17 @@ def sources(values, prepared, orders, moved, attacker, warn):
             raw = (config.save_dir(spec["save"]) / spec["trn"]).read_bytes()
             god = participants.current_god(raw, nation, orders if side == "player" else None)
             candidates[god["uid"]].append((-1, hashlib.sha256(raw).hexdigest(), god["province"], nation, god))
+        chosen_gods = {entry["uid"] for entry in prepared.get("participants", {}).get(side, [])
+                       if entry.get("pretender")}
         staged = prepared["battle_rosters"][nation]
         ambiguous = 0
         seen = set()
         for uid, (original, pick_index) in prepared["origins"].get(side, {}).items():
             options = [x for x in candidates.get(original, ()) if pick_index is None or x[0] in (pick_index, -1)]
             if choice and original == choice["uid"] and uid in staged:
-                kind, _, leader = staged[uid]
-                options = [o for o in options if (o[0] == -1) == (leader and kind == god["id"])]
+                # The selected arena slot distinguishes an independent god
+                # from a recycled campaign UID, even on the same chassis.
+                options = [o for o in options if (o[0] == -1) == (uid in chosen_gods)]
             if len(options) != 1 or uid not in staged:
                 ambiguous += 1
                 continue

@@ -104,6 +104,80 @@ class BinaryTests(unittest.TestCase):
         self.assertEqual(build._squad_slots(groups[:3] + [(4, [1] * 6, None), (5, [1] * 5, None)], slots),
                          [5, 1, 2, 3, 4])
 
+    def test_opening_design_must_belong_to_one_bounded_replay_kingdom(self):
+        from unittest.mock import patch
+
+        def design(nation, state):
+            return (struct.pack('<HIH', 0xbac, nation, 0x3102) + bytes(6) + b'O'
+                    + struct.pack('<iII', state, 0, 0) + struct.pack('<4I', 2, 0, 72, 27)
+                    + build._enc('raven') + b'OOO')
+
+        raw = turn() + design(1, 0) + design(67, -1)
+        opening = design(67, 0)
+        history = trn_parse.VCR_MAGIC + design(1, 0) + opening + trn_parse.BCD_HEAD
+        self.assertIsNone(build._design_for_or_none(history, 67))
+        self.assertEqual(build._design_for(history + raw, 67)['pos'], len(history) + len(turn()) + len(design(1, 0)))
+        block = opening[:8] + bytes(18) + b'\x86\x22' + opening[6:]
+        end = b'\xac\x0b' + END
+        prefix, suffix = report([body(3)], [], (67, 447, 1, 0)).split(trn_parse.BCD_HEAD)
+        def battle(data):
+            src = raw + prefix + data + trn_parse.BCD_HEAD + suffix
+            return src, dict(vcr=len(raw), bcd=len(src) - len(suffix) - len(trn_parse.BCD_HEAD), seed=81)
+
+        data, rep = battle(block + end)
+        self.assertEqual(build._opening_design(data, rep, 67)[0], opening)
+        self.assertIsNone(build._opening_design(data, rep, 14))
+        for invalid in (block, block[:-1] + end, block + block + end,
+                        block[:10] + b'\x86\x22\x02\x31' + block[10:] + end):
+            src, info = battle(invalid)
+            self.assertIsNone(build._opening_design(src + block + end, info, 67))
+        pick = dict(kind='battle', phase='before', _source='local.trn')
+        side = dict(_battle_report_picks=[pick])
+        with patch.object(build, '_selected_report', return_value=(0, rep)):
+            before, rec = build._army_design(data, 67, side, [dict(source_index=0)], lambda p: data)
+            self.assertEqual(build.incarnate_bless_mode(side, before, rec), 'active')
+            pick['phase'] = 'after'
+            current, rec = build._army_design(data, 67, side, [dict(source_index=0)], lambda p: data)
+            with collect_notices() as warnings:
+                self.assertEqual(build.incarnate_bless_mode(side, current, rec), 'inactive')
+            self.assertTrue(any('已死亡' in s for s in warnings))
+
+    def test_activation_and_merged_design_follow_retained_records(self):
+        def source(turn_no, state):
+            def record(nation):
+                return (struct.pack('<HIH', 0xbac, nation, 0x3102) + bytes(6) + b'O'
+                        + struct.pack('<iI', state, 55) + struct.pack('<3I', 1007, 5, 0)
+                        + struct.pack('<7I', 0, 4, 0, 72, 27, 27, 88) + build._enc('raven') + b'OOO')
+            raw = bytearray(turn() + record(1) + record(67))
+            struct.pack_into('<I', raw, 14, turn_no)
+            return bytes(raw)
+
+        picks = [dict(kind='own', _source=p) for p in ('early.trn', 'late.trn')]
+        side = dict(_battle_report_picks=picks)
+        inputs = {Path('early.trn'): source(31, 2), Path('late.trn'): source(34, 0)}
+        primary = inputs[Path('late.trn')]
+        selected = [dict(source_index=0)]
+        data, rec = build._army_design(primary, 67, side, selected, inputs.__getitem__)
+        with collect_notices() as warnings:
+            self.assertEqual(build.incarnate_bless_mode(side, data, rec), 'inactive')
+        self.assertTrue(any('囚禁' in s for s in warnings))
+        self.assertEqual(build.incarnate_bless_mode(dict(incarnate_bless='active'), data, rec), 'active')
+        self.assertEqual(build.incarnate_bless_mode(dict(force_incarnate_bless=False)), 'inactive')
+        record = data[rec['pos']:rec['end']]
+        stripped = build._strip_incarnate(record)
+        self.assertEqual(build._parse_design(stripped, 0)['vals'], [27, 27])
+        self.assertEqual(stripped[:rec['count_pos'] - rec['pos']], record[:rec['count_pos'] - rec['pos']])
+        self.assertEqual(build._strip_incarnate(stripped), stripped)
+        for state in (1, 2, -1):
+            buf = source(31, state)
+            with collect_notices():
+                self.assertEqual(build.incarnate_bless_mode(side, buf, build._design_for(buf, 67)), 'inactive')
+        selected.append(dict(source_index=1))
+        with collect_notices() as warnings:
+            data, rec = build._army_design(primary, 67, side, selected, inputs.__getitem__)
+            self.assertEqual(build.incarnate_bless_mode(side, data, rec), 'active')
+        self.assertTrue(any('第 34 回合' in s for s in warnings))
+
     def test_pretender_updates_only_the_marked_current_record(self):
         def god(uid, nation, kind=158):
             data = bytearray(body(uid, kind, nation=nation))
@@ -187,6 +261,27 @@ class BinaryTests(unittest.TestCase):
         self.assertIsNone(build._source_com(orders, raw, 3))
         rows = roster.describe(raw, dict(kind='own', nation=67, province=3), orders)
         self.assertEqual((rows[0]['health']['stars'], rows[0]['health']['leadership']), (1, 15))
+
+    def test_paired_actions_keep_turn_paths_and_hero_even_if_order_copy_is_stale(self):
+        # The current body has Nature 6, even if a stale copy says 7.
+        original = bytearray(command(2, 'Iris', spell=245, gems=1))
+        original[-59:-51] = bytes(range(1, 9))
+        original[-45] = 6
+        raw = turn([body(2, 748)], [original])
+        before = build._source_com(None, raw, 2)
+        for copied in (7, 255):
+            pending_record = bytearray(command(2, 'Spring', groups=[4], spell=928, gems=3, item=318))
+            pending_record[-45] = copied
+            pending_record[-41] = 4
+            with collect_notices() as warnings:
+                com = build._source_com(bytes(40) + pending_record, raw, 2)
+            self.assertTrue(any('魔法路径' in w for w in warnings))
+            self.assertEqual(com['tail'][122:140], before['tail'][122:140])
+            self.assertEqual((com['name'], com['squads'], com['tail'][136]), ('Spring', [4], 6))
+            self.assertEqual((battle_scripts.slots(com['tail'])[0], com['tail'][140], com['tail'][145]), (928, 4, 3))
+            self.assertEqual(build._items_of(com['tail'])[16], 318)
+            self.assertEqual(pending_record[-45], copied)
+            self.assertEqual(build._source_com(None, raw, 2), before)
 
     def test_conflicting_order_squads_fall_back_per_person(self):
         raw = turn([body(0, 749, squad=4), body(1, 749, squad=4), body(2, 748)], [command(2, 'Iris', groups=[4])])

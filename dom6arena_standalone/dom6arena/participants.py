@@ -63,6 +63,12 @@ def check_god(god, choice):
     return _intent(god, choice, god=True)
 
 
+def same_god(row, uid, kind):
+    """An explicit negative marker rules out even a matching chassis and UID."""
+    return (row["uid"] == uid and bool(row["commander"])
+            and row.get("real_god", row["id"] == kind))
+
+
 def apply_selection(rows, picks, side, primary, orders, *, read_turn=None):
     """Apply edits only to surviving rows. Never transfer a stale edit by name."""
     chosen = side.get("_pretender")
@@ -72,14 +78,20 @@ def apply_selection(rows, picks, side, primary, orders, *, read_turn=None):
         raw = read_turn(primary) if read_turn else primary.read_bytes()
         god = current_god(raw, side["nation"], orders)
         god["intent"] = check_god(god, chosen)
-        # Reuse this pick's squad namespace only for a matching current army.
-        same = next((r for r in rows if r["uid"] == god["uid"] and
-                     (r.get("real_god") or (r["id"] == god["id"] and r["commander"]))), None)
-        index = same["source_index"] if same else -1
-        if index >= 0 and (not picks[index]["_primary"] or picks[index]["kind"] == "battle"):
-            index = -1
-        if same:
-            rows.remove(same)
+        # The independent switch overrides the body's filter. Retained troops
+        # still belong to their own current commander, never an older replay.
+        copies = [r for r in rows if same_god(r, god["uid"], god["id"])]
+        matches = {r["source_index"] for r in copies}
+        index = -1
+        for i, pick in enumerate(picks):
+            if not pick["_primary"] or pick["kind"] == "battle":
+                continue
+            if (i in matches or (pick.get("province") == god["province"]
+                                 and god["key"] in pick.get("excluded", ()))):
+                index = i
+                break
+        for copy in copies:
+            rows.remove(copy)
         rows.append(dict(god, source_index=index, real_god=True))
     selected = {(r["source_index"], r.get("key")): r for r in rows}
     for i, pick in enumerate(picks):

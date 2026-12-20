@@ -184,7 +184,10 @@ def _parse_design(raw: bytes, pos: int, end: int | None = None) -> dict:
     n = struct.unpack_from('<I', raw, q)[0]
     vals_pos, count_pos = q + 8, q
     god, _ = _dec(raw, vals_pos + 4 * n)
-    if end is not None:
+    # Prefer a complete counted layout. A backward name search can match
+    # bytes inside a valid bless or the hero and prophet names.
+    if end is not None and not (raw[end - 1:end] == b'\x4f'
+                                and raw.count(b'\x4f', vals_pos + 4 * n, end) == 3):
         found = _bless_before_name(raw, q, end, n)
         if found is not None:
             god, n, vals_pos = found
@@ -212,13 +215,8 @@ STATUS_WORDS = 8
 
 
 def _keep_status(record: bytes, original: bytes) -> bytes:
-    """Give ``record`` the pretender state words of ``original``.
-
-    A design copied out of a source save also carries that game's pretender
-    state.  When the source pretender is dead there the words are ``-1``, and
-    the client then treats the incarnate-only blesses (Fear, Awe, ...) as
-    inactive even though the arena's own pretender was forged awake.  The
-    arena record describes the arena pretender, so its state is kept.
+    """Keep the host's generated body viable. Incarnate effects are
+    selected independently from the source status before this swap.
     """
     here = _parse_design(record, 0, len(record))
     there = _parse_design(original, 0, len(original))
@@ -227,17 +225,91 @@ def _keep_status(record: bytes, original: bytes) -> bytes:
             + record[here['title_end'] + STATUS_WORDS:])
 
 
-def incarnate_bless_mode(side: dict) -> str:
-    """``'active'`` or ``'inactive'`` for one side's incarnate setting.
+def _opening_design(raw: bytes, report: dict, nation: int):
+    """Read only the selected replay's national design in format 641.
 
-    ``incarnate_bless`` accepts active or inactive.  A config saved
-    before this option existed holds the old boolean ``force_incarnate_bless``;
-    it keeps its meaning (true = active, false = inactive).
+    A replay kingdom includes private fields between its header and the
+    public design. The latter starts at 86 22 02 31 and must end exactly
+    at the following kingdom. Never scan forward into a different report.
     """
+    lo, hi = report['vcr'], report['bcd']
+    if not binary_records.replay(raw, lo, hi):
+        return None
+    header = struct.pack('<HIH', 0xbac, nation, 0x3102)
+    start = raw.find(header, lo, hi)
+    if start < 0 or raw.find(header, start + 1, hi) >= 0:
+        return None
+    following = _REPLAY_KINGDOM.search(raw, start + len(header), hi)
+    if not following:
+        return None
+    end = following.start()
+    marker = b'\x86\x22\x02\x31'
+    pos = raw.find(marker, start + len(header), end)
+    if pos < 0 or raw.find(marker, pos + 1, end) >= 0:
+        return None
+    # Adapt the header only. The payload and counted arrays use the turn format.
+    data = header + raw[pos + len(marker):end]
+    try:
+        rec = _parse_design(data, 0)
+    except (ValueError, IndexError, struct.error, OverflowError):
+        return None
+    if (rec['end'] == len(data) and rec['god']
+            and data.count(b'\x4f', rec['god_pos']) == 3):
+        return data, rec
+    return None
+
+
+_REPLAY_KINGDOM = re.compile(rb'\xac\x0b(?:..\x00\x00\x02\x31|\xff{4})', re.DOTALL)
+
+
+def _army_design(raw, nation, side, selected, read_turn):
+    """Resolve one design for the actual retained sources of a simulated nation."""
+    picks = side.get('_battle_report_picks') or []
+    if selected and not side.get('_pretender'):
+        sources = {r['source_index'] for r in selected if r.get('source_index', -1) >= 0}
+        gods = {r['source_index'] for r in selected if r.get('real_god')}
+        choices = []
+        for i in sorted(sources):
+            pick = picks[i]
+            source = read_turn(Path(pick['_source']))
+            opening = pick['kind'] == 'battle' and pick.get('phase', 'before') == 'before'
+            match = None
+            if opening:
+                _, report = _selected_report(source, pick)
+                match = _opening_design(source, report, nation)
+                if not match:
+                    notice(f'国家 {nation} 战报 {report["seed"]} 缺少可核实的开战设计, 改用该回合的国家记录.')
+            data, rec = match or (source, _design_for_or_none(source, nation))
+            if rec and rec['god']:
+                turn, = struct.unpack_from('<I', source, 14)
+                owner = struct.unpack_from('<I', source, 26)[0] if binary_records.national(source) else None
+                choices.append(((i in gods, turn, not opening, owner == nation), data, rec))
+        if choices:
+            rank, data, rec = max(choices, key=lambda choice: choice[0])
+            if any(buf[d['pos']:d['end']] != data[rec['pos']:rec['end']] for _, buf, d in choices):
+                notice(f'国家 {nation} 的来源设计或神明状态不同, 按出战神明、回合和当前记录的优先顺序采用第 {rank[1]} 回合的设计.')
+            return data, rec
+    return raw, _design_for_or_none(raw, nation)
+
+
+def incarnate_bless_mode(side: dict, raw=None, design=None, selected=None) -> str:
+    """An arena placeholder is awake even when the source pretender is not."""
     mode = side.get('incarnate_bless')
     if mode in ('active', 'inactive'):
         return mode
-    return 'active' if side.get('force_incarnate_bless', True) else 'inactive'
+    if 'force_incarnate_bless' in side:
+        return 'active' if side['force_incarnate_bless'] else 'inactive'
+    if not design or not any(_is_incarnate_bless(v) for v in design['vals']):
+        return 'active'
+    state, = struct.unpack_from('<i', raw, design['title_end'])
+    if state == 0:
+        return 'active'
+    status = {-1: '已死亡', 1: '仍在沉睡', 2: '仍被囚禁'}.get(state)
+    if not status or side.get('_pretender') or any(r.get('real_god') for r in selected or ()):
+        notice(f'国家 {design["nation"]} 神明状态 {state} 与出战记录冲突或无法确认, 保留所选祝福.')
+        return 'active'
+    notice(f'国家 {design["nation"]} 的来源神明{status}, 本场仅停用需神明苏醒并存活的祝福.')
+    return 'inactive'
 
 
 def _is_incarnate_bless(bless_id: int) -> bool:
@@ -261,16 +333,11 @@ def _strip_incarnate(record: bytes) -> bytes:
     """
     d = _parse_design(record, 0, len(record))
     vals = [v for v in d['vals'] if not _is_incarnate_bless(v)]
-    out = bytearray(record[:d['title_end']])
-    out += record[d['title_end']:d['title_end'] + STATUS_WORDS]
-    for i, v in d['extras']:
-        out += struct.pack('<III', i, v, 0)
-    out += b'\x00' * 4
-    out += struct.pack('<I', len(vals)) + b'\x00' * 4
-    for v in vals:
-        out += struct.pack('<I', v)
-    out += record[d['god_pos']:]
-    return bytes(out)
+    if len(vals) == len(d['vals']):
+        return record
+    return (record[:d['count_pos']] + struct.pack('<I', len(vals))
+            + record[d['count_pos'] + 4:d['vals_pos']]
+            + b''.join(struct.pack('<I', v) for v in vals) + record[d['god_pos']:])
 
 
 def _with_design(record: bytes, source: bytes) -> bytes:
@@ -321,7 +388,17 @@ def _next_design_header(raw: bytes, pos: int, limit: int) -> int | None:
 
 
 def _design_array(raw: bytes) -> tuple[int, int, list[dict]]:
-    start = raw.find(b'\xac\x0b\x01\x00\x00\x00\x02\x31')
+    # A kingdom header also occurs inside each replay. A legacy file can
+    # have a real design after a closed replay, so skip just those spans.
+    header = b'\xac\x0b\x01\x00\x00\x00\x02\x31'
+    start = raw.find(header)
+    limit = len(raw)
+    for lo, hi in trn_parse.vcr_ranges(raw):
+        if start < lo:
+            limit = lo
+            break
+        if start < hi:
+            start = raw.find(header, hi)
     if start < 0:
         raise ValueError('design record array not found')
     pos, records = start, []
@@ -329,7 +406,7 @@ def _design_array(raw: bytes) -> tuple[int, int, list[dict]]:
         # A record can carry extra bless entries between its flags and the
         # bless array (see _parse_design); the next real header is the
         # authoritative end either way.
-        nxt = _next_design_header(raw, pos + 8, min(len(raw), pos + 1024))
+        nxt = _next_design_header(raw, pos + 8, min(limit, pos + 1024))
         rec = _parse_design(raw, pos, nxt)
         if nxt is not None and nxt != rec['end']:
             rec['end'] = nxt
@@ -387,8 +464,11 @@ def _god_blurb(buf: bytes, name: str, nation: int) -> int | None:
     found = None
     while (at := buf.find(pat, pos, end)) >= 0:
         pos = at + 1
-        if (buf[at - 20:at] == b'\xff' * 20
-                and struct.unpack_from('<I', buf, at - 618)[0] == nation):
+        # The five words before the name can include real province IDs.
+        # Use the fixed owner and end marker, irrespective of those words.
+        tail = at + len(pat) - 1 + CHUNK_TAIL
+        if (struct.unpack_from('<I', buf, at - 618)[0] == nation
+                and tail + 4 <= end and buf[tail:tail + 4] == b'\xf4\x01\x00\x00'):
             if found is not None:
                 return None
             found = at
@@ -4891,7 +4971,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     src_specs = _army_unitspecs(units_raw, src_units)
     # A national file may identify a company or a replay without a readable
     # design for its owner. Keep the army and flag the arena's fallback.
-    src_rec = _design_for_or_none(src_raw, source_nation)
+    src_design, src_rec = _army_design(src_raw, source_nation, player_cfg, selected_player, read_turn)
     if src_rec is None:
         notice(f'未能读取国家 {source_nation} 的神明设计和祝福, 保留测试局默认设计.')
     src_name = src_rec['god'] if src_rec else ''
@@ -5056,6 +5136,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     enemy_extra_specs = _custom_unit_specs(enemy_cfg.get('extra_units'))
     enemy_extra_start_at: list[int] = []
     model = assumptions.parse(enemy_cfg)
+    enemy_selection = enemy_cfg
+    selected_enemy = None
     if enemy_cfg.get('_combine'):
         # Select by the original owner. The host nation only owns the
         # generated roster. An independent monster is never its pretender.
@@ -5064,6 +5146,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             dict(enemy_cfg, nation=0) if independent else enemy_cfg,
             enemy_trn_path if enemy_dir is not None else trn_path,
             model=model, read_turn=read_turn, allow_empty=pd_defender == enemy_nation.id)
+        selected_enemy = selected
         filtered_garrison |= not selected
         enemy_report_records = [dict(row, comp_index=i) for i, row in enumerate(selected)]
         selected_god = _roster_god(selected, gamedata.pretender_chassis())
@@ -5098,7 +5181,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     shutil.copyfile(backup, ft)
     raw = bytearray(ft.read_bytes())
     # ---- transplant the player's pretender; give the enemy its bless -----
-    enemy_rec = None if enemy_cfg.get('_independent') else _design_for_or_none(enemy_raw, enemy_nation.id)
+    enemy_design, enemy_rec = ((enemy_raw, None) if enemy_cfg.get('_independent') else
+                               _army_design(enemy_raw, enemy_nation.id, enemy_selection, selected_enemy, read_turn))
     if enemy_rec and not all(v < BLESS_COUNT for v in enemy_rec['vals']):
         # Some saves store an extra array before the pretender name, which the
         # record walk cannot tell apart from the bless array; such a record
@@ -5137,22 +5221,21 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     swap: dict[int, bytes] = {}
     if src_rec is not None:
         names.append((own_nation, src_name))
-        swap[own_nation] = src_raw[src_rec['pos']:src_rec['end']]
+        swap[own_nation] = src_design[src_rec['pos']:src_rec['end']]
     # Nation -> the source design record whose bless (entries and ids) is
     # spliced into the arena's own record by _with_design.
     patch_design: dict[int, bytes] = {}
     if enemy_rec and (enemy_rec['extras'] or enemy_rec['vals']):
-        patch_design[enemy_nation.id] = enemy_raw[enemy_rec['pos']:enemy_rec['end']]
+        patch_design[enemy_nation.id] = enemy_design[enemy_rec['pos']:enemy_rec['end']]
     # Resolve each blurb from its own source, including cross-save enemies.
     pretender_raw: dict[int, bytes] = {own_nation: src_raw}
     if enemy_dir is not None:
         pretender_raw[enemy_nation.id] = enemy_raw
 
-    # Incarnate-only blesses, chosen per side: 'active' keeps them in the
-    # copied design, 'inactive' removes them from it.
+    # Resolve activation before replacing any synthetic status words.
     incarnate_mode = {
-        own_nation: incarnate_bless_mode(player_cfg),
-        enemy_nation.id: incarnate_bless_mode(enemy_cfg),
+        own_nation: incarnate_bless_mode(player_cfg, src_design, src_rec, selected_player),
+        enemy_nation.id: incarnate_bless_mode(enemy_cfg, enemy_design, enemy_rec, selected_enemy),
     }
 
     def _transplant(buf: bytearray) -> bytearray:
@@ -5422,7 +5505,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         # Full design swap when source save exposes this nation's design and
         # the user did NOT provide explicit magic_paths (use native paths).
         if enemy_rec and not enemy_paths_from_config:
-            swap[enemy_nation.id] = enemy_raw[enemy_rec['pos']:enemy_rec['end']]
+            swap[enemy_nation.id] = enemy_design[enemy_rec['pos']:enemy_rec['end']]
             patch_design.pop(enemy_nation.id, None)
             names.append((enemy_nation.id, enemy_rec['god']))
             print(f'  enemy.pretender chassis {label}; '

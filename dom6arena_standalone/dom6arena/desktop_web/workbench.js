@@ -72,7 +72,8 @@ const Workbench = (() => {
     const same = key => {
       const a = old.units.find(u => u.key === key), b = pick.units.find(u => u.key === key);
       return a && b && a.id === b.id && Boolean(a.commander) === Boolean(b.commander) &&
-        (a.uid != null ? a.uid === b.uid : old.sourceId === pick.sourceId && old.turn === pick.turn);
+        (a.uid != null ? Strategy.identity(a) === Strategy.identity(b) :
+          b.uid == null && old.sourceId === pick.sourceId && old.turn === pick.turn);
     };
     pick.excluded = [...new Set([...pick.excluded, ...old.excluded.filter(same)])];
     pick.deployTroops = (old.deployTroops ?? []).filter(same);

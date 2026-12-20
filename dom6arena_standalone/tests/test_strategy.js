@@ -4,6 +4,16 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const Strategy = require("../dom6arena/desktop_web/strategy.js");
 
+test("a recorded ordinary commander keeps its identity on a pretender chassis", () => {
+  const unit = {key:"u0", uid:0, id:158, commander:"Raven", pretender:false};
+  const god = {...unit, pretender:true};
+  assert.notEqual(Strategy.identity(unit), Strategy.identity(god));
+  assert.equal(Strategy.sameGod(unit, god), false);
+  assert.equal(Strategy.sameGod(god, god), true);
+  const pick = {units:[unit], province:3, excluded:[]};
+  assert.throws(() => Strategy.reconcile(pick, {...pick, units:[god]}, false), /身份/);
+});
+
 function records() {
   return [
     {key:"u0", uid:0, id:30, commander:"Iris", order:{code:1,destination:42}, equipment:{items:[10]}, paths:[1]},

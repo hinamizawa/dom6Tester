@@ -88,8 +88,7 @@ def _source_reference(side, read_turn, primary, orders):
             if ids != observed:
                 notice(f'省 {province} 原始记录与导入名单不同, 缺少 {len(ids - observed)} 人, 多出 {len(observed - ids)} 人.')
         for row in rows:
-            if row['key'] in skip or (god and row['uid'] == god['uid'] and row['commander']
-                                      and (row.get("real_god") or row["id"] == kind_of_god)):
+            if row['key'] in skip or (god and participants.same_god(row, god['uid'], kind_of_god)):
                 types[row['id']] -= 1
                 if row['commander']:
                     leaders[row['id']] -= 1

@@ -19,7 +19,7 @@ def commander_update(orders, source):
     The editor can rename a commander. In that case use the command number
     to locate the start of the encoded name, and the unit ID for its end.
     """
-    from . import arena_build, trn_parse
+    from . import arena_build, battle_scripts, trn_parse
 
     uid = source["uid"]
     number = struct.pack("<I", source["comid"])
@@ -35,8 +35,6 @@ def commander_update(orders, source):
             continue
         body = pos + 1
         tail = orders[body + 24:body + binary_records.COMMAND_BODY]
-        if not arena_build._com_tail_ok(tail):
-            continue
         start = pos - len(original) - 4
         if start < 0 or orders[start:pos] != number + original:
             if original and orders[max(0, pos-len(original)):pos] == original:
@@ -50,13 +48,27 @@ def commander_update(orders, source):
                 continue
             if not name or not name.isprintable():
                 continue
+        # Pending orders can change equipment, formations, gems and spells.
+        # A copied heroic ability or path vector is not a new decision. In
+        # particular it must not undo a path loss already recorded this turn.
+        if len(tail) != arena_build.COM_TAIL:
+            notice(f"单位 {uid} 的指挥官命令不完整, 保留回合初记录.")
+            continue
+        command = bytearray(tail)
+        for field in (battle_scripts.HERO, battle_scripts.PERSONAL, battle_scripts.PATHS):
+            command[field] = source["tail"][field]
+        if not arena_build._com_tail_ok(command):
+            notice(f"单位 {uid} 的指挥官命令无法核实, 保留回合初记录.")
+            continue
         if match is not None:
             notice(f"单位 {uid} 有多份指挥官命令, 已改用回合初记录.")
             return source
-        match = (start, body)
+        match = binary_records.Tables({}, {uid: (start, body)}).commander(orders, uid)
+        if tail != command:
+            notice(f"单位 {uid} 命令中的个人状态与回合初不同, 保留回合初的英雄能力、个人字段和魔法路径.")
+        match.update(tail=bytes(command), script_source="orders")
     if match is not None:
-        row = binary_records.Tables({}, {uid: match}).commander(orders, uid)
-        return dict(row, script_source="orders")
+        return match
     if conflict:
         notice(f"单位 {uid} 的指挥官编号与命令不符, 已改用回合初记录.")
     return source
