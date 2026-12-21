@@ -94,7 +94,7 @@ def _current(raw, pick, orders):
         orders = None
     current = build._province_records(raw, [pick["province"]], nation)
     units = build._without_debug(raw, current)
-    specs = build._army_unitspecs(raw, units)
+    specs = build._army_unitspecs(raw, units, orders)
     squads = trn_parse.order_squads(raw, orders)
     mounted = defaultdict(list)
     for spec in specs:
@@ -293,7 +293,7 @@ def describe(raw, pick, orders=None, *, planes=()):
             public["equipment"] = equipment.describe(row["id"], tail)
             public["gems"] = list(tail[141:150])
             public["paths"] = list(tail[build.T_PATHS:build.T_PATHS + 10])
-            public["script"] = battle_scripts.describe(com)
+            public["script"] = battle_scripts.describe(com, state)
             if orders and pick["kind"] == "own":
                 public["order"] = strategic_order(com, pick["province"], planes)
             # Zero and special actions are not blank orders. A commander

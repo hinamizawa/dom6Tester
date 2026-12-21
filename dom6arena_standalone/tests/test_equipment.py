@@ -61,8 +61,7 @@ class EquipmentTests(unittest.TestCase):
         equipment.check_unique([(14, loadout((17, 318))), (12, loadout((17, 318)))])
 
     def test_unverified_and_malformed_loadouts(self):
-        for kind, tail in [(251, b''), (9002, commander()), (251, commander((17, 1312))),
-                           (251, commander((1, 295))), (251, commander((17, 407)))]:
+        for kind, tail in [(251, b''), (9002, commander())]:
             with self.subTest(kind=kind):
                 self.assertTrue(equipment.describe(kind, tail)['reason'])
                 with self.assertRaises(ValueError):
@@ -71,6 +70,23 @@ class EquipmentTests(unittest.TestCase):
         for items in ([0] * 22, [0] * 24, {}, None, *bad_ids):
             with self.subTest(items=items), self.assertRaises(ValueError):
                 equipment.validate(251, commander(), items)
+
+    def test_preserve_special_signed_and_unmapped_slots_when_changing_boots(self):
+        for index, iid in [(17, 1312), (1, 295), (17, 407), (15, 284), (0, 138), (17, -291), (22, 318)]:
+            tail = commander((index, iid & 65535), (16, 298), (12, 65535))
+            info = equipment.describe(251, tail)
+            self.assertNotIn('reason', info)
+            self.assertEqual([s['index'] for s in info['slots'] if s.get('locked')], [index])
+            self.assertEqual(equipment.validate(251, tail, loadout((index, iid))), 0)
+            with self.assertRaises(ValueError):
+                equipment.validate(251, tail, loadout())
+            warnings = []
+            actual, delta = equipment.resolve(251, tail, loadout(), warn=warnings.append)
+            self.assertEqual((actual, delta), (loadout((index, iid)), 0))
+            self.assertEqual(len(warnings), 1)
+            buf = bytearray(tail)
+            equipment.write_changes(buf, 0, dict(original=info['items'], items=actual))
+            self.assertEqual(buf, tail[:32] + bytes(2) + tail[34:])
 
     def test_mod_order_and_reset(self):
         self.addCleanup(equipment.configure, [])

@@ -438,6 +438,7 @@ def arena_parameters(request, game, source, mods, job=None):
             config_data[key]["_combine"] = True
         config_data[key]["inherit"] = {k: side.get("inherit", {}).get(k) is not False
                                        for k in ("xp", "health", "hero")}
+        config_data[key]["gear_hp"] = side.get("gear_hp") is True
         if key == "enemy":
             config_data[key]["assumptions"] = side.get("assumptions", {})
         if side["research"]:
@@ -583,7 +584,8 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
                     if battle_rosters is not None:
                         compare(battle_roster.verify_start, report, nation, province, units, battle_rosters[nation], sent)
                     scripts = commanders.get(nation, {}) if commanders else {}
-                    compare(battle_scripts.verify_replay, raw, report, scripts, units if sent is None else sent, warn=warn)
+                    compare(battle_scripts.verify_replay, raw, report, scripts, units if sent is None else sent,
+                            snapshots=units, warn=warn)
                     if actors:
                         from . import tracking
                         try:
@@ -599,7 +601,7 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
                 compare(assumptions.verify_defenders, enemy_defense, raw, report, province)
             if plans and any(plans.values()):
                 from . import participants
-                compare(participants.verify, raw, report, province, plans, warn=warn)
+                compare(participants.verify, raw, report, province, plans, viewer=viewer, warn=warn)
             reports.append(report)
             if replay is None:
                 replay = raw
@@ -782,6 +784,8 @@ def worker(job, attempt):
         try:
             prebattle_orders.ensure_prebattle(save, result, fresh=True)
             result["synthetic_orders"] = True
+            from . import unit_state
+            unit_state.verify_orders(save, prepared.get("expected_units"), warn=warnings.append)
         except (OSError, ValueError, struct.error) as exc:
             warnings.append(f"未能为双方生成战前命令, 请在测试局核对 ({exc})")
     if "pd" in field:

@@ -44,18 +44,22 @@ const reuseBatch = (() => {
     return {gems, custom, counts, extra, infer_commanders: saved?.infer_commanders};
   }
 
-  function equipment(record, edit) {
+  function equipment(record, edit, warnings) {
     requireValue(record?.commander && record.uid === edit.uid && Number.isInteger(edit.uid) &&
       (edit.deploy === undefined || typeof edit.deploy === "boolean"), "历史指挥官身份已失效");
-    if (edit.items === undefined) return;
+    if (edit.items === undefined) return edit;
     const gear = record.equipment;
-    requireValue(gear && !gear.reason && Array.isArray(edit.items) && Array.isArray(edit.original) &&
+    requireValue(gear && Array.isArray(edit.items) && Array.isArray(edit.original) &&
       edit.items.length === gear.items.length && edit.original.length === gear.items.length &&
-      edit.items.every((value, i) => integer(value, 0, 65534) && gear.items[i] === edit.original[i]),
+      edit.original.every(v => integer(v, -32768, 32767)) &&
+      edit.items.every((value, i) => value === edit.original[i] || integer(value, 0, 32767)),
       "无法用归档回合核实 " + record.commander + " 的原装备");
+    const update = Strategy.refreshGear(edit, gear);
+    if (update.reset) warnings.push(record.commander + " 的 " + update.reset + " 处换装与归档回合冲突，已保留归档装备。");
+    return update.edit;
   }
 
-  async function preparePick(side, nation, source, saved, hadOrders) {
+  async function preparePick(side, nation, source, saved, hadOrders, warnings) {
     const {kind, province, phase = "before", copy, excluded = [], adjustments = [], deployTroops = []} = saved;
     requireValue(saved.nation === nation && (saved.turn == null || source.turn === saved.turn), "部队国家或来源回合不匹配");
     requireValue(Array.isArray(excluded) && Array.isArray(adjustments) && Array.isArray(deployTroops),
@@ -79,21 +83,23 @@ const reuseBatch = (() => {
     const {units, rosterHash} = await api("roster", null, {id: source.id, side, pick});
     requireValue(units.length && excluded.every(key => units.some(row => row.key === key)),
       "省 " + province + " 的历史名单无法核实");
-    const edited = new Set();
+    const edited = new Set(), applied = [];
     for (const change of adjustments) {
       requireValue(!edited.has(change.key), "同一指挥官有多份调整");
-      equipment(units.find(u => u.key === change.key), change);
+      const edit = equipment(units.find(u => u.key === change.key), change, warnings);
+      if (edit.items || edit.deploy) applied.push(edit);
       edited.add(change.key);
     }
-    if (adjustments.length) pick.adjustments = adjustments;
+    if (applied.length) pick.adjustments = applied;
     if (deployTroops.length) pick.deployTroops = deployTroops;
     return {...pick, units, rosterHash};
   }
 
-  async function prepareArmy(side, settings, files, preview) {
+  async function prepareArmy(side, settings, files, preview, warnings) {
     const saved = settings[side], primary = side === "player" ? 0 : 1;
     const main = files[primary], sources = [main], picks = [];
-    const {pretender, research = {}} = saved;
+    const {research = {}} = saved;
+    let pretender = saved.pretender;
     const nation = saved.source_nation ?? saved.nation;
     requireValue(Number.isInteger(nation) && main.nations[nation] && Array.isArray(saved.picks) &&
       (saved.turn == null || saved.turn === main.turn),
@@ -108,7 +114,7 @@ const reuseBatch = (() => {
       const result = await api("pretender", null, {id: main.id, side, nation});
       requireValue(result.god, result.reason || "主回合中找不到历史神明");
       god = result.god;
-      equipment(god, pretender);
+      pretender = equipment(god, pretender, warnings);
       preview.pretenders[side] = {...pretender};
       // Pending orders are never archived. Validate against the newly read
       // historical script on the next preview/run, like a restored roster.
@@ -121,7 +127,7 @@ const reuseBatch = (() => {
       if (!sources.includes(source)) sources.push(source);
       const ordered = side === "player" && source === main && item.kind === "own" &&
         (settings.orders_hash || settings.recheck_orders);
-      picks.push(await preparePick(side, nation, source, item, ordered));
+      picks.push(await preparePick(side, nation, source, item, ordered, warnings));
     }
     requireValue(!pruneAdjustments(picks, god, main.id, false), "归档回合的编队或出战调整与原配置有冲突");
     requireValue(god || picks.some(p => p.excluded.length < p.units.length) ||
@@ -207,7 +213,7 @@ const reuseBatch = (() => {
     const draft = {};
     try {
       for (const side of ["player", "enemy"]) {
-        draft[side] = await prepareArmy(side, settings, files, preview);
+        draft[side] = await prepareArmy(side, settings, files, preview, warnings);
       }
       await api("preview", null, preview);
     } catch (error) {
@@ -242,7 +248,8 @@ const reuseBatch = (() => {
     battleOptions.restore(enemy);
     await showSource({prepared});
     status("历史配置已载入，尚未生成测试。请先核对双方设置并预览布阵。" +
-      (settings.orders_hash ? " 原命令未归档，请重新核对站位、编队、脚本和装备。" : ""));
+      (settings.orders_hash ? " 原命令未归档，请重新核对站位、编队、脚本和装备。" : "") +
+      (recipe ? warnings.join(" ") : ""));
     return true;
   };
 })();

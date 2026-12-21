@@ -83,6 +83,16 @@ test("refresh preserves individual choices, manual gear, deployment and filters 
   assert.deepEqual(pick.adjustments[0].items, [73]);
 });
 
+test("refresh keeps unrelated orders and only resets conflicting gear slots", () => {
+  const edit = {key:"u0",uid:0,original:[0,298,284,-291,0],items:[54,0,284,-291,318],deploy:true};
+  const gear = {items:[77,298,138,-291,0],slots:[{index:3,locked:true}]};
+  const update = Strategy.refreshGear(edit, gear);
+  assert.deepEqual(update, {edit:{...edit, original:gear.items, items:[77,0,138,-291,318]}, reset:1});
+  assert.equal(Strategy.refreshGear(edit, {items:edit.items}).reset, 0);
+  assert.deepEqual(Strategy.refreshGear(edit, {items:edit.items}).edit, {key:"u0",uid:0,deploy:true});
+  assert.deepEqual(edit.original,[0,298,284,-291,0]);
+});
+
 test("refresh does not transfer edits to a changed, missing or duplicated identity", () => {
   const pick = {province:5, units:records(), excluded:[]};
   for (const change of [{uid:90},{id:1},{commander:null},{key:"u1"}]) {

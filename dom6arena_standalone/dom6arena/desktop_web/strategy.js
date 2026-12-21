@@ -98,6 +98,26 @@ const Strategy = (() => {
     return members;
   }
 
+  // Keep only deliberate edits. A refreshed order can change an unrelated
+  // slot, or can already contain the requested value (including empty).
+  function refreshGear(edit, gear) {
+    if (!edit?.items) return {edit, reset:0};
+    const {items, original, ...rest} = edit;
+    const current = gear?.items;
+    if (!current || current.length !== original?.length || current.length !== items.length)
+      return {edit:rest, reset:1};
+    const locked = new Set(gear.slots?.filter(s => s.locked).map(s => s.index));
+    let reset = 0;
+    const next = current.map((value, i) => {
+      if (items[i] === original[i] || value === items[i]) return value;
+      if (!gear.reason && !locked.has(i) && original[i] === value) return items[i];
+      reset++;
+      return value;
+    });
+    if (next.some((v, i) => v !== current[i])) Object.assign(rest, {original:current, items:next});
+    return {edit:rest, reset};
+  }
+
   function reconcile(pick, next, follow) {
     const previous = new Map(pick.units.map(unit => [unit.key, unit]));
     const leaders = new Set(next.units.filter(u => u.commander).map(u => u.key));
@@ -121,10 +141,9 @@ const Strategy = (() => {
     const byKey = new Map(next.units.map(u => [u.key, u]));
     const adjustments = [];
     for (const edit of pick.adjustments ?? []) {
-      if (edit.items && JSON.stringify(edit.original) !== JSON.stringify(byKey.get(edit.key)?.equipment?.items)) {
-        reset++;
-        if (edit.deploy) adjustments.push({key: edit.key, uid: edit.uid, deploy: true});
-      } else adjustments.push(edit);
+      const result = refreshGear(edit, byKey.get(edit.key)?.equipment);
+      reset += result.reset;
+      if (result.edit.items || result.edit.deploy) adjustments.push(result.edit);
     }
     const updated = {...pick, units: next.units, rosterHash: next.rosterHash, excluded: [...excluded]};
     if (adjustments.length) updated.adjustments = adjustments;
@@ -153,7 +172,7 @@ const Strategy = (() => {
       return {...pick, excluded:[...excluded]};
     });
   }
-  return {identity, sameGod, orderLabel, groups, roles, roleText, circles, totals, projected, reconcile, refreshedPicks};
+  return {identity, sameGod, orderLabel, groups, roles, roleText, circles, totals, projected, refreshGear, reconcile, refreshedPicks};
 })();
 
 if (typeof module !== "undefined") module.exports = Strategy;

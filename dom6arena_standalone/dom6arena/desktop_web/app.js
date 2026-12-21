@@ -1577,6 +1577,7 @@ document.addEventListener("DOMContentLoaded", () => api("settings").then(setting
   id("field-source").value = defaults.battlefield ?? "auto";
   for (const s of ["player","enemy"]) for (const k of ["xp","health","hero"])
     id(s+"-"+k).checked = defaults[s]?.[k] !== false;
+  for (const s of ["player","enemy"]) id(s+"-gear-hp").checked = defaults[s]?.gear_hp === true;
   retentionHint();
   new ResizeObserver(() => plane ? fit() : render()).observe(id("viewport"));
   document.documentElement.classList.toggle("local-forest", Boolean(settings.forest));

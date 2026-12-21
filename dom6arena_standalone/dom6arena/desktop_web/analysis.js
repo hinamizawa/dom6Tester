@@ -109,6 +109,7 @@ const Analysis = (() => {
       const name = sideName[side], army = s[side], picks = army.picks ?? [];
       fields[name + "国家"] = (entry.nations[entry[side]] ?? entry[side]) + " · T" + (army.turn ?? "—");
       fields[name + "继承 (经验、伤病、英雄)"] = ["xp","health","hero"].map(k=>army.inherit?.[k]===false?"关":"开").join(" / ");
+      fields[name + "换装同步当前生命值"] = army.gear_hp === true ? "开" : "关";
       fields[name + "来源"] = picks.map(p => {
         const phase = p.kind === "battle" ? (p.phase === "after" ? "战后" : "战前") + " " + p.seed : p.kind === "own" ? "现有" : "侦察";
         return `T${p.turn ?? "?"} 省 ${p.province} ${phase} · ${p.rosterHash?.slice(0, 10) ?? "无摘要"}`;

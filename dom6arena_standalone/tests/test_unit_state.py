@@ -176,6 +176,7 @@ class UnitStateTests(unittest.TestCase):
 
     def test_historical_start_and_identified_survivor_use_different_states(self):
         prior = body(51, 5)
+        prior[23] = 0x80
         prior[6] = 4
         raw = turn(injured(51))
         report = dict(vcr=len(raw), bcd=len(raw) + 173, attacker=14, defender=67, seed=11,
@@ -205,7 +206,7 @@ class UnitStateTests(unittest.TestCase):
             struct.pack_into('<H', world, 34, prepared)
             warnings = []
             unit_state.restore(world, plan, turn=False, warn=warnings.append)
-            self.assertEqual(bool(warnings), prepared != original.hp)
+            self.assertEqual(warnings, [])
             self.assertEqual(plan[1].state, original)
             self.assertEqual(unit_state.read(world, 0), original)
 
@@ -239,6 +240,7 @@ class UnitStateTests(unittest.TestCase):
 
     def test_replay_rejects_combat_changes_but_not_campaign_counters(self):
         original = injured(7)
+        original[23] = 0x80
         entry = unit_state.Expected(14, 33, unit_state.read(original, 0), squad=17, master=-1)
         junk = body(7)
         struct.pack_into('<i', junk, 81, 1661599772)

@@ -1738,7 +1738,7 @@ def _province_records(raw: bytes, provinces: list[int],
             if r['nation'] == nation and r['province'] in wanted]
 
 
-def _army_unitspecs(raw: bytes, records: list[dict]) -> list[dict]:
+def _army_unitspecs(raw: bytes, records: list[dict], orders=None) -> list[dict]:
     """Turn source .trn records into write-specs for :func:`_write_nation_army`.
 
     Each spec carries the keys:
@@ -1769,7 +1769,7 @@ def _army_unitspecs(raw: bytes, records: list[dict]) -> list[dict]:
             'rider': rider,
             'hp': r['hp'],
             'xp': r.get('xp'),
-            'state': unit_state.read(raw, pos + 4),
+            'state': unit_state.current(raw, pos + 4, orders),
             'unresolved': personal_effects.unresolved(raw, pos + 4),
         })
     return specs
@@ -3393,6 +3393,7 @@ def _scan_vcr_snapshots(raw: bytes, vcr_start: int, bcd_start: int,
                         'pretender': seg[pos + 21] == 4 and struct.unpack_from('<H', seg, pos + 42)[0] == 636,
                         'hp': struct.unpack_from('<H', seg, pos + 34)[0],
                         'xp': struct.unpack_from('<H', seg, pos + 40)[0],
+                        'luck': bool(seg[pos + 12] & 0x02),
                         'state': unit_state.read(seg, pos),
                         'unresolved': personal_effects.unresolved(seg, pos),
                         'master': master,
@@ -4797,7 +4798,12 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     # The save's own mods define monster ids the CSV export does not know and
     # rework vanilla ones.  Overlay them before any .trn/.2h byte is read: an
     # unknown id desynchronises the battle report's unit block.
-    moddata.apply(mods, _installed_mods())
+    installed = _installed_mods()
+    moddata.apply(mods, installed)
+    if not staged:
+        from . import equipment
+        equipment.configure(path for mod in mods if not _arena_managed_mod(mod)
+                            for path in installed.get(Path(mod).name, ()))
     # Province ids are bounded by the source map, not by a guess: a 300
     # province cut hides every unit of a big map (sanguosha.map, 841
     # provinces, army at 556) while no bound at all lets the byte-step scan
@@ -4949,7 +4955,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     # Build write-specs from the source file so we preserve commander chains
     # (master=-2 for commanders, rider bit, mount→rider uid links).  Plain
     # ints lose this information — every rider would flatten to a soldier.
-    src_specs = _army_unitspecs(units_raw, src_units)
+    src_specs = _army_unitspecs(units_raw, src_units, h2_raw)
     # A national file may identify a company or a replay without a readable
     # design for its owner. Keep the army and flag the arena's fallback.
     src_design, src_rec = _army_design(src_raw, source_nation, player_cfg, selected_player, read_turn)
@@ -5054,8 +5060,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     print(f'enemy nation: {enemy_nation.name} ({enemy_nation.id}), '
           f'arena era {era} (player {player_nat.name})')
 
-    # The .trn/.2h the enemy army is read from: the player's own save in a
-    # single-save build, the second save in a cross-save build.
+    # Only the player's current primary can supply pending orders. A separate
+    # enemy turn is still a snapshot, even if the enemy owns that file.
     if enemy_dir is not None:
         explicit_trn = _explicit_trn(enemy_cfg, enemy_dir)
         if explicit_trn is not None:
@@ -5066,19 +5072,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                     f'enemy.trn not found: {explicit_trn}')
             enemy_trn_path = explicit_trn
             enemy_trn_raw = read_turn(explicit_trn)
-            own_base = (gamedata.nations()[enemy_nation.id].file_name_base
-                        if enemy_nation.id in gamedata.nations() else None)
             print(f'enemy source {enemy_dir.name}: {enemy_trn_path.name} '
                   f'(enemy.trn)')
-            if not pending.owns_turn(enemy_trn_raw, enemy_nation.id, enemy_trn_path, own_base):
-                # The .2h beside another nation's .trn holds *its* orders, not
-                # the enemy's.  Using it could attach the wrong squads; the
-                # .trn records remain the authoritative fallback.
-                print(f'  NOTE: cannot verify {enemy_trn_path.name} as the turn '
-                      f'for nation {enemy_nation.id}. Skipping pending orders.')
-                enemy_h2_raw = None
-            else:
-                enemy_h2_raw = None if staged else _local_orders(enemy_trn_path, enemy_trn_raw)
             if not any(r['nation'] == enemy_nation.id
                        for r in trn_parse.current_unit_records(enemy_trn_raw)):
                 print(f'  NOTE: {enemy_trn_path.name} lists no unit of '
@@ -5087,7 +5082,6 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         else:
             enemy_trn_path, enemy_trn_raw = _player_trn(
                 enemy_dir, enemy_nation.id, read_turn)
-            enemy_h2_raw = None if staged else _local_orders(enemy_trn_path, enemy_trn_raw)
             print(f'enemy source {enemy_dir.name}: {enemy_trn_path.name}')
         if '_battle_report_picks' not in enemy_cfg:
             # Only this save's reports are offered, and only the picks that
@@ -5104,7 +5098,6 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             enemy_cfg['_battle_report_picks'] = kept
     else:
         enemy_trn_raw = trn_raw
-        enemy_h2_raw = None
     enemy_raw = enemy_trn_raw
     enemy_primary = enemy_trn_path if enemy_dir is not None else trn_path
     enemy_entries = _battle_picks(enemy_cfg.get('_battle_report_picks'))
@@ -5113,7 +5106,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     enemy_cfg = _saved_roster(enemy_cfg, enemy_primary, enemy_raw, enemy_nation.id,
                               enemy_entries, enemy_current, player=False)
     if staged or enemy_cfg.get('_combine'):
-        references['enemy'] = battle_roster.source_reference(enemy_cfg, read_turn, enemy_raw, enemy_h2_raw)
+        references['enemy'] = battle_roster.source_reference(enemy_cfg, read_turn, enemy_raw)
 
     enemy_report_records: list[dict] = []
     enemy_extra_specs = _custom_unit_specs(enemy_cfg.get('extra_units'))
@@ -5127,7 +5120,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         independent = enemy_cfg.get('_independent')
         selected, merged['enemy'] = combined.prepare(
             dict(enemy_cfg, nation=0) if independent else enemy_cfg,
-            enemy_primary, enemy_h2_raw, model=model, read_turn=read_turn,
+            enemy_primary, model=model, read_turn=read_turn,
             allow_empty=pd_defender == enemy_nation.id)
         selected_enemy = selected
         filtered_garrison |= not selected and not enemy_extra_specs
@@ -5143,8 +5136,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     else:
         enemy_comp, enemy_report_cmdrs, enemy_scout_god = _enemy_army(
             enemy_raw, enemy_cfg, enemy_report_records,
-            enemy_extra_specs, enemy_extra_start_at, enemy_nation.id, model=model,
-            orders=enemy_h2_raw)
+            enemy_extra_specs, enemy_extra_start_at, enemy_nation.id, model=model)
         if model['counts'] and not enemy_comp and not enemy_scout_god:
             raise ValueError('调整数量后敌方部队为空, 请调整选择')
     enemy_extra_start = (enemy_extra_start_at[0]
@@ -5448,7 +5440,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     if enemy_dir is not None and enemy_rec and enemy_rec['god']:
         enemy_chassis = gamedata.pretenders().get(enemy_nation.id, set())
         enemy_save_god = _source_god_type(enemy_raw, enemy_nation.id, enemy_rec['god'],
-                                          enemy_chassis, enemy_h2_raw)
+                                          enemy_chassis)
     if enemy_report_god is not None and (
             not enemy_pretender_id or int(enemy_pretender_id) == enemy_report_god['type']):
         enemy_pretender_id = enemy_report_god['type']
@@ -5710,7 +5702,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         _copy_god_record(raw, p_god, units_raw, src_god_rec,
                          player_prov, own_nation)
         if player_state is None:
-            player_state = dict(src_god_rec, state=unit_state.read(units_raw, src_god_rec['pos'] + 4))
+            player_state = dict(src_god_rec, state=unit_state.current(units_raw, src_god_rec['pos'] + 4, h2_raw))
         print(f'  player pretender record copied from source save '
               f'(uid {src_god_rec["uid"]})')
     if (enemy_god_index is not None and enemy_report_god.get('real_god')

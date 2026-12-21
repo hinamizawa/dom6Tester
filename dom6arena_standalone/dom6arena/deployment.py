@@ -44,7 +44,7 @@ def placements(records, unknown, province, attacking):
             held += 1
         if not com.get("separate_mark"):
             marks.append(dict(kind="commander", key=com.get("roster_key"), name=com["name"], province=province,
-                              script=battle_scripts.describe(com),
+                              script=battle_scripts.describe(com, com.get("state")),
                               x=x, y=y, count=1, held=stays, units={unit_name(kind): 1}))
         marks.extend(groups)
     unattached = sum(sum(types.values()) for types in squads.values())
@@ -89,7 +89,8 @@ def preview(turn, query, engine=None):
         side = query["side"]
         god = participants.current_god(raw, choice["nation"], orders)
         participants.check_god(god, choice)
-        group = placements([(god["id"], dict(god["com"], name=god["commander"], deploy=True), None)],
+        group = placements([(god["id"], dict(god["com"], name=god["commander"], deploy=True,
+                                              state=god["spec"].get("state")), None)],
                            0, god["province"], side == query["attacker"])
         return {side: [dict(group, pretender=True)], "god_type": god["id"], "stale_orders": stale_orders}
     if "describe" in query:
@@ -141,7 +142,8 @@ def preview(turn, query, engine=None):
                     continue
                 if squad is None and row["uid"] is not None and not row["commander"]:
                     squad = 0xffffffff
-                com = dict(row["com"], roster_key=row["key"]) if row.get("com") else None
+                com = dict(row["com"], roster_key=row["key"],
+                           state=row.get("spec", {}).get("state")) if row.get("com") else None
                 records.append((row["id"], com, squad))
             placement = placements(records, 0, province, attacking)
             placement["unplaced"] += forced

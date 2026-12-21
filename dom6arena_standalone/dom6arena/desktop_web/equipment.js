@@ -8,6 +8,8 @@ function battleScript(script, turn) {
   const count = script.slots.filter(slot => slot.id != null).length;
   details.className = "battle-script";
   details.append(element("summary", `施法脚本 · 指定 ${count}/5 · T${turn} ${source}`));
+  if (typeof script.conservative === "boolean")
+    details.append(element("small", "保守使用宝石 · " + (script.conservative ? "开" : "关")));
   for (const slot of script.slots) {
     const row = element("li");
     if (slot.id != null) {
@@ -97,15 +99,15 @@ function setupPretender(side, label, field) {
     updateOrders(record, reason) {
       if (toggle.checked && (!record || record.uid !== god.uid || record.id !== god.id))
         throw Error("无法核实主回合神明, 已保留原选择");
-      const reset = changes?.items && JSON.stringify(changes.original) !== JSON.stringify(record?.equipment?.items);
-      if (reset) changes = null;
+      const {edit, reset} = Strategy.refreshGear(changes, record?.equipment);
+      changes = edit;
       ++version;
       god = record;
       panel.querySelector(".battle-script")?.remove();
       toggle.disabled = !god;
       if (god) describe();
       else detail.textContent = reason || "暂无神明资料";
-      return Number(Boolean(reset));
+      return reset;
     },
     restore(info, choice, record) {
       ++version;
@@ -130,7 +132,8 @@ function setupPretender(side, label, field) {
 // Keep the selected value visible even when the user searches for another
 // item. Filters must never silently change an existing loadout.
 function gearChoices(slot, gear, items, catalog, query, limit) {
-  const hands = gear.slots.filter(s => s.index < 8);
+  if (slot.locked) return catalog.has(gear.items[slot.index]) ? [catalog.get(gear.items[slot.index])] : [];
+  const hands = gear.slots.filter(s => s.index < 8 && s.types.length);
   const handCost = item => item?.type === "2-h wpn" ? 2 : 1;
   const occupied = hands.reduce((n, s) => s.index === slot.index || !items[s.index] ?
     n : n + handCost(catalog.get(items[s.index])), 0);
@@ -150,7 +153,9 @@ function editGear(side, unit, source, initial, pretender, apply) {
   const original = gear.items;
   let items = [...(initial?.items || original)];
   const catalog = new Map(source.catalog.map(item => [item.id, item]));
-  const readOnly = Boolean(gear.reason) || !gear.slots.length;
+  const editable = gear.slots.filter(slot => !slot.locked);
+  const readOnly = Boolean(gear.reason) || !editable.length;
+  for (const slot of gear.slots) if (slot.locked) items[slot.index] = original[slot.index];
   const listeners = new AbortController();
   const bind = (node, type, fn) => node.addEventListener(type, fn, {signal: listeners.signal});
   const name = [armies[side].label, `T${source.turn}`, unit.commander, unit.name, `ID ${unit.uid}`];
@@ -184,13 +189,14 @@ function editGear(side, unit, source, initial, pretender, apply) {
       matches += values.length - (current ? 1 : 0);
       options(select, [[0, "空"], ...values]);
       select.value = current;
-      select.disabled = readOnly || !values.length;
+      select.disabled = readOnly || Boolean(slot.locked) || !values.length;
       select.addEventListener("change", () => {
         items[index] = Number(select.value);
         draw();
         list.querySelector(`select[data-index="${index}"]`).focus();
       });
       label.append(select);
+      if (slot.locked) label.append(element("small", "特殊装备或位置未知，保留原值"));
       if (current !== original[index]) {
         const old = original[index];
         label.className = "changed";
@@ -202,17 +208,20 @@ function editGear(side, unit, source, initial, pretender, apply) {
     else {
       if ((text || limit.value) && !matches) notices.push("没有其他匹配装备，已保留当前选择。");
       if (items.some(i => catalog.get(i)?.type === "2-h wpn")) notices.push("双手装备占用两个手位。");
-      notices.push("仅调整测试局。列表保留当前装备，构造等级只用于筛选。");
+      notices.push("仅调整测试局。构造等级只用于筛选。默认保留当前生命值。");
     }
     if (!pretender) notices.push("返回名单后点「应用选择」保存。");
     id("gear-note").textContent = notices.join(" ");
-    id("gear-clear").disabled = readOnly || !items.some(Boolean);
+    id("gear-clear").disabled = readOnly || !editable.some(slot => items[slot.index]);
     id("gear-reset").disabled = !changed();
   }
 
   bind(query, "input", draw);
   bind(limit, "change", draw);
-  bind(id("gear-clear"), "click", () => { items.fill(0); draw(); });
+  bind(id("gear-clear"), "click", () => {
+    for (const slot of editable) items[slot.index] = 0;
+    draw();
+  });
   bind(id("gear-reset"), "click", () => { items = [...original]; draw(); });
   bind(id("gear-cancel"), "click", () => dialog.close());
   bind(id("gear-apply"), "click", () => {
@@ -238,6 +247,12 @@ function gearReport(leaders, itemNames) {
     const who = (c.pretender ? "神明 " : "") + c.name + " · 来源 ID " + c.source_uid;
     const row = element("li", who + (c.participated ? " · 参战" : " · 留守"));
     row.append(element("small", changes.length ? changes.join("，") : "装备未改动"));
+    if (c.hp_delta) row.append(element("small", "按装备调整当前生命值 " + (c.hp_delta > 0 ? "+" : "") + c.hp_delta));
+    if (c.opening_luck) {
+      const flag = value => value ? "有" : "无";
+      const views = Object.entries(c.opening_luck).map(([n, v]) => "#" + n + " 视角 " + flag(v));
+      row.append(element("small", "幸运标记 · 准备后 " + flag(c.prepared_luck) + " · 开战 " + views.join("，")));
+    }
     list.append(row);
   }
   details.append(list);

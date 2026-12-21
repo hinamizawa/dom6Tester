@@ -3,6 +3,7 @@
 import struct
 
 from . import equipment, gamedata, savecrc, trn_parse
+from .trial_errors import notice
 
 
 def current_god(raw, nation, orders=None):
@@ -12,7 +13,7 @@ def current_god(raw, nation, orders=None):
         raise ValueError("请选择国家")
     found = pretenders.find(raw, nation, orders)
     unit, com = found["unit"], found["com"]
-    spec, = build._army_unitspecs(raw, [unit])
+    spec, = build._army_unitspecs(raw, [unit], orders)
     return dict(id=unit["type"], uid=unit["uid"], key=f"u{unit['uid']}",
                 commander=found["name"], com=com, spec=spec, mounts=found.get("mounts", []),
                 province=unit["province"], pos=unit["pos"], squad=None)
@@ -30,32 +31,37 @@ def describe_god(raw, nation, orders=None):
     return {"god": dict(uid=row["uid"], id=body.id, name=body.name,
                         commander=row["commander"], province=row["province"],
                         paths=list(tail[build.T_PATHS:build.T_PATHS + 10]),
-                        script=battle_scripts.describe(row["com"]),
+                        script=battle_scripts.describe(row["com"], row["spec"].get("state")),
                         equipment=equipment.describe(body.id, tail)), "reason": ""}
 
 
-def _intent(row, edit, god=False):
+def _intent(row, edit, god=False, *, gear_hp=False):
     if (not isinstance(edit, dict) or type(edit.get("uid")) is not int
             or edit["uid"] != row["uid"] or not row["com"]
             or type(edit.get("deploy", False)) is not bool):
         raise ValueError("无法确认所选指挥官, 请重新读取部队")
     kind, tail = row["id"], row["com"]["tail"]
     original = equipment.describe(kind, tail)["items"]
-    items = edit.get("items", original)
-    delta = 0
+    items = original
+    bonus = 0
+
+    def skipped(reason):
+        notice(f"指挥官 {row['uid']} ({row['commander']}) 换装调整未全部应用. {reason}")
+
     if "items" in edit:
-        if edit.get("original") != original:
-            raise ValueError("指挥官装备已经改变, 请重新读取部队")
+        if not isinstance(edit.get("original"), list):
+            skipped("未提供原装备, 保留来源装备.")
         # A client can echo the entire recorded loadout just to request
         # deployment. Special slots and signed markers need no replacement.
-        if items != original or not all(type(i) is int for i in items):
-            delta = equipment.validate(kind, tail, items)
+        elif edit["items"] != original or not all(type(i) is int for i in edit["items"]):
+            items, bonus = equipment.resolve(kind, tail, edit["items"], before=edit["original"], warn=skipped)
     return dict(source_uid=row["uid"], name=row["commander"], type=kind,
                 pretender=god, deploy=god or edit.get("deploy", False),
-                original=original, items=items, hp_delta=delta)
+                original=original, items=items, gear_hp_bonus=bonus,
+                hp_delta=bonus if gear_hp is True else 0)
 
 
-def check_god(god, choice):
+def check_god(god, choice, *, gear_hp=False):
     from . import battle_scripts
 
     # A solo selection has no roster fingerprint. New clients echo only what
@@ -63,7 +69,7 @@ def check_god(god, choice):
     if ("originalScript" in choice
             and choice["originalScript"] != list(battle_scripts.slots(god["com"]["tail"]))):
         raise ValueError("神明的施法脚本已经改变, 请重新读取主回合")
-    return _intent(god, choice, god=True)
+    return _intent(god, choice, god=True, gear_hp=gear_hp)
 
 
 def same_god(row, uid, kind):
@@ -75,12 +81,13 @@ def same_god(row, uid, kind):
 def apply_selection(rows, picks, side, primary, orders, *, read_turn=None):
     """Apply edits only to surviving rows. Never transfer a stale edit by name."""
     chosen = side.get("_pretender")
+    gear_hp = side.get("gear_hp", False)
     if chosen is not None:
         if not isinstance(chosen, dict) or chosen.get("nation") != side["nation"]:
             raise ValueError("神明所属国家不匹配")
         raw = read_turn(primary) if read_turn else primary.read_bytes()
         god = current_god(raw, side["nation"], orders)
-        god["intent"] = check_god(god, chosen)
+        god["intent"] = check_god(god, chosen, gear_hp=gear_hp)
         # The independent switch overrides the body's filter. Retained troops
         # still belong to their own current commander, never an older replay.
         copies = [r for r in rows if same_god(r, god["uid"], god["id"])]
@@ -100,13 +107,18 @@ def apply_selection(rows, picks, side, primary, orders, *, read_turn=None):
     for i, pick in enumerate(picks):
         edits = pick.get("adjustments", [])
         if not isinstance(edits, list):
-            raise ValueError("指挥官调整格式无效")
+            notice(f"来源 {i + 1} 的指挥官调整格式无效, 保留原装备和部署.")
+            continue
         for edit in edits:
             key = edit.get("key") if isinstance(edit, dict) else None
             row = selected.get((i, key)) if isinstance(key, str) else None
             if not row or "intent" in row or row.get("uid") is None:
-                raise ValueError("指挥官已被排除、合并或重复调整, 请重新选择")
-            row["intent"] = _intent(row, edit)
+                notice(f"来源 {i + 1} 的指挥官 {key} 已被排除、合并或重复调整, 跳过该项.")
+                continue
+            try:
+                row["intent"] = _intent(row, edit, gear_hp=gear_hp)
+            except ValueError as exc:
+                notice(f"来源 {i + 1} 跳过指挥官 {key} 的调整 ({exc}).")
 
 
 def bind(rows, god, god_offset, slots, specs, base, stride, *, scripts=None, god_orders_name=None):
@@ -168,7 +180,7 @@ def _check_artifacts(raw, table, result):
 def finalize(save, result, *, warn=None):
     """Preflight both sides before writing any generated file."""
     try:
-        files = _gear_changes(save, result)
+        files = _gear_changes(save, result, warn=warn)
     except ValueError as exc:
         # A failed check before any write can safely leave both armies as
         # prepared. Never mix a new world loadout with stale national views.
@@ -187,7 +199,7 @@ def finalize(save, result, *, warn=None):
             raise ValueError(f"{path.name} 装备回读校验失败")
 
 
-def _gear_changes(save, result):
+def _gear_changes(save, result, *, warn=None):
     from . import arena_build as build, battle_scripts, pretenders
 
     world = save / "ftherlnd"
@@ -214,14 +226,21 @@ def _gear_changes(save, result):
             tail = record[-1]
             if _items(tail) != entry["original"] or list(tail[130:140]) != entry["paths"]:
                 raise ValueError(f"准备回合后指挥官 {uid} 的装备或魔法路径不符")
-            hp = struct.unpack_from("<H", raw, off + 34)[0] + entry["hp_delta"]
-            if not 0 < hp < 65535:
-                raise ValueError(f"装备调整后指挥官 {uid} 的生命值无效")
+            hp, = struct.unpack_from("<H", raw, off + 34)
+            if entry["hp_delta"] and not 0 < hp + entry["hp_delta"] < 65535:
+                if warn is None:
+                    raise ValueError(f"装备调整后指挥官 {uid} 的生命值无效")
+                warn(f"指挥官 {uid} 的换装生命值假设超出范围, 保留当前生命值 {hp}.")
+                entry["hp_delta"] = 0
+            hp += entry["hp_delta"]
             entry["hp"] = hp
+            if 298 in (entry["original"][16], entry["items"][16]):
+                entry["prepared_luck"] = bool(raw[off + 12] & 0x02)
             if entry["items"] == entry["original"]:
                 continue
-            struct.pack_into("<23h", raw, record[2] + 24, *entry["items"])
-            struct.pack_into("<H", raw, off + 34, hp)
+            equipment.write_changes(raw, record[2] + 24, entry)
+            if entry["hp_delta"]:
+                struct.pack_into("<H", raw, off + 34, hp)
             for suffix in (".trn", ".2h"):
                 path = save / (stem + suffix)
                 if suffix == ".2h" and not path.is_file():
@@ -236,7 +255,7 @@ def _gear_changes(save, result):
                     com = pretenders.named_commander(buf, name, uid)
                 if not com or _items(com["tail"]) != entry["original"]:
                     raise ValueError(f"{path.name} 无法核对指挥官 {uid} 的原始装备")
-                struct.pack_into("<23h", buf, com["end"] - build.COM_TAIL, *entry["items"])
+                equipment.write_changes(buf, com["end"] - build.COM_TAIL, entry)
                 if entry["hp_delta"]:
                     unit = units.get(uid)
                     if unit and unit["type"] == kind and unit["nation"] == nation:
@@ -251,7 +270,7 @@ def _gear_changes(save, result):
     return {}
 
 
-def verify(raw, report, province, plans, *, warn=None):
+def verify(raw, report, province, plans, *, viewer=None, warn=None):
     """Require selected individuals, starting gear and spell slots in each replay."""
     from . import arena_build as build, battle_scripts, pretenders
 
@@ -275,6 +294,8 @@ def verify(raw, report, province, plans, *, warn=None):
                 raise ValueError(f"回放中未找到指定指挥官 {uid} ({entry['name']})")
             if entry.get("pretender") and not unit.get("pretender"):
                 raise ValueError(f"回放中未能确认指挥官 {uid} 的神明身份")
+            if viewer is not None and "prepared_luck" in entry and "luck" in unit:
+                entry.setdefault("opening_luck", {})[viewer] = unit["luck"]
             if "script_slots" in entry:
                 battle_scripts.check_slots(entry["script_slots"], com["tail"], uid, "回放",
                                            warn=warn, commander=entry["name"])

@@ -35,6 +35,20 @@ def world(first, second):
 
 
 class BattleScriptTests(unittest.TestCase):
+    def test_luck_checked_only_at_opening_with_known_shoes(self):
+        warnings = []
+        for boots, luck, count in ((298, True, 0), (0, True, 0), (0, False, 0), (298, False, 1)):
+            data = bytearray(tail(FULL))
+            struct.pack_into("<h", data, 32, boots)
+            script = scripts.Script("DDD", None, FULL, bytes(data))
+            with patch.object(pretenders, "named_commander", return_value={"tail": data}):
+                scripts.verify_replay(b"", {"vcr": 0, "bcd": 1}, {1: script}, {1},
+                                      snapshots={1: {"luck": luck}}, warn=warnings.append)
+            self.assertEqual(len(warnings), count)
+        self.assertIn("Pixie Shoes", warnings[0])
+        with patch.dict(scripts.equipment._items[298], unsupported=1):
+            self.assertFalse(scripts.equipment.pixie_shoes(data))
+
     def test_preparation_gem_income_is_undone_without_touching_other_bytes(self):
         plan = {67: {1: scripts.Script("DDD", None, FULL, tail(FULL))}}
         expected = bytearray(record("DDD", 1, FULL))

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from dom6arena import arena_build as build, combined, deployment, desktop_backend as backend
 from dom6arena import participants, pretenders, savecrc
+from dom6arena.trial_errors import collect_notices
 
 
 def leader(uid=31, kind=251):
@@ -64,7 +65,8 @@ class ParticipantTests(unittest.TestCase):
         self.assertEqual(len(records), 2)
         intents = participants.bind(records, records[1], 173, [0], [records[0]["spec"]], 0, 173)
         self.assertEqual([(r["uid"], r["source_uid"], r["pretender"], r["hp_delta"]) for r in intents],
-                         [(1, 44, False, 4), (2, 31, True, 0)])
+                         [(1, 44, False, 0), (2, 31, True, 0)])
+        self.assertEqual(intents[0]["gear_hp_bonus"], 4)
         self.assertEqual(rows[0]["com"]["tail"], bytes(build.COM_TAIL))
 
     def test_god_switch_rejoins_filtered_primary_guards_only(self):
@@ -106,13 +108,40 @@ class ParticipantTests(unittest.TestCase):
         self.assertEqual(row['intent']['items'], items)
         self.assertEqual(row['intent']['hp_delta'], 0)
 
-    def test_excluded_merged_or_stale_edits_are_rejected(self):
+    def test_skip_excluded_merged_or_wrong_commander_without_moving_the_edit(self):
         edit = dict(uid=31, key="u31", items=gear(), original=[0] * 23)
         for rows, changes in (([], [edit]), ([leader()], [dict(edit, uid=32)]),
-                              ([leader()], [dict(edit, original=gear())]), ([leader()], [edit, edit]),
-                              ([leader()], [dict(edit, items=gear(0))])):
-            with self.assertRaises(ValueError):
+                              ([leader()], [edit, edit])):
+            with collect_notices() as warnings:
                 participants.apply_selection(rows, [dict(adjustments=changes)], {}, None, None)
+            self.assertEqual(len(warnings), 1)
+            if rows:
+                self.assertEqual("intent" in rows[0], len(changes) == 2)
+
+    def test_bad_or_stale_slot_warns_without_cancelling_deployment(self):
+        edit = dict(uid=31, key="u31", items=gear(), original=[0] * 23, deploy=True)
+        mixed = gear()
+        mixed[0] = 231
+        for request, expected in ((dict(edit, original=gear(15, 234)), [0] * 23),
+                                  (dict(edit, items=mixed), gear()), (dict(edit, items=None), [0] * 23)):
+            row = leader()
+            with collect_notices() as warnings:
+                participants.apply_selection([row], [dict(adjustments=[request])], {}, None, None)
+            self.assertEqual(len(warnings), 1)
+            self.assertEqual(row['intent']['items'], expected)
+            self.assertTrue(row['intent']['deploy'])
+        with collect_notices() as warnings:
+            kept = participants._intent(leader(), dict(edit, original=gear(16, 298)))
+        self.assertFalse(warnings)
+        self.assertEqual(kept['items'], gear())
+
+    def test_gear_hp_requires_explicit_opt_in_for_both_gods_and_commanders(self):
+        edit = dict(uid=31, key="u31", items=gear(), original=[0] * 23)
+        for enabled, delta in ((False, 0), (True, 4), ('false', 0)):
+            row = leader()
+            participants.apply_selection([row], [dict(adjustments=[edit])], {'gear_hp': enabled}, None, None)
+            self.assertEqual(row['intent']['hp_delta'], delta)
+            self.assertEqual(participants.check_god(leader(), edit, gear_hp=enabled)['hp_delta'], delta)
 
     def test_finalize_checks_both_sides_before_writing_gear_and_hp(self):
         # Give the pretender and the opposing commander the same name.

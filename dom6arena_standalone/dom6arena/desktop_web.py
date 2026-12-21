@@ -143,6 +143,8 @@ def web_defaults():
         return {}
     result = {side: {k: values.get(k) is not False for k in ("xp", "health", "hero")}
               for side in ("player", "enemy") if isinstance(values := settings.get(side), dict)}
+    for side in result:
+        result[side]["gear_hp"] = settings[side].get("gear_hp") is True
     if settings.get("retention") in ("all", "reports_only", "typical", "representative"):
         result["retention"] = settings["retention"]
     if settings.get("battlefield") in ("manual", "auto"):

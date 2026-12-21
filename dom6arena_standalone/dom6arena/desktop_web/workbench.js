@@ -30,6 +30,10 @@ const Workbench = (() => {
       field.prepend(input);
       row.append(field);
     }
+    const bonus = element("input"), label = element("label", "换装时同步增减当前生命值");
+    Object.assign(bonus, {id:side+"-gear-hp", type:"checkbox"});
+    label.prepend(bonus);
+    row.append(label);
     id("inherit").append(row);
   }
   function terrainOption(key) {
@@ -151,6 +155,7 @@ const Workbench = (() => {
     setField(settings);
     fallback = Boolean(settings.orders_hash || settings.recheck_orders);
     for (const s of sides) for (const k of Object.keys(inherit)) id(s+"-"+k).checked = settings[s].inherit?.[k] !== false;
+    for (const s of sides) id(s+"-gear-hp").checked = settings[s].gear_hp === true;
   }
   function apply(body) {
     body.conditions = {};
@@ -164,6 +169,7 @@ const Workbench = (() => {
       body.dominion = Math.abs(body.dominion);
     }
     for (const s of sides) body[s].inherit = Object.fromEntries(Object.keys(inherit).map(k => [k,id(s+"-"+k).checked]));
+    for (const s of sides) body[s].gear_hp = id(s+"-gear-hp").checked;
     if (fallback && turns.player.archive || orderPicks().some(p=>p.turnStartFallback)) body.turn_start_warning = true;
   }
   for (const k of ["pd","terrain","dominion-side","dominion-candles","field-nation","poptype",...Object.keys(scales)]) {

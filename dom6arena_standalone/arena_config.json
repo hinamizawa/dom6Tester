@@ -1,12 +1,14 @@
 {
   "_说明": "下方为命令行示例. 请先选择自己的来源和测试目录. 测试局需要结算一个准备回合, 请核对原始选择、准备回合和实际出战名单.",
   "_incarnate_bless说明": "双方默认 source, 按所选战报开战时或来源回合的神明状态处理需要神明降临的祝福. 仅做假设时改为 active 或 inactive, 不改变指挥官实际路径.",
+  "_命令说明": "仅我方当前主回合采用匹配的 .2h, 包括保守使用宝石的开关. 敌方、追加回合、档案和战报均使用所选记录.",
+  "_gear_hp说明": "默认 false, 手动换装保留当前生命值. 设为 true 可按已知装备的直接生命值差额增减当前值, 不模拟完整休整.",
   "web_defaults": {
     "battlefield": "auto",
     "retention": "reports_only",
     "journal": false,
-    "player": {"xp": true, "health": true, "hero": true},
-    "enemy": {"xp": true, "health": true, "hero": true}
+    "player": {"xp": true, "health": true, "hero": true, "gear_hp": false},
+    "enemy": {"xp": true, "health": true, "hero": true, "gear_hp": false}
   },
   "arena": {
     "_说明": "save 填要拷贝文档的名字；测试存档名固定为 save + \"Arena\"",
@@ -18,6 +20,7 @@
   "game_dir": "../Dominions6.exe",
   "_game_dir说明": "不要改，除非工具没有放在dom6游戏目录下面",
   "player": {
+    "gear_hp": false,
     "pretender": {},
     "_pretender说明": "默认留空. 以所选单位和指挥官记录为准, 不用设计等级填补死亡后损失的路径. 同一形态只填 id 时仍继承记录, 明确设置 magic_paths 才替换路径.",
     "provinces": [
@@ -87,6 +90,7 @@
     "battle_side": "defender"
   },
   "enemy": {
+    "gear_hp": false,
     "pretender": {},
     "_pretender说明": "默认留空. 以所选单位和指挥官记录为准, 不用设计等级填补死亡后损失的路径. 同一形态只填 id 时仍继承记录, 明确设置 magic_paths 才替换路径.",
     "start_province": 5,

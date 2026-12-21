@@ -3,19 +3,22 @@
 from dataclasses import dataclass, replace
 import struct
 
-from . import arena_build as build, gamedata, pretenders, savecrc
+from . import arena_build as build, equipment, gamedata, pretenders, savecrc
 
 
 def slots(tail):
     return struct.unpack_from("<5H", tail, build.T_SPELL_SCRIPTS)
 
 
-def describe(com):
+def describe(com, state=None):
     names = gamedata.spell_names()
     values = slots(com["tail"])
-    return dict(source=com.get("script_source", "turn"), slots=[
+    script = dict(source=com.get("script_source", "turn"), slots=[
         dict(id=value, name=names.get(value)) if 0 < value < build.T_SPELL_SLOT_MAX
         else dict(marker=value) for value in values])
+    if state is not None:
+        script["conservative"] = state.conservative
+    return script
 
 
 def check_slots(expected, tail, uid, where, *, warn=None, commander=""):
@@ -66,7 +69,7 @@ def bind_loadouts(raw, table, plans, *, warn=None):
 
 def apply_overrides(plans, participants, model):
     """Only explicit equipment and gem choices change the comparison."""
-    gear = {r['uid']: r['items'] for rows in participants.values() for r in rows}
+    gear = {r['uid']: r for rows in participants.values() for r in rows}
     mages = set(model.get('mage_uids', ()))
     for scripts in plans.values():
         for uid, script in scripts.items():
@@ -74,7 +77,7 @@ def apply_overrides(plans, participants, model):
                 continue
             tail = bytearray(script.tail)
             if uid in gear:
-                struct.pack_into('<23h', tail, 0, *gear[uid])
+                equipment.write_changes(tail, 0, gear[uid])
             if uid in mages:
                 tail[GEMS] = bytes(model['gem_values'])
             scripts[uid] = replace(script, tail=bytes(tail))
@@ -96,7 +99,7 @@ def check_commander(script, tail, uid, where, *, warn=None):
             warn(message)
 
 
-def verify_replay(raw, report, scripts, active, *, warn=None):
+def verify_replay(raw, report, scripts, active, *, snapshots=None, warn=None):
     for uid, script in scripts.items():
         if uid not in active:
             continue
@@ -111,6 +114,14 @@ def verify_replay(raw, report, scripts, active, *, warn=None):
             warn(str(exc))
             continue
         check_commander(script, command['tail'], uid, '战斗回放', warn=warn)
+        # Manual edits follow the setup host. Only the battle host has
+        # recomputed the effect. Do not transplant the cached word at +12.
+        unit = snapshots.get(uid) if snapshots is not None else None
+        if unit and equipment.pixie_shoes(command['tail']) and unit.get('luck') is False:
+            message = f'回放中指挥官 {uid} 装备 Pixie Shoes (#298), 未见开战幸运标记, 请核对 Mod 和实际效果.'
+            if warn is None:
+                raise ValueError(message)
+            warn(message)
 
 
 def bind_army(scripts, commanders, *, orders=True):

@@ -6,7 +6,7 @@ import struct
 import unittest
 
 from dom6arena import arena_build as build, battle_roster, battle_scripts, binary_records, saveedit
-from dom6arena import combined, gamedata, orders as pending, pretender_info, pretenders, roster, trn_parse, unit_state
+from dom6arena import combined, gamedata, orders as pending, participants, pretender_info, pretenders, roster, trn_parse, unit_state
 from dom6arena.trial_errors import collect_notices, notice
 
 
@@ -65,6 +65,49 @@ def pick(nation=0, phase='before', **kwargs):
 
 
 class BinaryTests(unittest.TestCase):
+    def test_gem_preference_follows_the_bound_commander_not_inventory_or_other_flags(self):
+        choice = dict(kind='own', nation=67, province=3)
+        for enabled in (True, False):
+            old, new = bytearray(body(0)), bytearray(body(0))
+            old[23], new[23] = (0, 0x81) if enabled else (0x80, 1)
+            new[12], new[21], new[24] = 2, 4, 8
+            cmd = command(0, 'New', gems=0)
+            raw = turn([old], [command(0, 'Old')])
+            orders = orders_file([new], [cmd])
+            team, = roster.describe(raw, choice, orders)
+            self.assertEqual(team['gems'], [0] * 9)
+            self.assertIs(team['script']['conservative'], enabled)
+            spec, = build._army_unitspecs(raw, build._province_records(raw, [3], 67), orders)
+            self.assertEqual(spec['state'], unit_state.read(old, 0)._replace(conservative=enabled))
+            for other in (None, orders_file([new], []), orders_file([new], [b'\x05' + cmd[1:]]),
+                          orders_file([body(0, 748)], [cmd]), orders_file([body(0, nation=14)], [cmd])):
+                with collect_notices():
+                    selected, = roster.describe(raw, choice, other)
+                self.assertIs(selected['script']['conservative'], not enabled)
+            observed, = roster.describe(raw, dict(choice, kind='observed'), orders)
+            self.assertIs(observed['script']['conservative'], not enabled)
+            donor = bytearray(body(1))
+            donor[12], donor[21], donor[23], donor[24] = 16, 4, 0x51 if enabled else 0xd1, 0x49
+            unit_state.write(donor, 0, spec['state'])
+            self.assertEqual((donor[12], donor[21], donor[23], donor[24]),
+                             (16, 4, 0xd1 if enabled else 0x51, 0x41))
+
+    def test_prebattle_order_readback_warns_on_checkbox_difference(self):
+        from tempfile import TemporaryDirectory
+        unit = body(0)
+        expected = {0: unit_state.Expected(67, 447, unit_state.read(unit, 0))}
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'mid_ind.2h'
+            path.write_bytes(orders_file([unit], [command(0, 'Mage')]))
+            warnings = []
+            unit_state.verify_orders(path.parent, expected, warn=warnings.append)
+            self.assertFalse(warnings)
+            changed = bytearray(unit)
+            changed[23] |= 0x80
+            path.write_bytes(orders_file([changed], [command(0, 'Mage')]))
+            unit_state.verify_orders(path.parent, expected, warn=warnings.append)
+            self.assertIn('保守使用宝石', warnings[0])
+
     def test_current_zero_special_origin_and_replay_shadow(self):
         raw = turn([body(0, 478, origin=65534), body(2, 478), body(3, province=0)],
                    [command(0, 'lower', groups=[0]), command(2, 'Örn')],
@@ -162,16 +205,25 @@ class BinaryTests(unittest.TestCase):
         struct.pack_into('<H', god, 42, 636)
         raw = turn([god], [command(0, 'Original')])
         designs = {67: dict(god='Design', title_end=30)}
-        orders = orders_file([god], [command(0, 'élise', item=138, spell=200)])
+        fresh = god.copy()
+        fresh[23] |= 128
+        orders = orders_file([fresh], [command(0, 'élise', item=138, spell=200)])
         choice = pretenders.find(raw, 67, orders, designs=designs)
         row, = roster.describe(raw, dict(kind='own', nation=67, province=3), orders)
         self.assertEqual((choice['name'], row['commander']), ('élise', 'élise'))
+        self.assertTrue(row['script']['conservative'])
+        from unittest.mock import patch
+        with patch.object(pretenders, 'find', return_value=choice):
+            self.assertTrue(participants.describe_god(raw, 67, orders)['god']['script']['conservative'])
+            self.assertFalse(participants.describe_god(raw, 67)['god']['script']['conservative'])
         self.assertEqual(pretenders.find(raw, 67, designs=designs)['name'], 'Original')
 
     def test_same_turn_orders_win_for_soldiers_and_commanders_in_either_order(self):
         units = [body(0), body(1), body(2)]
         raw = turn(units, [command(2, 'Old', item=318, gems=8)])
         current = [body(0, squad=0), body(1, squad=0), body(2)]
+        current[2] = bytearray(current[2])
+        current[2][23] = 0x80
         updated = command(2, 'New', groups=[EMPTY, 0], gems=0, spell=200, item=138)
         orders = orders_file(current, [updated])
         # Deliberately misleading client metadata must not select an archive.
@@ -186,6 +238,7 @@ class BinaryTests(unittest.TestCase):
                 self.assertTrue(all(r['source_index'] == picks.index(primary) for r in rows))
                 leader = rows[-1]
                 self.assertEqual(leader['com']['tail'], updated[-181:])
+                self.assertTrue(leader['spec']['state'].conservative)
                 self.assertEqual(leader['com']['name'], 'New')
                 self.assertEqual(len(rows), 3 - len(drop))
                 for row in rows[:-1]:
@@ -193,11 +246,13 @@ class BinaryTests(unittest.TestCase):
                     self.assertEqual(row['report_squad'], leader['com']['slots'][1])
                 unchanged, _ = combined.prepare(side, SOURCE, read_turn=lambda p: raw)
                 self.assertEqual(unchanged[-1]['com']['name'], 'Old')
+                self.assertFalse(unchanged[-1]['spec']['state'].conservative)
                 self.assertTrue(all(r['source_index'] == 0 for r in unchanged))
                 later = bytearray(raw)
                 struct.pack_into('<I', later, 14, 40)
                 newer, _ = combined.prepare(side, SOURCE, orders, read_turn=lambda p: raw if p == SOURCE else bytes(later))
                 self.assertEqual(newer[-1]['com']['name'], 'Old')
+                self.assertFalse(newer[-1]['spec']['state'].conservative)
                 self.assertTrue(all(r['source_index'] == picks.index(other) for r in newer))
 
     def test_fifth_squad_cannot_move_an_assigned_group_to_bodyguard(self):
@@ -258,6 +313,8 @@ class BinaryTests(unittest.TestCase):
         for name in ('player', 'enemy'):
             side = dict(cfg[name], force_incarnate_bless=True)
             self.assertEqual(side['incarnate_bless'], 'source')
+            self.assertIs(side['gear_hp'], False)
+            self.assertIs(cfg['web_defaults'][name]['gear_hp'], False)
             with collect_notices() as warnings:
                 mode = build.incarnate_bless_mode(side, struct.pack('<i', 2),
                                                   dict(vals=[88], title_end=0, nation=67))

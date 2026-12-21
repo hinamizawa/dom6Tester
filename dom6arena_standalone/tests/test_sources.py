@@ -204,6 +204,31 @@ class SourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.handler.sources(dict(self.ids, enemy_id='changed'))
 
+    def test_standalone_cli_never_opens_adjacent_enemy_orders(self):
+        build = backend.arena_build
+        own = self.turns['current'][0]
+        enemy = self.root / 'enemy' / 'mid_ind.trn'
+        enemy.parent.mkdir()
+        enemy.write_bytes(header(36, 67))
+        enemy.with_suffix('.2h').write_bytes(header(36, 67, order=True))
+        for name in (enemy.name, ''):
+            cfg = dict(arena=dict(name='Probe', era=2),
+                       player=dict(nation=14, path=str(own.parent), trn=own.name, _battle_report_picks=[]),
+                       enemy=dict(nation=67, path=str(enemy.parent), trn=name, _battle_report_picks=[]))
+            with (patch.object(build.runner, 'read_turn', Path.read_bytes),
+                  patch.object(build, '_installed_mods', return_value={}),
+                  patch.object(build, '_resolve_mods', return_value=[]),
+                  patch.object(build, '_check_arena_outputs'),
+                  patch.object(build.config, 'set_game_dir'),
+                  patch.object(build, '_army_design', return_value=(b'', None)),
+                  patch.object(build, '_local_orders', wraps=build._local_orders) as read,
+                  patch.object(build, '_enemy_army', side_effect=StopIteration) as select,
+                  backend.collect_notices(), self.assertRaises(StopIteration)):
+                build.build(cfg)
+            read.assert_called_once_with(own, own.read_bytes())
+            self.assertEqual(select.call_args.args[0], enemy.read_bytes())
+            self.assertIsNone(select.call_args.kwargs.get('orders'))
+
     def test_order_header_must_match_format_game_turn_and_nation(self):
         turn = self.root / 'primary.trn'
         raw = header(36)

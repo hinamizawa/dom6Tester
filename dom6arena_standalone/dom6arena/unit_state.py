@@ -4,7 +4,7 @@ from bisect import bisect_right
 import struct
 from typing import NamedTuple
 
-from . import gamedata, personal_effects, research, savecrc, trn_parse
+from . import binary_records, gamedata, personal_effects, research, savecrc, trn_parse
 from .trial_errors import TrialError
 
 
@@ -19,6 +19,8 @@ PERSISTENT = sum(1 << bit for bit in CONDITIONS)
 
 XP_THRESHOLDS = (15, 50, 100, 200, 400)
 MERCENARY_ORIGIN = 0xfffe
+CONSERVATIVE_GEMS = 0x80  # +23, bit 31 of the word at +20
+NEW_COMMANDER = 0x08      # +24, requests initial strategic orders
 
 
 def experience_level(xp):
@@ -56,6 +58,7 @@ class State(NamedTuple):
     veteran: int
     effects: tuple
     special_origin: int | None = None
+    conservative: bool = False
 
 
 def read(raw, off):
@@ -68,7 +71,26 @@ def read(raw, off):
                  *struct.unpack_from('<HH', raw, off + 70),
                  raw[off + 75], raw[off + 15] & 2, raw[off + 17] & 0x20,
                  personal_effects.read(raw, off),
-                 origin if origin == MERCENARY_ORIGIN else None)
+                 origin if origin == MERCENARY_ORIGIN else None,
+                 bool(raw[off + 23] & CONSERVATIVE_GEMS))
+
+
+def current(raw, off, orders=None):
+    """Overlay just the checkbox from an already paired primary commander."""
+    state = read(raw, off)
+    if not orders:
+        return state
+    uid, = struct.unpack_from('<I', raw, off)
+    source, pending = binary_records.current(raw), binary_records.pending_orders(orders)
+    if (source is None or pending is None or source.units.get(uid) != off
+            or uid not in source.commanders or uid not in pending.commanders
+            or not binary_records.same_unit(raw, orders, uid)):
+        return state
+    old, new = source.commanders[uid][0], pending.commanders[uid][0]
+    if raw[old:old + 4] != orders[new:new + 4]:
+        return state
+    enabled = bool(orders[pending.units[uid] + 23] & CONSERVATIVE_GEMS)
+    return state._replace(conservative=enabled)
 
 
 def write(buf, off, state, *, warn=None):
@@ -89,6 +111,9 @@ def write(buf, off, state, *, warn=None):
     struct.pack_into('<Q', buf, off + 4, state.conditions)
     buf[off + 15] = (buf[off + 15] & ~2) | state.prophet
     buf[off + 17] = (buf[off + 17] & ~0x20) | state.veteran
+    buf[off + 23] = (buf[off + 23] & ~CONSERVATIVE_GEMS) | (CONSERVATIVE_GEMS if state.conservative else 0)
+    # Arena units already have orders. Do not initialize a borrowed recruit.
+    buf[off + 24] &= ~NEW_COMMANDER
     struct.pack_into('<H', buf, off + 34, state.hp)
     struct.pack_into('<H', buf, off + 40, state.xp)
     struct.pack_into('<H', buf, off + 62, state.age)
@@ -141,7 +166,8 @@ def initial(spec, *, preparing=False):
     return State(hp=hp, xp=source.xp if source is not None else spec.get('xp') or 0,
                  conditions=0, age=source.age if source is not None else 0xffff,
                  kills=0, history=0, attrition=0, prophet=0, veteran=0, effects=(),
-                 special_origin=source.special_origin if source is not None else None)
+                 special_origin=source.special_origin if source is not None else None,
+                 conservative=source.conservative if source is not None else False)
 
 
 class Expected(NamedTuple):
@@ -210,13 +236,11 @@ def restore(buf, expected, *, turn, warn=None):
     for uid, off, entry in (_visible(buf, expected) if turn else _world(buf, expected, warn)):
         # The synthetic month can heal a wounded god or change its HP when
         # the capital's dominion differs. Neither is a measurement of the
-        # selected starting HP. Gear changes are applied once after restore.
-        if entry.god and not turn and warn is not None:
-            hp, = struct.unpack_from('<H', buf, off + 34)
-            if hp != entry.state.hp:
-                warn(f'国家 {entry.nation} 神明 {uid} 的准备回合生命值为 {hp}, '
-                     f'已恢复所选生命值 {entry.state.hp}. 战场神域和换装仍可能改变实际数值.')
+        # selected starting HP. The final checks report unresolved differences.
+        hp = struct.unpack_from('<H', buf, off + 34)[0] if entry.god and not turn else None
         write(buf, off, entry.state, warn=warn)
+        if hp is not None and hp != entry.state.hp:
+            print(f'国家 {entry.nation} 神明 {uid} 准备回合生命值 {hp}, 已恢复所选生命值 {entry.state.hp}.')
 
 
 def condition_labels(state):
@@ -246,6 +270,8 @@ def _check(uid, entry, actual, where, *, replay=False, warn=None):
         if got != want:
             delta = f'，差异位 {got ^ want:#x}' if name == 'conditions' else ''
             if warn is not None:
+                if name == 'conservative':
+                    name = '保守使用宝石'
                 if name == 'effects':
                     want, got = _effect_text(want), _effect_text(got)
                     name = '个人效果 (effects)'
@@ -295,6 +321,28 @@ def verify_prepared(save, expected, participants, *, warn=None):
         if warn is None:
             raise TrialError('prepared.missing', message)
         warn(message)
+
+
+def verify_orders(save, expected, *, warn):
+    """Read back newly generated prebattle orders, never live campaign orders."""
+    if not expected:
+        return
+    for nation in {entry.nation for entry in expected.values()}:
+        path = save / (gamedata.nations()[nation].file_name_base + '.2h')
+        raw = path.read_bytes()
+        table = binary_records.pending_orders(raw)
+        if not table or savecrc.fix(raw) != raw or struct.unpack_from('<I', raw, 26)[0] != nation:
+            warn(f'无法核对 {path.name} 的合成战前命令.')
+            continue
+        for uid, entry in expected.items():
+            if entry.nation != nation:
+                continue
+            off = table.units.get(uid)
+            if (off is None or struct.unpack_from('<H', raw, off + 32)[0] != entry.kind
+                    or struct.unpack_from('<H', raw, off + 64)[0] != nation):
+                warn(f'{path.name} 中无法核实单位 {uid} 的身份.')
+                continue
+            _check(uid, entry, read(raw, off), path.name, warn=warn)
 
 
 def verify_replay(expected, nation, snapshots, province, moved=None, *, warn=None):

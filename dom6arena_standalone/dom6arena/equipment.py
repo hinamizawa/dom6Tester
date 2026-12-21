@@ -9,6 +9,7 @@ non-forgeable items are identified for display but excluded from the editor.
 from __future__ import annotations
 
 import csv
+import struct
 from functools import lru_cache
 from pathlib import Path
 
@@ -188,11 +189,17 @@ def describe(kind, tail):
             info['slots'].append(dict(index=start + n, label=title, types=types))
     if not info['slots']:
         return dict(info, reason='该兵种没有可用的装备位置')
-    valid = {s['index']: s['types'] for s in info['slots']}
+    slots = {s['index']: s for s in info['slots']}
     for index, iid in enumerate(info['items']):
-        if iid and (iid not in _items or _items[iid]['unsupported']
-                    or _items[iid]['type'] not in valid.get(index, ())):
-            return dict(info, reason=f'暂不支持调整含特殊装备或未知位置的记录 (物品 {iid})')
+        if not iid:
+            continue
+        slot = slots.get(index)
+        if slot is None:
+            slot = dict(index=index, label=f'未知位置 {index + 1}', types=[])
+            info['slots'].append(slot)
+        item = _items.get(iid)
+        if not item or item['unsupported'] or item['type'] not in slot['types']:
+            slot['locked'] = True
     info['blocked'] = [i for i, item in _items.items() if _blocked(body, item)]
     return info
 
@@ -210,29 +217,74 @@ def check_unique(loadouts):
                 seen.add(key)
 
 
-def validate(kind, tail, items):
-    """Validate all replacements against the staged source. Return the net HP bonus."""
-    if (not isinstance(items, list) or len(items) != 23
-            or any(type(x) is not int or not 0 <= x < 65535 for x in items)):
-        raise ValueError('装备列表必须包含 23 个有效的整数编号')
+def resolve(kind, tail, items, *, before=None, warn=None):
+    """Validate a delta against the source. A recorded item need not be forgeable."""
     info = describe(kind, tail)
-    if info.get('reason'):
-        raise ValueError(info['reason'])
-    valid = {s['index']: s['types'] for s in info['slots']}
-    hands = 0
-    for index, iid in enumerate(items):
-        if not iid:
+    original = info['items']
+    result = original.copy()
+
+    def skip(message):
+        if warn is None:
+            raise ValueError(message)
+        warn(message)
+
+    if before is None:
+        before = original
+    if (not isinstance(items, list) or len(items) != 23 or info.get('reason')
+            or not isinstance(before, list) or len(before) != 23 or any(type(v) is not int for v in before)):
+        skip(info.get('reason') or '装备列表必须包含 23 个有效的整数编号')
+        return result, 0
+    slots = {s['index']: s for s in info['slots']}
+    for index, (old, iid) in enumerate(zip(original, items)):
+        if type(iid) is int and iid in (old, before[index]):
             continue
-        item = _items.get(iid)
-        if not item or item['unsupported']:
-            raise ValueError(f'未知或暂不支持的装备编号 {iid}')
-        if (item['type'] not in valid.get(index, ())
-                or iid in info['blocked'] and iid != info['items'][index]):
-            raise ValueError(f'装备位置或身体条件不符 ({item["name"]})')
-        if index < 8:
-            hands += 2 if item['type'] == '2-h wpn' else 1
-    if hands > sum(index < 8 for index in valid):
-        raise ValueError('手部位置不足, 双手物品需要两个空位')
-    check_unique([(None, items)])
-    return (sum(_items[i]['hp'] for i in items if i)
-            - sum(_items[i]['hp'] for i in info['items'] if i))
+        slot = slots.get(index)
+        if before[index] != old:
+            skip(f'装备格 {index + 1} 已改变, 保留新来源中的值 {old}')
+        elif not slot or slot.get('locked'):
+            skip(f'装备格 {index + 1} 无法核实, 保留原值 {old}')
+        elif type(iid) is not int or (iid and (iid not in _items or _items[iid]['unsupported'])):
+            skip(f'装备格 {index + 1} 的新物品无法核实, 保留原值 {old}')
+        elif iid and (_items[iid]['type'] not in slot['types'] or iid in info['blocked']):
+            skip(f'装备格 {index + 1} 的位置或身体条件不符 ({_items[iid]["name"]}), 保留原值 {old}')
+        else:
+            result[index] = iid
+
+    def hands(gear):
+        return sum(2 if _items.get(i, {}).get('type') == '2-h wpn' else 1 for i in gear[:8] if i)
+
+    capacity = sum(s['index'] < 8 and bool(s['types']) for s in info['slots'])
+    # Restoring one slot can change hand occupancy or restore an artifact
+    # moved to another slot. Each pass undoes at least one pending change.
+    while True:
+        if hands(result) > max(capacity, hands(original)):
+            skip('手部位置不足, 保留原有手部装备')
+            result[:8] = original[:8]
+        for index, iid in enumerate(result):
+            if (iid != original[index] and _items.get(iid, {}).get('level') in (9, 13, 15)
+                    and result.count(iid) > max(1, original.count(iid))):
+                skip(f'唯一神器不能重复装备 ({_items[iid]["name"]}), 恢复装备格 {index + 1}')
+                result[index] = original[index]
+                break
+        else:
+            break
+    delta = sum(_items.get(new, {}).get('hp', 0) - _items.get(old, {}).get('hp', 0)
+                for old, new in zip(original, result) if old != new)
+    return result, delta
+
+
+def validate(kind, tail, items):
+    """Strict editor check. The bonus changes maximum HP, not current HP."""
+    return resolve(kind, tail, items)[1]
+
+
+def write_changes(buf, pos, entry):
+    """Keep untouched signed words, including -1 (shown as an empty slot)."""
+    for index, (old, new) in enumerate(zip(entry['original'], entry['items'], strict=True)):
+        if new != old:
+            struct.pack_into('<h', buf, pos + 2 * index, new)
+
+
+def pixie_shoes(tail):
+    """A known positive source of Luck. Other sources can survive a removal."""
+    return not _items[298]['unsupported'] and struct.unpack_from('<h', tail, 32)[0] == 298
