@@ -212,6 +212,47 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             archive.resolve(self.library, "../invalid")
 
+    def test_split_map_reimport_fills_surface_without_replacing_saved_caves(self):
+        def reference(name, first, last):
+            filename = bytes(c ^ 79 for c in name.encode() + b"\0")
+            return b"O" + filename + struct.pack("<BII", 3, first, last)
+
+        def pair(folder, stem, content):
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / (stem + ".map")
+            path.write_text(f'#imagefile "{stem}.d6m"\n', encoding="utf8")
+            path.with_suffix(".d6m").write_bytes(content)
+            return path
+
+        self.source.write_bytes(turn(reference("surface.d6m", 1, 140), reference("__under_test.d6m", 141, 234)))
+        caves = pair(self.source.parent, "__under_test", b"caves")
+        local = self.root / "user-maps"
+        workshop = self.root / "workshop"
+        engine = self.root / "game" / "Dominions6.exe"
+        # A shorter filename must never bind to the suffix of the underground plane.
+        pair(self.source.parent, "test", b"unrelated")
+        with patch.object(backend.config, "maps_dir", return_value=local), \
+                patch.object(backend.config, "workshop_dir", return_value=workshop) as locate, \
+                patch.object(backend, "source_mods", return_value=[]):
+            first = self.capture(engine=engine)
+            self.assertEqual([p["first"] for p in first["planes"]], [141])
+            pair(workshop / "123", "__under_test", b"other")
+            surface = pair(workshop / "123", "surface", b"surface")
+            found = backend.map_assets(self.source.parent, self.source.read_bytes(), engine)
+            locate.assert_called_with(engine.parent)
+            self.assertEqual([Path(p["map"]) for p in found], [surface, caves])
+            self.assertEqual([(p["first"], p["last"]) for p in found], [(1, 140), (141, 234)])
+            original = pair(local / "surface", "surface", b"personal")
+            caves.with_suffix(".d6m").write_bytes(b"changed after capture")
+            again = self.capture(engine=engine)
+            self.assertEqual(again["id"], first["id"])
+            frozen = archive.resolve(self.library, first["id"])
+            assets = backend.map_assets(frozen.parent, frozen.read_bytes(), engine)
+            self.assertEqual([Path(p["image"]).read_bytes() for p in assets], [b"personal", b"caves"])
+            stage = self.root / "staged"
+            backend.stage_source(self.source, stage, use_orders=False, engine=engine)
+            self.assertEqual({p.name for p in stage.iterdir()}, {self.source.name, original.name, caves.name})
+
     def test_dependencies_deduplicate_and_reopen_after_move(self):
         maps = [self.source.parent / name for name in ("test.map", "test.d6m")]
         for path in maps:

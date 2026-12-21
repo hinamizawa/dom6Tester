@@ -136,7 +136,13 @@ def view_commander(raw, uid, filename, script):
     """Use the same binding for spell, equipment and gem operations."""
     if script is None:
         return build._checked_trn_com(raw, uid)
-    # The generated .2h can still use the original arena god's name.
+    if filename.endswith(".2h"):
+        from . import binary_records
+        table = binary_records.pending_orders(raw)
+        if table is not None:
+            record = table.commander(raw, uid)
+            return record if record and record["name"] == script.name else None
+    # A legacy template can still use the original arena god's name.
     name = script.orders_name if filename.endswith(".2h") else script.name
     return pretenders.named_commander(raw, name, uid) if name else None
 

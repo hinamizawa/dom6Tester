@@ -905,7 +905,7 @@ function request() {
   return body;
 }
 
-function drawWarnings(panel, title, messages) {
+function drawMessages(panel, title, messages) {
   panel.hidden = !messages.length;
   if (panel.hidden) panel.open = false;
   panel.querySelector("summary").textContent = title;
@@ -996,7 +996,9 @@ function drawResults(rows, nations, itemNames, batch = "") {
       trials.length <= 6 ? `第 ${trials.join("、")} 场` : `第 ${trials.slice(0, 3).join("、")} 等 ${trials.length} 场`;
     return label + " · " + message;
   });
-  drawWarnings(id("batch-warnings"), title + "。查看原因", messages);
+  const notes = [...new Set(rows.flatMap(row => row.source_notes ?? []))];
+  drawMessages(id("batch-source-notes"), `来源与估算说明 · ${notes.length} 条`, notes);
+  drawMessages(id("batch-warnings"), title + "。查看原因", messages);
 }
 
 function cells(row, values, heading = false) {
@@ -1096,7 +1098,8 @@ async function showBattle(result, nations, index, itemNames, batch = "") {
   activeBattle = battle;
   id("battle-title").textContent = `第 ${index} 场 · ${nations[result.winner] ?? result.winner} 胜`;
   const warnings = result.warnings || [];
-  drawWarnings(id("battle-warnings"), `回放警告 ${warnings.length} 条 · 本场已计入统计`, warnings);
+  drawMessages(id("battle-source-notes"), "本场来源与估算说明", result.source_notes ?? []);
+  drawMessages(id("battle-warnings"), `回放警告 ${warnings.length} 条 · 本场已计入统计`, warnings);
   id("battle-warnings").open = Boolean(warnings.length);
   id("download-log").hidden = result.available_log === false;
   id("download-log").href = battleLogURL(result, batch);

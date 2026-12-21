@@ -77,6 +77,12 @@ def read_turn(path: Path) -> bytes:
     return data
 
 
+def order_warnings(text: str):
+    """A rejected national snapshot is relevant even when the turn advances."""
+    for nation, code in re.findall(r"failed reading 2h file from (\d+), error (-?\d+)", text, re.I):
+        yield f"引擎未读取国家 {nation} 的测试局命令 (错误 {code}), 请核对实际参战记录."
+
+
 def host_failure(text: str) -> str | None:
     """Keep the engine's world-load diagnostic even if the log also has a hostack."""
     error = re.search(r"^[ \t]*(getfather: bad (?:\d+|muh|hde|CHECK))[ \t]*\r?$", text, re.MULTILINE)

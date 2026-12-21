@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 import struct
 
 from . import binary_records, gamedata, trn_parse, unit_state
-from .trial_errors import notice
+from .trial_errors import notice, source_note
 
 
 def _anonymous(kind, index, leader, province, nation):
@@ -94,6 +94,15 @@ def reconstruct(raw, report, nation, province, phase, snapshots, first):
                 unidentified += 1
                 details.append(_anonymous(kind, first + len(details) + 1, leader, province, nation))
     if unidentified or borrowed:
-        notice(f'{label} 战后有 {unidentified} 名单位缺少当前状态, 使用基础值. '
-               f'按战报保留 {anonymous} 名身份不明的指挥官, {borrowed} 名指挥官沿用开战装备与命令.')
+        details_text = []
+        if unidentified:
+            details_text.append(f'{unidentified} 名单位缺少当前状态, 使用基础值')
+        if anonymous:
+            details_text.append(f'按战报保留 {anonymous} 名身份不明的指挥官')
+        if borrowed:
+            details_text.append(f'{borrowed} 名指挥官沿用开战装备与命令')
+        # An anonymous commander lacks a reliable script. A known survivor
+        # with only opening evidence is an explicit after-battle estimate.
+        record = notice if anonymous else source_note
+        record(f'{label} 战后重建. ' + '. '.join(details_text) + '.')
     return details

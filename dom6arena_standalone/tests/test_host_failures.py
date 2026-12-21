@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from dom6arena import arena_build as arena, runner
+from dom6arena import arena_build as arena, prebattle_orders, runner
+from dom6arena.trial_errors import collect_notices
 
 
 REJECTED = "hostack 2 (0 'Arena')\r\nNågot gick fel!\r\ngetfather: bad 4485\r\n"
@@ -58,7 +59,7 @@ class HostFailureTests(unittest.TestCase):
                 if reinforce and len(builds) == 1:
                     world(reinforce)
                 log = logs[len(builds) - 1]
-                if log == ACCEPTED:
+                if log.endswith(ACCEPTED):
                     for nation in (14, 12):
                         (save / (arena.gamedata.nations()[nation].file_name_base + '.trn')).write_bytes(b'turn')
                 return log, False
@@ -68,16 +69,27 @@ class HostFailureTests(unittest.TestCase):
                     patch.object(arena.config, 'save_dir', return_value=save), \
                     patch.object(arena.saveedit, 'province_composition', return_value=[]), \
                     patch.object(arena.newgame, 'host_once', host), \
+                    patch.object(prebattle_orders, 'for_host', return_value=True) as orders, \
                     patch.object(arena.assumptions, 'finalize') as finalize, \
                     patch.object(arena.trn_parse, 'province_units', return_value=[]) as read:
                 result = arena.main(path, attempts=len(logs), staged=staged)
             for rejected in builds[:-1]:
                 rejected['patch_turn_files'].assert_not_called()
             self.assertIs(result, builds[-1])
+            self.assertEqual([call.kwargs.get('staged_army', False) for call in orders.call_args_list],
+                             [True] * len(builds) + [False])
             result['patch_turn_files'].assert_called_once()
             finalize.assert_called_once_with(save, result, warn=result['warnings'].append if staged else arena.notice)
             self.assertEqual(read.call_count, 2)
             return result, output.getvalue()
+
+    def test_rejected_synthetic_order_warns_without_replacing_the_battle(self):
+        with collect_notices() as warnings:
+            result, _ = self.run_preparation(['failed reading 2h file from 14, error -2\n' + ACCEPTED], staged=True)
+        self.assertNotIn('preparation_retries', result)
+        message, = warnings
+        self.assertIn('14', message)
+        self.assertIn('-2', message)
 
     def test_rebuild_before_reading_missing_turns(self):
         result, output = self.run_preparation([REJECTED, ACCEPTED])

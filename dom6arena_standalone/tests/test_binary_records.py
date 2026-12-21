@@ -65,6 +65,45 @@ def pick(nation=0, phase='before', **kwargs):
 
 
 class BinaryTests(unittest.TestCase):
+    def test_first_host_takes_whole_staged_army_and_uses_transplanted_name(self):
+        from dom6arena import prebattle_orders
+        leader = body(1, origin=65534)
+        soldier = body(2, 749, origin=65534, squad=17)
+        orders = command(1, 'Barana', groups=[17], item=-291)
+        world = (leader + soldier + body(3, 0) + b''.join(body(k, nation=6) for k in range(4, 13))
+                 + command(4, 'Other') + orders + bytes(12))
+        result = bytearray()
+        prebattle_orders._world_army(world, 67, result)
+        self.assertEqual(result, leader + soldier + END + orders + END)
+        data = orders_file([leader, soldier], [orders])
+        script = battle_scripts.Script('Barana', 'Template', ())
+        record = battle_scripts.view_commander(data, 1, 'test.2h', script)
+        self.assertEqual(record['slots'][0], 17)
+        self.assertEqual(build._items_of(record['tail'])[16], -291)
+        self.assertIsNone(battle_scripts.view_commander(data, 2, 'test.2h', script))
+        with self.assertRaises(ValueError):
+            prebattle_orders._world_army(b'invalid', 67, bytearray())
+
+    def test_host_order_rejection_is_visible_and_unmarked_files_are_safe(self):
+        import tempfile
+        from dom6arena import prebattle_orders, runner
+        log = ("failed reading 2h file from 67, error -2\nfailed reading 2h file from 6, error 0\n"
+               "failed to resist spell\nhostack 1")
+        messages = list(runner.order_warnings(log))
+        self.assertEqual(len(messages), 2)
+        self.assertIn('67', messages[0])
+        self.assertIn('-2', messages[0])
+        self.assertIn('错误 0', messages[1])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'ftherlnd').write_bytes(turn())
+            primary = root / 'test.2h'
+            primary.write_bytes(b'unchanged')
+            issues = []
+            self.assertFalse(prebattle_orders.for_host(root, 67, 6, warn=issues.append, staged_army=True))
+            self.assertIn('Unrecognized', issues[0])
+            self.assertEqual(primary.read_bytes(), b'unchanged')
+
     def test_gem_preference_follows_the_bound_commander_not_inventory_or_other_flags(self):
         choice = dict(kind='own', nation=67, province=3)
         for enabled in (True, False):
@@ -297,9 +336,11 @@ class BinaryTests(unittest.TestCase):
             self.assertEqual(build.incarnate_bless_mode(side, before, rec), 'active')
             pick['phase'] = 'after'
             current, rec = build._army_design(data, 67, side, [dict(source_index=0)], lambda p: data)
-            with collect_notices() as warnings:
+            notes = {}
+            with collect_notices(notes=notes) as warnings:
                 self.assertEqual(build.incarnate_bless_mode(side, current, rec), 'inactive')
-            self.assertTrue(any('已死亡' in s for s in warnings))
+            self.assertFalse(warnings)
+            self.assertTrue(any('已死亡' in s for s in notes))
 
     def test_custom_reinforcements_add_only_the_requested_roles(self):
         side = dict(nation=67, extra_units=[dict(id=33, count=30, as_commander=False),
@@ -315,11 +356,13 @@ class BinaryTests(unittest.TestCase):
             self.assertEqual(side['incarnate_bless'], 'source')
             self.assertIs(side['gear_hp'], False)
             self.assertIs(cfg['web_defaults'][name]['gear_hp'], False)
-            with collect_notices() as warnings:
+            notes = {}
+            with collect_notices(notes=notes) as warnings:
                 mode = build.incarnate_bless_mode(side, struct.pack('<i', 2),
                                                   dict(vals=[88], title_end=0, nation=67))
             self.assertEqual(mode, 'inactive')
-            self.assertTrue(any('囚禁' in message for message in warnings))
+            self.assertFalse(warnings)
+            self.assertTrue(any('囚禁' in message for message in notes))
 
     def test_saved_and_plain_provinces_keep_guard_company_and_unassigned_troops(self):
         god = bytearray(body(1, 158))
@@ -371,9 +414,11 @@ class BinaryTests(unittest.TestCase):
         primary = inputs[Path('late.trn')]
         selected = [dict(source_index=0)]
         data, rec = build._army_design(primary, 67, side, selected, inputs.__getitem__)
-        with collect_notices() as warnings:
+        notes = {}
+        with collect_notices(notes=notes) as warnings:
             self.assertEqual(build.incarnate_bless_mode(side, data, rec), 'inactive')
-        self.assertTrue(any('囚禁' in s for s in warnings))
+        self.assertFalse(warnings)
+        self.assertTrue(any('囚禁' in s for s in notes))
         self.assertEqual(build.incarnate_bless_mode(dict(incarnate_bless='active'), data, rec), 'active')
         self.assertEqual(build.incarnate_bless_mode(dict(force_incarnate_bless=False)), 'inactive')
         record = data[rec['pos']:rec['end']]
@@ -521,6 +566,14 @@ class BinaryTests(unittest.TestCase):
         self.assertIn('报告约 5 人', message)
         self.assertIn('按兵种估计 4 人', message)
         self.assertNotIn('0 名', message)
+        notes = {}
+        scout = trn_parse.ScoutReport([(18, 4)], total=4)
+        with patch.object(trn_parse, 'scout_report', return_value=scout), collect_notices(notes=notes) as warnings:
+            for _ in range(2):
+                self.assertIsNone(battle_roster.source_reference(side, lambda p: turn(), turn()))
+        self.assertFalse(warnings)
+        note, = notes
+        self.assertIn('报告约 4 人', note)
 
     def test_paired_actions_keep_turn_paths_and_hero_even_if_order_copy_is_stale(self):
         # The current body has Nature 6, even if a stale copy says 7.
@@ -655,12 +708,29 @@ class BinaryTests(unittest.TestCase):
         tail = bytearray(leader['com']['tail'])
         self.assertTrue(build._com_tail_ok(tail))
         struct.pack_into('<hh', tail, 0, -1, -2000)
-        with collect_notices() as messages:
+        notes = {}
+        with collect_notices(notes=notes) as messages:
             build._sanitize_items(tail, 'leader')
         self.assertEqual(build._items_of(tail)[:2], [0, 0])
         self.assertEqual(build._items_of(tail)[16], -297)
         self.assertEqual(battle_scripts.slots(tail)[:2], (928, 245))
-        self.assertEqual(len(messages), 2)
+        warning, = messages
+        self.assertIn('-2000', warning)
+        self.assertNotIn('-297', warning)
+        note, = notes
+        self.assertIn('-297', note)
+
+    def test_known_survivor_estimate_is_disclosed_once(self):
+        raw = turn() + report([body(1)], [command(1, 'Survivor')], (0, 447, 0, 1), (1, 447, 0, 1))
+        notes = {}
+        with collect_notices(notes=notes) as warnings:
+            row, = roster.records(raw, pick(67, 'after'))
+        self.assertEqual(row['uid'], 1)
+        self.assertFalse(warnings)
+        note, = notes
+        self.assertIn('1 名单位缺少当前状态', note)
+        self.assertIn('1 名指挥官沿用开战装备与命令', note)
+        self.assertNotIn('0 名', note)
 
     def test_survivor_roles_without_invented_identities(self):
         raw = turn() + report([body(j, 1912 if j < 2 else 18, nation=0) for j in range(55)],

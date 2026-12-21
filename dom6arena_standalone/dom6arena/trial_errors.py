@@ -7,6 +7,7 @@ import sys
 
 
 _notices = ContextVar("import_notices", default=None)
+_source_notes = ContextVar("source_notes", default=None)
 
 
 def notice(message):
@@ -18,13 +19,24 @@ def notice(message):
         target.setdefault(message, None)
 
 
+def source_note(message):
+    """Describe the selected evidence without marking a verified trial as suspect."""
+    target = _source_notes.get()
+    if target is not None:
+        target.setdefault(message, None)
+    elif _notices.get() is None:
+        print(f"INFO: {message}", file=sys.stderr)
+
+
 @contextmanager
-def collect_notices():
+def collect_notices(*, notes=None):
     messages = {}
     token = _notices.set(messages)
+    note_token = _source_notes.set(notes)
     try:
         yield messages
     finally:
+        _source_notes.reset(note_token)
         _notices.reset(token)
 
 

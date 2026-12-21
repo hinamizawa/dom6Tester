@@ -4,7 +4,7 @@ from collections import Counter
 import struct
 
 from . import binary_records, gamedata, generated, savecrc, trn_parse
-from .trial_errors import TrialError, notice
+from .trial_errors import TrialError, notice, source_note
 
 
 def source_reference(side, read_turn, primary, orders=None):
@@ -48,11 +48,12 @@ def _source_reference(side, read_turn, primary, orders):
             if direct != known:
                 notice(f"省 {pick['province']} 侦察中可识别单位与当前表不同, 请核对来源.")
             if known:
-                notice(f"省 {pick['province']} 侦察仅可独立核对 {len(known)} 名已知单位, 估计部分以实际参战为准.")
+                source_note(f"省 {pick['province']} 侦察仅可独立核对 {len(known)} 名已知单位, 估计部分以实际参战为准.")
             else:
                 total = trn_parse.scout_report(raw, pick["province"]).total
                 headline = f"报告约 {total} 人, " if total is not None else ""
-                notice(f"省 {pick['province']} 国家 {nation} 的驻军只有侦察估计, 无逐人记录可核对. "
+                report = notice if total is not None and total != len(observed) else source_note
+                report(f"省 {pick['province']} 国家 {nation} 的驻军只有侦察估计, 无逐人记录可核对. "
                        f"{headline}按兵种估计 {len(observed)} 人 (调整和筛选前, 不含省防).")
             return None
         paired = orders if pick.get('file_index', 0) == 0 and raw == primary else None

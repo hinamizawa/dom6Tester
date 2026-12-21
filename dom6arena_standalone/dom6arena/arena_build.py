@@ -41,7 +41,7 @@ if __package__ in (None, ''):
 from . import (assumptions, battlelog, blesses, combined, config, defense, gamedata, generated, moddata, newgame,
                research, runner, savecrc, saveedit, trn_parse, turn_archive, unit_state)
 from . import binary_records, orders as pending, personal_effects, report_army
-from .trial_errors import PreparationFailure, TrialError, notice
+from .trial_errors import PreparationFailure, TrialError, notice, source_note
 
 XOR = 0x4F
 STRIDE = saveedit.UNIT_TABLE_STRIDE
@@ -308,7 +308,7 @@ def incarnate_bless_mode(side: dict, raw=None, design=None, selected=None) -> st
     if not status or side.get('_pretender') or any(r.get('real_god') for r in selected or ()):
         notice(f'国家 {design["nation"]} 神明状态 {state} 与出战记录冲突或无法确认, 保留所选祝福.')
         return 'active'
-    notice(f'国家 {design["nation"]} 的来源神明{status}, 本场仅停用需神明苏醒并存活的祝福.')
+    source_note(f'国家 {design["nation"]} 的来源神明{status}, 本场仅停用需神明苏醒并存活的祝福.')
     return 'inactive'
 
 
@@ -1016,7 +1016,7 @@ def _com_tail_ok(tail: bytes) -> bool:
     return all(_allowed_spell_slot(v) for v in struct.unpack_from('<5H', tail, T_SPELL_SCRIPTS))
 
 
-def _sanitize_items(tail: bytearray, who: str) -> bytearray:
+def _sanitize_items(tail: bytearray, who: str, *, source_name: str = '') -> bytearray:
     """Zero equipment ids the arena's item table does not define.
 
     A stale .trn/.2h slot can hold an id past the last real item (the host
@@ -1034,7 +1034,8 @@ def _sanitize_items(tail: bytearray, who: str) -> bytearray:
             if iid != -1:
                 cleared.append(iid)
         elif iid < 0:
-            notice(f'{who} 装备格 {off // 2 + 1} 保留原始有符号值 {iid}, 未推断其效果.')
+            # Arena commander numbers can change between identical trials.
+            source_note(f'{source_name or who} 装备格 {off // 2 + 1} 保留原始有符号值 {iid}, 未推断其效果.')
     if cleared:
         notice(f'{who} 已清除无法使用的物品 {cleared}, 保留其余装备与命令.')
     return tail
@@ -1116,7 +1117,7 @@ def _com_record(comid: int, name: str, uid: int, squads: list[int],
         body[T_ORDER] = 0
     if not keep_layout and squads and len(body) >= COM_TAIL:
         body[T_SQUAD_LAYOUT:COM_TAIL] = bytes(COM_TAIL - T_SQUAD_LAYOUT)
-    _sanitize_items(body, f'com {comid} ({name})')
+    _sanitize_items(body, f'com {comid} ({name})', source_name=name)
     return (struct.pack('<I', comid) + _enc(name) + b'\x4f'
             + struct.pack('<I', uid) + struct.pack('<5I', *slots) + bytes(body))
 
@@ -2619,6 +2620,11 @@ def _ensure_arena(game: str, era: int, player_nation: gamedata.Nation,
                 raise ValueError(f'arena deployment province {location} is missing from the surface map')
         pd = defense.level(battlefield.get('pd', 0))
         map_text += f'\n#setland {province}\n'
+        # Random sites on the disposable battlefield can add PD troops
+        # (e.g. Horses Vale) even with --magicsites 0. Leave authored maps alone.
+        bundled = config.RESOURCES_DIR / 'maps/ww21duel/ww21duel.map'
+        if map_name == 'ww21duel' and bundled.is_file() and source.read_bytes() == bundled.read_bytes():
+            map_text += '#killfeatures\n'
         # #owner takes a single nation id for the active province. Without
         # this declaration troops lacking a commander can retreat at setup.
         if 'pd' in battlefield:
@@ -6774,8 +6780,13 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
                                                      result.get('placeholder_gods', {}).get(nation))
                 if check is not None:
                     result['source_check'][side] = check
+        from . import prebattle_orders
+        nations = result['player_nation'], result['enemy_nation']
+        prebattle_orders.for_host(save, *nations, staged_army=True, warn=notice)
         log, over = newgame.host_once(result['game'], timeout=180.0,
                                       mods=result['mods'] if profiles else cfg.get('mods') or [])
+        for message in runner.order_warnings(log):
+            notice(message)
         print('game_over:', over)
         for line in log.splitlines():
             s = line.strip()
@@ -6848,6 +6859,8 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         from . import battle_scripts
         plans = result.get('bound_scripts', {})
         battle_scripts.apply_overrides(plans, result.get('participants', {}), result.get('assumptions', {}))
+        generated.mark(save)
+        result['synthetic_orders'] = prebattle_orders.for_host(save, *nations, warn=warn)
         battle_scripts.verify_prepared(save, plans, warn=warn)
         unit_state.verify_prepared(save, result.get('expected_units'), result.get('participants', {}), warn=warn)
         # The Web worker records the actual research and any differences.
@@ -6869,7 +6882,6 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
             print(f'  nation {nat_id} province {prov}: {len(seen)} units')
         if preparation_retries:
             result['preparation_retries'] = preparation_retries
-        generated.mark(save)
         return result
     raise ValueError('attempts must be positive')
 

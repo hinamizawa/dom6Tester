@@ -1,8 +1,9 @@
 # Adapted from TerwalEast/dom6tester (230f88a), with local format and staging checks.
-"""Write unchanged local orders from *finished* format-641 arena turns.
+"""Write local orders for each host of an isolated format-641 arena.
 
 A .2h contains a national snapshot, even when the player gave no new orders.
-Use the final .trn records verbatim, including the restored spell slots.
+Use the staged world before the first host (the starter turns still contain
+the original armies), then the finished turns with restored spell slots.
 Never use a source game's orders or write into the source folder.
 """
 from __future__ import annotations
@@ -12,7 +13,7 @@ import struct
 from pathlib import Path
 
 from . import arena_build as build_records
-from . import research, savecrc, trn_parse
+from . import generated, research, savecrc, trn_parse
 
 _END = research.VECTOR_END
 _TABLE = _END + bytes(4) + b"\x02\x31"
@@ -93,7 +94,34 @@ def _army(turn, nation, pos, limit, out):
     out.extend(_END)
 
 
-def build(turn: bytes, name: str) -> bytes:
+def _world_army(world, nation, out):
+    """Copy whole staged rows, including squad links and signed equipment."""
+    table = build_records._ftherlnd_unit_table(world)
+    if table is None or table[1] != trn_parse.TRN_STRIDE:
+        raise ValueError("无法确认测试局的部队表")
+    base, stride, count = table
+    commanders = {}
+    for uid in range(1, count + 1):
+        pos = base + (uid - 1) * stride
+        if (struct.unpack_from("<H", world, pos + 64)[0] != nation
+                or not struct.unpack_from("<H", world, pos + 32)[0]):
+            continue
+        if _u32(world, pos) != uid:
+            raise ValueError(f"测试局单位序号不符 #{uid}")
+        out.extend(world[pos:pos + stride])
+        record = build_records._find_com(world, *table, uid)
+        if record:
+            cid, start, body = record[:3]
+            if cid in commanders:
+                raise ValueError(f"测试局指挥官序号重复 #{cid}")
+            commanders[cid] = world[start:body + build_records.COM_BODY]
+    out.extend(_END)
+    for cid in sorted(commanders):
+        out.extend(commanders[cid])
+    out.extend(_END)
+
+
+def build(turn: bytes, name: str, *, world=None) -> bytes:
     record = research.find_turn_research(turn)
     nation = research.file_nation(turn)
     header = _after_name(turn, 38, record.start)
@@ -106,7 +134,10 @@ def build(turn: bytes, name: str) -> bytes:
     out.extend(turn[header:header + 10])
     nations = _lands(turn, nation, header + 10, record.start, out)
     units = _national_state(turn, nations, record, out)
-    _army(turn, nation, units, record.start, out)
+    if world is None:
+        _army(turn, nation, units, record.start, out)
+    else:
+        _world_army(world, nation, out)
     # No additional orders or messages. Reserve the last two bytes for CRC.
     out.extend(_END + b"\x00\x02\x31\x00\x00" + bytes(2))
     return savecrc.fix(bytes(out))
@@ -118,8 +149,10 @@ def _matches(turn, orders):
             and savecrc.fix(orders) == orders)
 
 
-def ensure_prebattle(folder: Path, row: dict, *, fresh=False):
+def ensure_prebattle(folder: Path, row: dict, *, fresh=False, staged_army=False):
     """Prepare both sides in an unpublished worker or export directory."""
+    if fresh or staged_army:
+        generated.require_save(folder)
     world = (folder / "ftherlnd").read_bytes()
     if len(world) < 38 or _u32(world, 14) != row["turn"]:
         raise ValueError("原档回合已经改变，请选择另一份战前存档")
@@ -139,7 +172,7 @@ def ensure_prebattle(folder: Path, row: dict, *, fresh=False):
         old = target.read_bytes() if target.exists() else None
         try:
             if fresh or old is None or (old[14:18] == bytes(4) and old.startswith(_TEMPLATE, 38)):
-                orders = build(turn, folder.name)
+                orders = build(turn, folder.name, world=world if staged_army else None)
             elif _matches(turn, old):
                 # Preserve manual changes when exporting under another name.
                 end = _after_name(old, 38, len(old) - 2)
@@ -156,3 +189,16 @@ def ensure_prebattle(folder: Path, row: dict, *, fresh=False):
         raise ValueError("战前存档缺少一方的回合文件")
     for target, orders in pending.items():
         target.write_bytes(orders)
+
+
+def for_host(folder, player, enemy, *, warn, staged_army=False):
+    """Refresh only generated saves. Keep a runnable world on an order error."""
+    try:
+        with (folder / "ftherlnd").open("rb") as handle:
+            turn = _u32(handle.read(18), 14)
+        row = dict(player=player, enemy=enemy, turn=turn)
+        ensure_prebattle(folder, row, fresh=True, staged_army=staged_army)
+    except (OSError, ValueError, struct.error) as exc:
+        warn(f"未能为双方生成测试局命令, 请核对实际部队 ({exc})")
+        return False
+    return True

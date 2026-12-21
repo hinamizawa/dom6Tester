@@ -29,6 +29,7 @@ from .trial_errors import REJECTED_TRIAL, BatchStopped, PreparationFailure, Retr
 TERRAINS = ("plains", "forest", "mountains", "swamp", "waste", "farm", "sea")
 EMPTY = 0xFFFFFFFF
 WORKSPACE = Path(__file__).resolve().parents[3]
+_MAP_NAMES = bytes(value ^ arena_build.XOR for value in range(256))
 
 
 def slot_guard():
@@ -119,17 +120,39 @@ def stage_mods(raw, root, destination, engine, *, turn=None):
     return entries + ["OneAge_EAMALA/OneAge_EAMALA.dm", "Debug6_normal_research.dm"]
 
 
-def map_assets(save, raw):
-    """Locate .map/.d6m pairs by the current turn's plane entries."""
+def map_references(raw):
+    """Read complete image names so test.d6m cannot match __under_test.d6m."""
+    references = {}
+    names = raw.translate(_MAP_NAMES)
+    for match in re.finditer(rb"\.d6m\x00", names, re.I):
+        end = match.end()
+        if end + 9 > len(raw):
+            continue
+        first, last = struct.unpack_from("<II", raw, end + 1)
+        if 0 < first <= last <= 65535:
+            start = names.rfind(b"\0", 0, match.start()) + 1
+            name = names[start:end - 1].decode("utf-8", errors="surrogateescape")
+            references[name] = first, last
+    return references
+
+
+def map_assets(save, raw, engine=None):
+    """Keep save-local maps first. Installed maps can supply other planes."""
     if turn_archive.archive_folder(save):
         path = turn_archive.resolve(save.parents[1], save.name)
         return turn_archive.archived_assets(path)[0]
     save_maps = save.parent.parent / "maps"
     local_maps = config.maps_dir()
-    for folder in dict.fromkeys((save, save_maps / save.name, save_maps, local_maps / save.name, local_maps)):
+    folders = [save, save_maps / save.name, save_maps, local_maps / save.name, local_maps]
+    with contextlib.suppress(FileNotFoundError):
+        folders.append(config.workshop_dir(engine.parent if engine else None))
+    references = map_references(raw)
+    planes = {}
+    for folder in dict.fromkeys(folders):
+        if not references or len(planes) == len(references):
+            break
         if not folder.is_dir():
             continue
-        planes = {}
         maps = sorted(folder.glob("*.map")) + sorted(folder.glob("*/*.map"))
         for path in maps:
             map_text = path.read_text(encoding="utf-8-sig", errors="surrogateescape")
@@ -137,22 +160,18 @@ def map_assets(save, raw):
             if not match:
                 continue
             name = match[1]
+            if name not in references:
+                continue
+            first, last = references[name]
             image = path.parent / Path(name).name
-            if image.suffix.lower() != ".d6m" or not image.is_file():
+            if first in planes or not image.is_file():
                 continue
-            encoded = bytes(value ^ 79 for value in name.encode("utf-8", errors="surrogateescape")) + b"O"
-            at = raw.find(encoded)
-            if at < 0 or at + len(encoded) + 9 > len(raw):
-                continue
-            first, last = struct.unpack_from("<II", raw, at + len(encoded) + 1)
-            if not 0 < first <= last <= 65535:
-                continue
-            planes.setdefault(first, {
+            planes[first] = {
                 "map": str(path), "image": str(image), "first": first, "last": last,
                 "title": "地表" if first == 1 else f"地下 / 位面 {first}–{last}",
-            })
-        if planes:
-            return [planes[first] for first in sorted(planes)]
+            }
+    if planes:
+        return [planes[first] for first in sorted(planes)]
     raise ValueError("找不到本回合引用的 .d6m 地图。请确认地图文件已下载到本机。")
 
 
@@ -224,7 +243,7 @@ def inspect(turn, engine=None, *, backup=None, expected=None):
     snapshot = {"turn": struct.unpack_from("<I", raw, 14)[0], "turn_hash": hashlib.sha256(raw).hexdigest(),
                 "nation": own, **research_overview(turn, raw, own, backup=backup)}
     try:
-        planes = map_assets(turn.parent, raw)
+        planes = map_assets(turn.parent, raw, engine)
         installed = turn_mods(turn, raw, engine)
     except (ValueError, OSError) as exc:
         # Research is self-contained. A partial signature is for history display
@@ -303,13 +322,13 @@ def paired_orders(turn, raw):
     return pending.paired_orders(turn, raw, read_orders)
 
 
-def stage_source(turn, target, *, use_orders=True, settings=None):
+def stage_source(turn, target, *, use_orders=True, settings=None, engine=None):
     raw = turn.read_bytes()
     orders, ignored = paired_orders(turn, raw) if use_orders else (None, False)
     if ignored and settings is not None:
         settings.update(use_orders=False, ignored_orders=True)
     files = {turn}
-    for plane in map_assets(turn.parent, raw):
+    for plane in map_assets(turn.parent, raw, engine):
         files.add(Path(plane["map"]))
     target.mkdir()
     fingerprints = {}
@@ -747,7 +766,8 @@ def worker(job, attempt):
     values = arena_parameters(request, name, data / "savedgames" / "Source", request["mods"], job)
     path = work / "arena.json"
     dump(path, values)
-    with collect_notices() as notices:
+    notes = {}
+    with collect_notices(notes=notes) as notices:
         prepared = arena_build.main(path, player_orders=orders, staged=True)
     save = config.save_dir(name)
     warnings = [*notices, *prepared.get("warnings", [])]
@@ -768,6 +788,8 @@ def worker(job, attempt):
     result = {"game": name, "research": levels, "mode": request["mode"],
               "player": prepared["player_nation"], "enemy": prepared["enemy_nation"],
               "turn": struct.unpack_from("<I", (save / "ftherlnd").read_bytes(), 14)[0]}
+    if notes:
+        result["source_notes"] = list(notes)
     if prepared.get("source_check"):
         result["source_check"] = prepared["source_check"]
     if "preparation_retries" in prepared:
@@ -779,15 +801,13 @@ def worker(job, attempt):
     field = values["arena"]["battlefield"]
     result["dominion"] = field["dominion"]
     result["conditions"] = field.get("conditions", {})
-    if request["mode"] == "prebattle":
-        from . import prebattle_orders
+    if prepared.get("synthetic_orders"):
+        result["synthetic_orders"] = True
         try:
-            prebattle_orders.ensure_prebattle(save, result, fresh=True)
-            result["synthetic_orders"] = True
             from . import unit_state
             unit_state.verify_orders(save, prepared.get("expected_units"), warn=warnings.append)
         except (OSError, ValueError, struct.error) as exc:
-            warnings.append(f"未能为双方生成战前命令, 请在测试局核对 ({exc})")
+            warnings.append(f"未能核对双方的战前命令, 请在测试局核对 ({exc})")
     if "pd" in field:
         result["pd"] = {"level": field["pd"], "defender": field["defender"]}
     if request["mode"] != "prebattle":
@@ -825,6 +845,7 @@ def worker(job, attempt):
             except OSError as exc:
                 warnings.append(f"详细日志不可用, 继续普通结算 ({exc})")
         log, _ = runner.host_turn(name, mods=prepared["mods"], journal=journal)
+        warnings.extend(runner.order_warnings(log))
         if failure := runner.host_failure(log):
             raise TrialError("host", f"游戏在战斗结算时出错 ({failure}), 本场未计入结果")
         hosted_turn = struct.unpack_from("<I", (save / "ftherlnd").read_bytes(), 14)[0]
@@ -937,12 +958,12 @@ def stage_inputs(req, turn, enemy, job, engine):
             continue
         target = job / directory
         digests.update(stage_source(path, target, use_orders=side == "player" and req.get("use_orders", True),
-                                    settings=req))
+                                    settings=req, engine=engine))
         expected = expected or req.get("archives", {}).get(str(path))
         if expected and expected != digests[str(path)]:
             raise ValueError("游戏回合在地图载入后有变化，请重新读取存档并确认部队选择。")
         raw = (target / path.name).read_bytes()
-        planes = map_assets(path.parent, raw)
+        planes = map_assets(path.parent, raw, engine)
         mods = turn_mods(path, raw, engine)
         signature = source_signature(raw, planes, mods)
         compatible_sources(req.setdefault("signature", signature), signature, opponents=side != "player")

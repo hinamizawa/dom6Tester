@@ -249,11 +249,14 @@ def _mod(root, dm, roots):
 def _dependencies(root, source, raw, engine, entry):
     from . import desktop_backend as backend
     problems = []
-    if not entry.get("planes"):
+    saved = {p["first"]: p for p in entry.get("planes", [])}
+    if not saved or any(first not in saved for first, _ in backend.map_references(raw).values()):
         try:
-            planes = backend.map_assets(source.parent, raw)
-            entry["planes"] = [dict(p, map=_map(root, Path(p["map"])), image=_map(root, Path(p["image"])))
-                               for p in planes]
+            # Reimport can fill a missing plane. Keep every previously pinned pair.
+            for p in backend.map_assets(source.parent, raw, engine):
+                if p["first"] not in saved:
+                    saved[p["first"]] = dict(p, map=_map(root, Path(p["map"])), image=_map(root, Path(p["image"])))
+            entry["planes"] = [saved[first] for first in sorted(saved)]
         except (ValueError, OSError) as exc:
             problems.append(str(exc))
     if "mods" not in entry:
