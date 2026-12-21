@@ -501,7 +501,7 @@
       <option value="gems">携带宝石或血奴</option>
       <option value="loose">未编队士兵</option>
       <option value="commander">指挥官</option>
-      <option value="edited">已调整装备或出战</option>
+      <option value="edited">已调整装备</option>
       <option value="troop">士兵</option>
       <option value="duplicate">重复单位</option>
       <option value="excluded">已排除</option>
@@ -521,16 +521,12 @@
   </div>
   <small id="roster-scope"></small>
   <small id="roster-circles" hidden></small>
-  <div id="roster-list" role="group" aria-label="勾选保留的单位"></div>
+  <div id="roster-list" role="group" aria-label="勾选参战单位"></div>
   <div class="bar" id="roster-pages" hidden>
     <button type="button" id="roster-prev">上一页</button>
     <span id="roster-page"></span>
     <button type="button" id="roster-next">下一页</button>
   </div>
-  <label id="roster-deploy-row" hidden>
-    <input type="checkbox" id="roster-deploy">
-    <span id="roster-deploy-label"></span>
-  </label>
   <div id="roster-note" class="hint"></div>
   <div class="bar roster-actions">
     <span id="roster-count" role="status"></span>
@@ -555,7 +551,6 @@
     </select>
   </div>
   <div id="gear-slots"></div>
-  <label id="gear-deploy-row"><input type="checkbox" id="gear-deploy"> 不带兵时也参加自动进攻</label>
   <div id="gear-note" class="hint" role="status"></div>
   <div class="bar gear-actions">
     <button type="button" id="gear-clear">全部卸下</button>
@@ -567,7 +562,6 @@
   <header class="bar battle-header"><h2 id="formation-title">战前布阵</h2><button id="close-formation" type="button">关闭</button></header>
   <p id="formation-status" role="status"></p>
   <div id="formation-view" hidden>
-    <label class="formation-filter"><input type="checkbox" id="field-only"> 仅显示自动结算时的出战部队</label>
     <div class="field-head"><strong id="left-army"></strong><strong id="right-army"></strong></div>
     <canvas id="formation-plot" aria-label="交战双方指挥官和小队的相对站位"></canvas>
     <div class="formation-key">● 指挥官　■ 小队　◎ 多支部队重叠</div>

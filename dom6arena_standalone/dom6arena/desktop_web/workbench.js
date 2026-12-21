@@ -80,9 +80,9 @@ const Workbench = (() => {
           b.uid == null && old.sourceId === pick.sourceId && old.turn === pick.turn);
     };
     pick.excluded = [...new Set([...pick.excluded, ...old.excluded.filter(same)])];
-    pick.deployTroops = (old.deployTroops ?? []).filter(same);
-    pick.adjustments = (old.adjustments ?? []).filter(a => same(a.key) && (!a.items ||
-      JSON.stringify(a.original) === JSON.stringify(pick.units.find(u => u.key === a.key).equipment?.items)));
+    const {adjustments, reset} = Strategy.refreshAdjustments(old, pick.units, same);
+    if (adjustments.length) pick.adjustments = adjustments;
+    return reset;
   }
   function setField(settings) {
     const conditions = settings.conditions ?? {};
@@ -120,7 +120,7 @@ const Workbench = (() => {
       " · 天平负值偏左, 正值偏右。";
   }
   function refresh() {
-    const signature = JSON.stringify([id("attacker").value, ...sides.map(k => armies[k].nation.value),
+    const signature = JSON.stringify([keepIds(), id("attacker").value, ...sides.map(k => armies[k].nation.value),
       ...sides.flatMap(k => selections[k].map(p => [p.sourceId, p.kind, p.province, p.seq, p.copy, p.phase]))]);
     if (signature === stamp) return;
     stamp = signature;
@@ -139,12 +139,10 @@ const Workbench = (() => {
     }
     sources.sort((a,b) => a.rank - b.rank);
     options(id("field-source"), [["auto","自动匹配"],["manual","手动设置"],...sources.map((s,i) => [i,s.label])]);
-    options(id("field-nation"), [["","使用下方归属"], ...Object.entries({...turns.player?.nations, ...turns.enemy?.nations})
+    const names = Object.assign({}, ...loadedTurns().map(source => source.nations));
+    options(id("field-nation"), [["","使用下方归属"], ...Object.entries(names)
       .filter(([n]) => Number(n) >= 5).map(([n,name]) => [n, name + " #" + n])]);
-    if (home && ![...id("field-nation").options].some(o => o.value === home)) {
-      id("field-nation").add(new Option("#"+home, home));
-    }
-    id("field-nation").value = home;
+    id("field-nation").value = names[home] ? home : "";
     if (mode === "manual") return manual();
     const index = selected ? sources.findIndex(s => s.reference === selected) : -1;
     if (index >= 0) id("field-source").value = String(index);

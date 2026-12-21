@@ -77,7 +77,7 @@ const Strategy = (() => {
     }).join(" · ");
   }
 
-  function projected(picks, known, god, primary, attack) {
+  function projected(picks, known, god) {
     const members = [];
     for (const pick of picks) {
       const active = pick.units.filter(u => {
@@ -85,13 +85,8 @@ const Strategy = (() => {
         const group = known.get(identity(u)) ?? known.get(u.uid);
         return group.winner === pick && !group.excluded && !sameGod(u, god);
       });
-      const leaders = new Set(active.filter(u => u.commander).map(u => u.key));
-      if (god && pick.kind !== "battle" && pick.sourceId === primary) leaders.add("u" + god.uid);
-      const formed = new Set(active.filter(u => !u.commander && leaders.has(u.leader)).map(u => u.leader));
       for (const unit of active) {
         const edit = pick.adjustments?.find(a => a.key === unit.key);
-        if (attack && unit.uid != null && (unit.commander ?
-          !formed.has(unit.key) && !edit?.deploy : !formed.has(unit.leader) && !pick.deployTroops?.includes(unit.key))) continue;
         members.push([unit, edit]);
       }
     }
@@ -118,12 +113,27 @@ const Strategy = (() => {
     return {edit:rest, reset};
   }
 
+  function refreshAdjustments(pick, units, same = () => true) {
+    const byKey = new Map(units.map(u => [u.key, u]));
+    const adjustments = [];
+    let reset = 0;
+    for (const edit of pick.adjustments ?? []) {
+      if (!edit.items) continue;
+      const unit = byKey.get(edit.key);
+      const gear = unit?.uid === edit.uid && same(edit.key) ? unit?.equipment : null;
+      const result = refreshGear(edit, gear);
+      reset += result.reset;
+      if (result.edit.items) adjustments.push(result.edit);
+    }
+    return {adjustments, reset};
+  }
+
   function reconcile(pick, next, follow) {
     const previous = new Map(pick.units.map(unit => [unit.key, unit]));
     const leaders = new Set(next.units.filter(u => u.commander).map(u => u.key));
     const excluded = new Set(pick.excluded);
     const seen = new Set();
-    let transfers = 0, reset = 0;
+    let transfers = 0;
     if (pick.province !== next.province || previous.size !== next.units.length) throw Error("部队来源有变化, 请重读回合");
     for (const unit of next.units) {
       const old = previous.get(unit.key);
@@ -138,13 +148,7 @@ const Strategy = (() => {
         }
       }
     }
-    const byKey = new Map(next.units.map(u => [u.key, u]));
-    const adjustments = [];
-    for (const edit of pick.adjustments ?? []) {
-      const result = refreshGear(edit, byKey.get(edit.key)?.equipment);
-      reset += result.reset;
-      if (result.edit.items || result.edit.deploy) adjustments.push(result.edit);
-    }
+    const {adjustments, reset} = refreshAdjustments(pick, next.units);
     const updated = {...pick, units: next.units, rosterHash: next.rosterHash, excluded: [...excluded]};
     if (adjustments.length) updated.adjustments = adjustments;
     else delete updated.adjustments;
@@ -172,7 +176,7 @@ const Strategy = (() => {
       return {...pick, excluded:[...excluded]};
     });
   }
-  return {identity, sameGod, orderLabel, groups, roles, roleText, circles, totals, projected, refreshGear, reconcile, refreshedPicks};
+  return {identity, sameGod, orderLabel, groups, roles, roleText, circles, totals, projected, refreshGear, refreshAdjustments, reconcile, refreshedPicks};
 })();
 
 if (typeof module !== "undefined") module.exports = Strategy;

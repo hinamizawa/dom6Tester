@@ -37,8 +37,7 @@ def describe_god(raw, nation, orders=None):
 
 def _intent(row, edit, god=False, *, gear_hp=False):
     if (not isinstance(edit, dict) or type(edit.get("uid")) is not int
-            or edit["uid"] != row["uid"] or not row["com"]
-            or type(edit.get("deploy", False)) is not bool):
+            or edit["uid"] != row["uid"] or not row["com"]):
         raise ValueError("无法确认所选指挥官, 请重新读取部队")
     kind, tail = row["id"], row["com"]["tail"]
     original = equipment.describe(kind, tail)["items"]
@@ -56,7 +55,7 @@ def _intent(row, edit, god=False, *, gear_hp=False):
         elif edit["items"] != original or not all(type(i) is int for i in edit["items"]):
             items, bonus = equipment.resolve(kind, tail, edit["items"], before=edit["original"], warn=skipped)
     return dict(source_uid=row["uid"], name=row["commander"], type=kind,
-                pretender=god, deploy=god or edit.get("deploy", False),
+                pretender=god, deploy=True,
                 original=original, items=items, gear_hp_bonus=bonus,
                 hp_delta=bonus if gear_hp is True else 0)
 
@@ -110,6 +109,8 @@ def apply_selection(rows, picks, side, primary, orders, *, read_turn=None):
             notice(f"来源 {i + 1} 的指挥官调整格式无效, 保留原装备和部署.")
             continue
         for edit in edits:
+            if isinstance(edit, dict) and "deploy" in edit and "items" not in edit:
+                continue  # An old deployment toggle is no longer a gear change.
             key = edit.get("key") if isinstance(edit, dict) else None
             row = selected.get((i, key)) if isinstance(key, str) else None
             if not row or "intent" in row or row.get("uid") is None:

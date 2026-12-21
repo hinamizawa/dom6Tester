@@ -34,6 +34,15 @@ def turn(*replays, nation=88, levels=ATLANTIS, number=37, game=b"Example"):
 
 
 class ResearchSources(unittest.TestCase):
+    def test_picker_uses_native_age_and_only_nations_seen_in_the_save(self):
+        snapshot = dict(nation=67, participants=[67, 6, 82], designs={14: {}})
+        land = {"1": dict(owner=4, observed={"75": 1}), "2": dict(owner=69)}
+        reports = {"3": [dict(attacker=100, defender=0)]}
+        self.assertEqual(desktop_backend.save_nations(snapshot, land, reports), {
+            "0": "Independents", "6": "EA Mekone", "14": "EA Pyrène",
+            "67": "MA Ind", "69": "MA T'ien Ch'i", "75": "MA C'tis", "100": "LA Man",
+        })
+
     def test_battle_assumptions_and_readback_are_warnings(self):
         side = dict(research=dict.fromkeys(research.ALIASES, 8))
         levels = dict.fromkeys(research.SCHOOLS, 8)
@@ -132,6 +141,7 @@ class ResearchSources(unittest.TestCase):
         self.assertEqual(snapshot["planes"], [])
         self.assertTrue(snapshot["map_error"])
         self.assertEqual(snapshot["participants"], [88])
+        self.assertEqual(snapshot["nations"], {"0": "Independents", "88": "MA Atlantis"})
         full = desktop_backend.replay_research(self.path, snapshot["turn_hash"])
         self.assertEqual(full["participants"], [6, 70, 88])
         self.assertEqual(full["research"][6]["levels"]["cons"], 6)

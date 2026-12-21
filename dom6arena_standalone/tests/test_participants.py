@@ -52,6 +52,14 @@ class ParticipantTests(unittest.TestCase):
         self.assertEqual(build._path_vector(raw, "Raven", 79)[0], 2)
         self.assertEqual(build._path_vector(raw, "Raven", 67)[0], 5)
 
+    def test_legacy_toggle_cannot_supersede_valid_gear(self):
+        row = leader()
+        picks = [dict(adjustments=[dict(key="u31", uid=31, deploy=True),
+                                   dict(key="u31", uid=31, deploy=None, original=[0] * 23, items=gear())])]
+        participants.apply_selection([row], picks, {}, None, None)
+        self.assertEqual(row["intent"]["items"], gear())
+        self.assertTrue(row["intent"]["deploy"])
+
     def test_selected_god_replaces_duplicate_and_keeps_same_name_commander(self):
         side = dict(nation=79, _pretender=dict(uid=31, nation=79))
         rows = [leader(), leader(44, 35)]
@@ -210,7 +218,7 @@ class ParticipantTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<I", raw, 173 + 28)[0], 6)
         self.assertEqual(struct.unpack_from("<I", raw, 346 + 28)[0], 0)
 
-    def test_solo_deploy_requires_a_real_commander_and_explicit_consent(self):
+    def test_selected_commander_attacks_alone_without_an_extra_flag(self):
         raw = bytearray(173)
         struct.pack_into("<H", raw, 36, 4)
         struct.pack_into("<H", raw, 64, 79)
@@ -219,13 +227,13 @@ class ParticipantTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(build, "_ftherlnd_unit_table", return_value=(0, 173, 1)):
             save = Path(tmp)
             (save / "ftherlnd").write_bytes(raw)
-            for placeholder, force in ((None, []), (1, [1]), (None, [2])):
+            for placeholder, force in ((1, []), (1, [1]), (None, [2])):
                 with self.assertRaises(ValueError):
                     backend.deploy(save, 79, 4, 3, placeholder, force)
                 self.assertEqual((save / "ftherlnd").read_bytes(), raw)
-            self.assertEqual(backend.deploy(save, 79, 4, 3, None, [1]), ({1}, 1, 0))
+            self.assertEqual(backend.deploy(save, 79, 4, 3, None), ({1}, 1, 0))
         com = leader()["com"]
-        self.assertEqual(deployment.placements([(251, com, None)], 0, 3, True)["held"], 1)
+        self.assertEqual(deployment.placements([(251, com, None)], 0, 3, True)["held"], 0)
         self.assertEqual(deployment.placements([(251, dict(com, deploy=True), None)], 0, 3, True)["held"], 0)
 
     def test_unchanged_opponent_cannot_wear_a_second_copy_of_an_artifact(self):

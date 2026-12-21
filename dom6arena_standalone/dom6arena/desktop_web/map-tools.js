@@ -75,11 +75,15 @@ layerMenu.addEventListener("keydown", event => {
   }
 });
 
+function mapModulo(value, period) {
+  const remainder = value % period;
+  return remainder < 0 ? remainder + period : remainder;
+}
+
 function provinceAt(x, y) {
   if (!plane) return null;
-  x = Math.floor((x - view.x) / view.scale);
-  y = Math.floor((y - view.y) / view.scale);
-  if (x < 0 || y < 0 || x >= plane.width || y >= plane.height) return null;
+  x = mapModulo(Math.floor((x - view.x) / view.scale), plane.width);
+  y = mapModulo(Math.floor((y - view.y) / view.scale), plane.height);
   const local = plane.pixels[y * plane.width + x];
   return local && local <= plane.anchors.length ? plane.first + local - 1 : null;
 }

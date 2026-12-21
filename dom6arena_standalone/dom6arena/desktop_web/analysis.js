@@ -118,7 +118,7 @@ const Analysis = (() => {
       fields[name + "出战调整"] = picks.flatMap(p => [
         ...(p.adjustments ?? []).map(edit => "#" + edit.uid + (edit.deploy ? " 单独出战" : "") +
           (edit.items ? " 装备 " + edit.items.filter(Boolean).join("/") : "")),
-        ...(p.deployTroops ?? []).map(key => "加派 " + key)
+        ...(Array.isArray(p.deployTroops) ? p.deployTroops : []).map(key => "加派 " + key)
       ]).join("\n") || "无";
       fields[name + "神明"] = army.pretender ? "#" + army.pretender.uid + " " + (army.pretender.items ?? []).filter(Boolean).join("/") : "未单独加入";
       fields[name + "科研"] = Object.keys(schools).map(k => army.research?.[k] ?? "—").join(" / ");

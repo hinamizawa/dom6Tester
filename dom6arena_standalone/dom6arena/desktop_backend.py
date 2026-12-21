@@ -234,6 +234,27 @@ def replay_research(turn, expected_hash, *, backup=None):
     return research_overview(turn, raw, research.file_nation(raw), replays=True, backup=backup)
 
 
+def save_nations(snapshot, provinces, reports):
+    """Keep campaign evidence separate from the install's full nation catalog."""
+    ids = {snapshot["nation"], *snapshot["participants"], *snapshot.get("designs", {})}
+    for land in provinces.values():
+        ids.add(land.get("owner"))
+        ids.update(map(int, land.get("observed", {})))
+        ids.add((land.get("field") or {}).get("dominion_nation"))
+    for battles in reports.values():
+        for battle in battles:
+            ids.update((battle["attacker"], battle["defender"]))
+    # OneAge campaigns mix historical ages. Use each nation's native era.
+    ages = {1: "EA", 2: "MA", 3: "LA"}
+    labels = {"0": "Independents"}
+    for number, nation in gamedata.nations().items():
+        if number < 5 or number not in ids or re.fullmatch(r"nation_\d+", nation.name):
+            continue
+        age = ages.get(nation.era)
+        labels[str(number)] = f"{age} {nation.name}" if age else nation.name
+    return labels
+
+
 def inspect(turn, engine=None, *, backup=None, expected=None):
     from . import equipment
     raw = turn.read_bytes()
@@ -250,7 +271,7 @@ def inspect(turn, engine=None, *, backup=None, expected=None):
         # only and cannot authorize a battle or equipment lookup.
         return {**snapshot, "planes": [], "map_error": str(exc), "provinces": {}, "reports": {},
                 "signature": {"campaign": source_signature(raw, [], [])["campaign"]},
-                "nations": {str(n): nation.name for n, nation in gamedata.nations().items()}}
+                "nations": save_nations(snapshot, {}, {})}
     ids = {p for plane in planes for p in range(plane["first"], plane["last"] + 1)}
     trn_parse.set_map_provinces(ids)
     equipment.configure(installed)
@@ -314,7 +335,7 @@ def inspect(turn, engine=None, *, backup=None, expected=None):
     return {**snapshot, "planes": planes, "signature": source_signature(raw, planes, installed),
             "provinces": provinces, "reports": reports, "catalog": equipment.catalog(),
             **assumptions.inspect(raw, provinces),
-            "nations": {str(n): nation.name for n, nation in gamedata.nations().items()}}
+            "nations": save_nations(snapshot, provinces, reports)}
 
 
 def paired_orders(turn, raw):
@@ -468,7 +489,8 @@ def arena_parameters(request, game, source, mods, job=None):
 
 
 def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced_troops=(), *,
-           reinforcements=None, estimated=None, warn=None):
+           army=None, warn=None):
+    """Send the selected army, including idle commanders and unassigned soldiers."""
     world = save / "ftherlnd"
     raw = bytearray(world.read_bytes())
     base, stride, count = arena_build._ftherlnd_unit_table(raw)
@@ -478,58 +500,39 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
         if struct.unpack_from("<H", raw, offset + 36)[0] != origin:
             continue
         if struct.unpack_from("<H", raw, offset + 64)[0] == nation:
-            units[uid] = (offset, struct.unpack_from("<I", raw, offset + 28)[0],
+            units[uid] = (offset, struct.unpack_from("<i", raw, offset + 81)[0],
                           arena_build._find_com(raw, base, stride, count, uid))
-    occupied = {squad for _, squad, commander in units.values() if squad != EMPTY and not commander}
+    # The pre-host roster already reflects filters and merged sources. Do not
+    # pick up replacements, new arrivals or the arena's placeholder god.
+    selected = {uid for uid, (off, _, _) in units.items()
+                if uid != placeholder and (army is None or
+                    (uid in army and army[uid][0] == struct.unpack_from("<H", raw, off + 32)[0]))}
+    if army is not None and warn:
+        missing = army.keys() - selected - {placeholder}
+        if missing:
+            warn(f"进攻方未能核实 {len(missing)} 个已选单位，按实际可用名单继续。")
+    leaders = {uid for uid in selected if units[uid][2] and units[uid][1] <= 0}
+    # Older saved requests may identify some participants explicitly.
+    # Check those references without treating them as a second filter.
     volunteers = set(volunteers)
-    for uid, kind in (estimated or {}).items():
-        if uid in units and units[uid][2] and struct.unpack_from("<H", raw, units[uid][0] + 32)[0] == kind:
-            volunteers.add(uid)
-    leaders = {uid for uid, (_, _, commander) in units.items()
-               if uid != placeholder and commander
-               and (uid in volunteers or occupied.intersection(commander[4]))}
     if not volunteers <= leaders:
         message = f"未能确认指定出战的神明或指挥官 {sorted(volunteers - leaders)}"
         if warn is None:
             raise ValueError(message)
         warn(message)
-    forced = set(forced_troops)
-    if not leaders and warn is not None:
-        # A hypothetical attack can include the selected unassigned survivors
-        # without inventing a commander or reassigning a single recorded squad.
-        leaders = {i for i, (_, _, com) in units.items() if com and i != placeholder}
-        forced.update(i for i, (off, _, com) in units.items() if not com and i != placeholder
-                      and struct.unpack_from("<i", raw, off + 81)[0] <= 0)
-        warn("没有可自动带队的编队, 按假设让已选部队直接进攻. 请核对实际参战名单.")
-    elif forced and not leaders:
-        raise ValueError("指定士兵自动进攻时至少需要一名出战指挥官")
-    for uid in tuple(forced):
-        if (uid not in units or uid == placeholder or units[uid][2]
-                or struct.unpack_from("<i", raw, units[uid][0] + 81)[0] > 0):
+    for uid in set(forced_troops):
+        if uid not in selected or units[uid][2] or units[uid][1] > 0:
             message = f"未能确认指定出战的士兵 {uid}"
             if warn is None:
                 raise ValueError(message)
             warn(message)
-            forced.remove(uid)
-    active = {squad for uid in leaders for squad in units[uid][2][4] if squad != EMPTY}
-    troops = {uid for uid, (_, squad, commander) in units.items() if not commander and squad in active}
-    moved = leaders | troops | forced
-    # Requested synthetic soldiers can accompany the attack even if a new
-    # squad could not be formed. Leave unselected source troops alone.
-    if leaders and reinforcements:
-        loose = {uid for uid, kind in reinforcements.items()
-                 if uid in units and uid not in moved and uid != placeholder and not units[uid][2]
-                 and struct.unpack_from("<H", raw, units[uid][0] + 32)[0] == kind
-                 and struct.unpack_from("<i", raw, units[uid][0] + 81)[0] <= 0}
-        if loose and warn:
-            warn(f"{len(loose)} 名新增或侦察士兵随军出战, 无小队站位")
-        moved.update(loose)
-    # Selected riders must bring their mounts even when outside a squad.
-    mounts = {uid for uid, (off, _, _) in units.items()
-              if struct.unpack_from("<i", raw, off + 81)[0] in moved}
+    # Moving a body does not assign it to a squad. Only the rider can
+    # bring a mount, even when the rider has no formation.
+    moved = {uid for uid in selected if units[uid][1] <= 0}
+    mounts = {uid for uid in selected - moved if units[uid][1] in moved}
     moved.update(mounts)
     if not moved:
-        raise ValueError("进攻方没有编队可出战")
+        raise ValueError("进攻方没有可出战的单位")
     for uid in moved:
         offset, _, commander = units[uid]
         struct.pack_into("<H", raw, offset + 36, destination)
@@ -537,11 +540,9 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
             tail = commander[2] + arena_build.COM_BODY - arena_build.COM_TAIL
             struct.pack_into("<I", raw, tail + arena_build.T_PROV, destination)
     world.write_bytes(raw)
-    # Count the same individuals as the roster, even when a mounted
-    # commander has transferred away their last soldier and stays behind.
-    held = sum(1 for uid, (off, _, _) in units.items()
-               if uid not in moved and uid != placeholder
-               and struct.unpack_from("<i", raw, off + 81)[0] <= 0)
+    # Count a mounted unit once.
+    held = sum(1 for uid, (_, master, _) in units.items()
+               if uid not in moved and uid != placeholder and master <= 0)
     return moved, len(leaders), held
 
 
@@ -816,13 +817,11 @@ def worker(job, attempt):
         attacker, defender = prepared[f"{side}_nation"], prepared[f"{other}_nation"]
         origin, province = prepared[f"{side}_province"], prepared[f"{other}_province"]
         forced = prepared["deployed_troops"][side]
-        if len(forced) != sum(len(p.get("deployTroops", [])) for p in request[side]["picks"]):
-            warnings.append("准备回合后缺少指定参战的士兵, 按实际可用名单继续.")
         model = prepared.get("assumptions" if side == "enemy" else "player_scouts")
         moved, leader_count, held = deploy(save, attacker, origin, province, prepared["placeholder_gods"][attacker],
                                            [c["uid"] for c in prepared["participants"][side] if c["deploy"]],
-                                           [r["uid"] for r in forced], reinforcements=(model or {}).get("troop_uids"),
-                                           estimated=(model or {}).get("estimated_leaders"), warn=warnings.append)
+                                           [r["uid"] for r in forced],
+                                           army=prepared["battle_rosters"][attacker], warn=warnings.append)
         if forced:
             result["deployed_troops"] = forced
         plans = {prepared[f"{key}_nation"]: rows for key, rows in prepared["participants"].items()}

@@ -211,6 +211,19 @@ function selectedPicks(key) {
   });
 }
 
+function updateNationList(key, value = armies[key].nation.value) {
+  const select = armies[key].nation, main = turns[key];
+  // Named selections can include a report from the other side's map.
+  const sources = main ? [main, ...historyTurns[key], ...selections[key].map(pickInfo)] : [];
+  const names = Object.assign({}, ...sources.map(source => source?.nations));
+  const entries = Object.entries(names)
+    .filter(([n]) => n !== "0" || key === "enemy")
+    .map(([n, name]) => [n, n === "0" ? "0 · 独立军 (Independents)" : n + " · " + name]);
+  options(select, entries, "选择国家");
+  select.value = value;
+  if (select.selectedIndex < 0) select.selectedIndex = 0;
+}
+
 function setSource(key, loaded) {
   turns[key] = loaded;
   viewing[key] = loaded;
@@ -218,12 +231,8 @@ function setSource(key, loaded) {
   selections[key] = [];
   pruneMissingSources();
   const panel = armies[key];
-  const nations = Object.entries(loaded?.nations ?? {})
-    .filter(([n]) => n !== "0" || key === "enemy")
-    .map(([n, name]) => [n, n === "0" ? "0 · 独立军 (Independents)" : n + " · " + name]);
-  options(panel.nation, nations, "选择国家");
-  panel.nation.value = loaded && (key === "player" ||
-    (!id("linked").checked && loaded.nation !== turns.player?.nation)) ? String(loaded.nation) : "";
+  updateNationList(key, loaded && (key === "player" ||
+    (!id("linked").checked && loaded.nation !== turns.player?.nation)) ? String(loaded.nation) : "");
   fillResearch(panel);
 }
 
@@ -238,7 +247,10 @@ async function showSource({prepared} = {}) {
   id("drop-turn").hidden = !active || active === turns[key];
   id("view-turn").textContent = active ?
     [armies[key].label, "第 " + active.turn + " 回合", archiveStatus(active)].filter(Boolean).join(" · ") : "";
-  for (const panel of Object.values(armies)) updateResearch(panel);
+  for (const panel of Object.values(armies)) {
+    updateNationList(panel.side);
+    fillResearch(panel);
+  }
   refreshResearch();
   if (info === active && plane) {
     refreshProvince();
@@ -512,13 +524,14 @@ function paintPlane() {
   const border = rgb("#48555b");
   for (let i = 0; i < pixels.length; i++) {
     const p = pixels[i], x = i % width;
-    const left = x >= 2 ? pixels[i - 2] : 0;
-    const above = i >= width * 2 ? pixels[i - width * 2] : 0;
+    // At a seam, compare the opposite edge of the same plane.
+    const left = pixels[x >= 2 ? i - 2 : i + width - 2];
+    const above = pixels[i >= width * 2 ? i - width * 2 : i + pixels.length - width * 2];
     const edge = p && ((left !== p && !(walls[p] && walls[left])) ||
       (above !== p && !(walls[p] && walls[above])));
     const outline = outlines[p];
-    const selectedEdge = outline && (edge || x + 2 >= width || i + width * 2 >= pixels.length ||
-      pixels[i + 2] !== p || pixels[i + width * 2] !== p);
+    const selectedEdge = outline && (edge || pixels[x + 2 < width ? i + 2 : i + 2 - width] !== p ||
+      pixels[(i + width * 2) % pixels.length] !== p);
     const color = selectedEdge ? outline[Math.floor((x + Math.floor(i / width)) / 8) % outline.length] :
       edge ? border : (colors[p] ?? colors[0]);
     bytes[4 * i] = color[0];
@@ -527,6 +540,7 @@ function paintPlane() {
     bytes[4 * i + 3] = 255;
   }
   imageContext.putImageData(paint, 0, 0);
+  plane.pattern = context.createPattern(image, "repeat");
 }
 
 function fit() {
@@ -547,21 +561,37 @@ function render() {
   if (!plane) return;
   context.imageSmoothingEnabled = view.scale * ratio < 1;
   context.imageSmoothingQuality = "high";
-  context.drawImage(image, view.x, view.y, plane.width * view.scale, plane.height * view.scale);
+  // Repeat the raster in map coordinates. Draw markers in CSS pixels so
+  // the labels stay legible and can straddle the edges of a copy.
+  context.save();
+  context.translate(view.x, view.y);
+  context.scale(view.scale, view.scale);
+  context.fillStyle = plane.pattern;
+  context.fillRect(-view.x / view.scale, -view.y / view.scale, w / view.scale, h / view.scale);
+  context.restore();
+  const stepX = plane.width * view.scale, stepY = plane.height * view.scale;
+  function copies(ax, ay, draw) {
+    const startX = mapModulo(ax * view.scale + view.x + 32, stepX) - 32;
+    const startY = mapModulo(ay * view.scale + view.y + 32, stepY) - 32;
+    for (let y = startY; y < h + 32; y += stepY) {
+      for (let x = startX; x < w + 32; x += stepX) draw(x, y);
+    }
+  }
   if (paintByOwner() && layers.flags) {
     const drawn = [];
     for (const [nation, [ax, ay]] of plane.flags) {
       const icon = nationFlag(nation);
       if (!icon?.naturalWidth) continue;
-      const x = ax * view.scale + view.x, y = ay * view.scale + view.y - 19;
-      if (x < 0 || y < 0 || x > w || y > h ||
-          drawn.some(([fx, fy]) => Math.abs(fx - x) < 27 && Math.abs(fy - y) < 22)) continue;
-      const scale = Math.min(23 / icon.naturalWidth, 17 / icon.naturalHeight);
-      const width = icon.naturalWidth * scale, height = icon.naturalHeight * scale;
-      context.fillStyle = "#172429";
-      context.fillRect(x - width / 2 - 2, y - 2, width + 4, height + 4);
-      context.drawImage(icon, x - width / 2, y, width, height);
-      drawn.push([x, y]);
+      copies(ax, ay, (x, anchorY) => {
+        const y = anchorY - 19;
+        if (drawn.some(([fx, fy]) => Math.abs(fx - x) < 27 && Math.abs(fy - y) < 22)) return;
+        const scale = Math.min(23 / icon.naturalWidth, 17 / icon.naturalHeight);
+        const width = icon.naturalWidth * scale, height = icon.naturalHeight * scale;
+        context.fillStyle = "#172429";
+        context.fillRect(x - width / 2 - 2, y - 2, width + 4, height + 4);
+        context.drawImage(icon, x - width / 2, y, width, height);
+        drawn.push([x, y]);
+      });
     }
   }
   context.font = "600 12px system-ui";
@@ -574,22 +604,22 @@ function render() {
     const sides = markers.get(global);
     const wall = anchor[2][0] === "wall";
     const numbered = global === province || sides || (layers.ids && view.scale >= .47 && !wall);
-    const x = (anchor[0] + .5) * view.scale + view.x, y = (anchor[1] + .5) * view.scale + view.y;
-    if (x < 0 || y < 0 || x > w || y > h) continue;
-    if (!wall) drawForces(x, y + (numbered ? 18 : 0), global);
-    if (!numbered) continue;
-    const label = String(global);
-    const width = context.measureText(label).width + 8;
-    context.fillStyle = "#172429";
-    context.fillRect(x - width / 2, y - 8, width, 16);
-    if (sides) {
-      for (const [index, side] of sides.entries()) {
-        context.fillStyle = selectionColors[side];
-        context.fillRect(x - width / 2 + index * width / sides.length, y + 7, width / sides.length, 2);
+    copies(anchor[0] + .5, anchor[1] + .5, (x, y) => {
+      if (!wall) drawForces(x, y + (numbered ? 18 : 0), global);
+      if (!numbered) return;
+      const label = String(global);
+      const width = context.measureText(label).width + 8;
+      context.fillStyle = "#172429";
+      context.fillRect(x - width / 2, y - 8, width, 16);
+      if (sides) {
+        for (const [index, side] of sides.entries()) {
+          context.fillStyle = selectionColors[side];
+          context.fillRect(x - width / 2 + index * width / sides.length, y + 7, width / sides.length, 2);
+        }
       }
-    }
-    context.fillStyle = sides?.length === 1 ? selectionColors[sides[0]] : "#fff";
-    context.fillText(label, x, y);
+      context.fillStyle = sides?.length === 1 ? selectionColors[sides[0]] : "#fff";
+      context.fillText(label, x, y);
+    });
   }
 }
 
@@ -686,13 +716,13 @@ async function refreshOrders() {
     let reset = changes.reduce((n, item) => n + item.reset, 0);
     if (updateGod) reset += panel.pretender.updateOrders(data.god, data.reason);
     selections.player = next;
-    const pruned = pruneAdjustments(next, panel.pretender.selected, primary.id, false);
+    const pruned = pruneAdjustments(next, panel.pretender.selected, false);
     const transfers = changes.reduce((n, item) => n + item.transfers, 0);
     status([data.orders_hash ? "已刷新我方 .2h · " + data.orders_hash.slice(0, 10) :
       (data.stale_orders ? "命令不匹配" : "未找到命令") + ", 已回退到 .trn 回合初记录",
       `${picks.length} 个省 · ${transfers} 名士兵改隶`,
       reset ? `原装备已变化, 已撤销 ${reset} 处换装, 请复核` : "",
-      pruned ? `已清除 ${pruned} 处不再适用的额外出战选择` : ""].filter(Boolean).join(" · "));
+      pruned ? `已清除 ${pruned} 处不再适用的装备调整` : ""].filter(Boolean).join(" · "));
   } finally {
     refreshingOrders = false;
     refreshArmies();
@@ -715,10 +745,9 @@ function refreshArmies() {
     panel.list.replaceChildren();
     const picks = selections[side];
     panel.pretender.refresh(info?.map_error ? null : info, panel.nation.value);
-    pruneAdjustments(picks, panel.pretender.selected, info?.id);
+    pruneAdjustments(picks, panel.pretender.selected);
     const counts = panel.list.parentElement.querySelector(".circle-counts");
-    const attacking = side === id("attacker").value && id("mode").value !== "prebattle";
-    const members = Strategy.projected(picks, rosterSelection(picks).known, panel.pretender.selected, info?.id, attacking);
+    const members = Strategy.projected(picks, rosterSelection(picks).known, panel.pretender.selected);
     if (panel.pretender.selected) members.push([panel.pretender.selected, panel.pretender.request()]);
     const forecast = Strategy.totals(members);
     counts.hidden = !forecast;
@@ -739,8 +768,7 @@ function refreshArmies() {
       const removed = pick.excluded.length ? ` · 已移除 ${pick.excluded.length}` : "";
       const title = pick.kind === "own" ? `现有军队 · ${pick.units.length} 个可选` : pick.title;
       const edited = pick.adjustments?.length ? ` · 已调整 ${pick.adjustments.length} 人` : "";
-      const deployed = pick.deployTroops?.length ? ` · 未编队出战 ${pick.deployTroops.length} 人` : "";
-      item.append(element("span", `T${pick.turn} · 省 ${pick.province} · ${title}${phase}${removed}${edited}${deployed}`));
+      item.append(element("span", `T${pick.turn} · 省 ${pick.province} · ${title}${phase}${removed}${edited}`));
       const edit = element("button", "筛选");
       on(edit, "click", () => editRoster(side, pick));
       item.append(edit);
@@ -806,11 +834,13 @@ async function addPick(key) {
     pick.rosterHash = rosterHash;
     pick.with_orders = with_orders;
     pick.excluded = units.filter(u => u.uid != null && excluded.has(Strategy.identity(u))).map(u => u.key);
+    let reset = 0;
     if (previous) {
-      Workbench.keepChanges(previous, pick);
+      reset = Workbench.keepChanges(previous, pick);
       picks.splice(picks.indexOf(previous), 1, pick);
     } else picks.push(pick);
     status((previous ? "同一来源只计一次, 已切换视角或日期, 请复核筛选。 " : "") +
+      (reset ? `已跳过与新来源冲突的 ${reset} 项换装, 保留来源装备。 ` : "") +
       `${armies[key].label}已加入第 ${pick.turn} 回合省 ${pick.province} 的部队 · ${source.filename}` +
       (stale_orders ? "。已忽略不匹配或无法核实的 .2h，使用 .trn 回合初命令。" : "，点击「筛选」可查看脚本、伤病、装备或调整出战名单"));
   } finally {
@@ -819,7 +849,7 @@ async function addPick(key) {
   }
   const panel = armies[key];
   if (panel.nation.value !== String(choice.nation)) {
-    panel.nation.value = choice.nation;
+    updateNationList(key, choice.nation);
     fillResearch(panel);
   }
   refreshArmies();
@@ -1206,7 +1236,7 @@ async function run() {
   if (running) return;
   const body = request();
   const mode = id("mode").value;
-  const nations = { ...turns.player.nations, ...turns.enemy.nations };
+  const nations = Object.assign({}, ...loadedTurns().map(source => source.nations));
   const itemNames = new Map(turns.player.catalog.map(item => [item.id, item.name]));
   const turnSummary = key => {
     const {picks, pretender} = body[key];

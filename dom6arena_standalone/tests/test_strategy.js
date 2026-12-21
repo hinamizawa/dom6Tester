@@ -4,6 +4,24 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const Strategy = require("../dom6arena/desktop_web/strategy.js");
 
+test("wrapped map clicks use the same province in every direction and on other planes", () => {
+  const file = require.resolve("../dom6arena/desktop_web/map-tools.js");
+  const source = require("node:fs").readFileSync(file, "utf8");
+  const node = {addEventListener() {}, querySelectorAll() { return []; }};
+  const view = {x: 11.5, y: -8.25, scale: .75};
+  const plane = {width: 3, height: 2, first: 271, pixels: [1, 2, 0, 3, 4, 5], anchors: Array(5)};
+  const hit = require("node:vm").runInNewContext(source + "\nprovinceAt", {
+    view, plane, armies: {}, id: () => node, on() {}, document: node, canvas: node
+  });
+  for (const dx of [-6, -3, 0, 3, 6]) for (const dy of [-4, -2, 0, 2, 4]) {
+    const x = view.x + dx * view.scale, y = view.y + dy * view.scale;
+    assert.equal(hit(x, y), 271);
+    assert.equal(hit(x - .1, y - .1), 275);
+    assert.equal(hit(x - .1, y), null);
+    assert.equal(hit(x, y - .1), 273);
+  }
+});
+
 test("pending orders win same-turn ties for the whole squad in either selection order", () => {
   const file = require.resolve("../dom6arena/desktop_web/roster.js");
   const source = require("node:fs").readFileSync(file, "utf8");
@@ -54,9 +72,9 @@ test("an order selects the commander's actual squad, a destination combines orde
   assert.equal(Strategy.orderLabel({code:202}), "命令 #202");
 });
 
-test("refresh preserves individual choices, manual gear, deployment and filters by default", () => {
-  const pick = {province:5, units:records(), excluded:["u1","u3"], rosterHash:"old", deployTroops:["u4"],
-                adjustments:[{key:"u0",uid:0,original:[10],items:[73],deploy:true}]};
+test("refresh preserves individual choices, manual gear and filters by default", () => {
+  const pick = {province:5, units:records(), excluded:["u1","u3"], rosterHash:"old",
+                adjustments:[{key:"u0",uid:0,original:[10],items:[73]}]};
   const next = {province:5, units:records().reverse(), rosterHash:"fresh"};
   next.units[2].leader = "u1";
   next.units[1].leader = "u0";
@@ -79,7 +97,7 @@ test("refresh preserves individual choices, manual gear, deployment and filters 
   next.units[4].equipment.items = [91];
   const changed = Strategy.reconcile(pick, next, true);
   assert.equal(changed.reset, 1);
-  assert.deepEqual(changed.updated.adjustments, [{key:"u0",uid:0,deploy:true}]);
+  assert.equal(changed.updated.adjustments, undefined);
   assert.deepEqual(pick.adjustments[0].items, [73]);
 });
 
@@ -91,6 +109,19 @@ test("refresh keeps unrelated orders and only resets conflicting gear slots", ()
   assert.equal(Strategy.refreshGear(edit, {items:edit.items}).reset, 0);
   assert.deepEqual(Strategy.refreshGear(edit, {items:edit.items}).edit, {key:"u0",uid:0,deploy:true});
   assert.deepEqual(edit.original,[0,298,284,-291,0]);
+});
+
+test("switching sources preserves independent gear edits and skips stale identities", () => {
+  const change = {key:"u0", uid:0, original:[1,2,3,4], items:[11,2,33,44]};
+  const pick = {adjustments:[change, {key:"u1", uid:1, deploy:true}]};
+  const units = [{key:"u0", uid:0, equipment:{items:[1,22,30,44]}}];
+  const result = Strategy.refreshAdjustments(pick, units, key => key === "u0");
+  assert.equal(result.reset, 1);
+  assert.deepEqual(result.adjustments, [{key:"u0", uid:0, original:[1,22,30,44], items:[11,22,30,44]}]);
+  assert.deepEqual(Strategy.refreshAdjustments(pick, units, () => false), {adjustments:[],reset:1});
+  units[0].uid = 2;
+  assert.deepEqual(Strategy.refreshAdjustments(pick, units), {adjustments:[],reset:1});
+  assert.deepEqual(change.original, [1,2,3,4]);
 });
 
 test("refresh does not transfer edits to a changed, missing or duplicated identity", () => {
@@ -113,18 +144,20 @@ test("role evidence deduplicates and includes gear edits, traits and all three p
   assert.equal(Strategy.totals([[{id:464}],[{id:1367}]]), "合唱 主 1 / 奴 1");
 });
 
-test("forecast honors held units, sources, solo commanders and a separately selected god", () => {
+test("forecast counts every selected commander and soldier once, even without a squad", () => {
   const units = records(), pick = {kind:"own",sourceId:"primary",units,excluded:[]};
   const known = new Map(units.map(u => [u.uid,{winner:pick,excluded:false}]));
-  const projected = (attack=true, god=null) => Strategy.projected([pick],known,god,"primary",attack).map(([u])=>u.uid);
-  assert.deepEqual(projected(false), [0,1,2,3,4]);
-  assert.deepEqual(projected(), [0,1,2,3]);
-  assert.deepEqual(projected(true,units[0]), [1,2,3]);
+  const projected = god => Strategy.projected([pick],known,god).map(([u])=>u.uid);
+  assert.deepEqual(projected(), [0,1,2,3,4]);
+  assert.deepEqual(projected(units[0]), [1,2,3,4]);
   known.get(3).excluded = true;
-  assert.deepEqual(projected(), [0,2]);
+  assert.deepEqual(projected(), [0,1,2,4]);
+  // A legacy partial deployment list must not hold anyone else back.
   pick.adjustments = [{key:"u1",uid:1,deploy:true}];
   pick.deployTroops = ["u4"];
   assert.deepEqual(projected(), [0,1,2,4]);
   known.get(0).winner = {};
-  assert.deepEqual(projected(), [1,4]);
+  assert.deepEqual(projected(), [1,2,4]);
+  known.get(2).excluded = known.get(4).excluded = true;
+  assert.deepEqual(projected(), [1]);
 });

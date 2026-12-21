@@ -27,7 +27,7 @@ function battleScript(script, turn) {
 function gearLabel(unit, change) {
   const items = change?.items || unit.equipment?.items;
   const count = items?.length ? items.filter(Boolean).length : "?";
-  return "装备 " + count + (change?.items ? " · 已改" : "") + (change?.deploy ? " · 出战" : "");
+  return "装备 " + count + (change?.items ? " · 已改" : "");
 }
 
 function setupPretender(side, label, field) {
@@ -41,7 +41,7 @@ function setupPretender(side, label, field) {
     const paths = god.paths.map((level, i) => level ? "FAWESDNGBH"[i] + level : "").filter(Boolean);
     const parts = [god.commander, god.name, `T${source.turn} · 省 ${god.province}`, ...paths];
     const included = selections[side].some(p => p.nation === nation &&
-      p.units.some(u => u.uid === god.uid && !p.excluded.includes(u.key)));
+      p.units.some(u => Strategy.sameGod(u, god) && !p.excluded.includes(u.key)));
     const note = toggle.checked ? "使用主回合记录，测试时可独自进攻。" :
       included ? "已在部队中，移除请用「筛选」。勾选后改用主回合记录。" : "勾选后可独自出战。";
     detail.textContent = parts.filter(Boolean).join(" · ") + "　" + note;
@@ -149,7 +149,7 @@ function gearChoices(slot, gear, items, catalog, query, limit) {
 
 function editGear(side, unit, source, initial, pretender, apply) {
   const dialog = id("gear-dialog"), list = id("gear-slots"), gear = unit.equipment;
-  const query = id("gear-query"), limit = id("gear-level"), deploy = id("gear-deploy");
+  const query = id("gear-query"), limit = id("gear-level");
   const original = gear.items;
   let items = [...(initial?.items || original)];
   const catalog = new Map(source.catalog.map(item => [item.id, item]));
@@ -160,8 +160,6 @@ function editGear(side, unit, source, initial, pretender, apply) {
   const bind = (node, type, fn) => node.addEventListener(type, fn, {signal: listeners.signal});
   const name = [armies[side].label, `T${source.turn}`, unit.commander, unit.name, `ID ${unit.uid}`];
   id("gear-person").textContent = name.join(" · ");
-  id("gear-deploy-row").hidden = pretender;
-  deploy.checked = Boolean(initial?.deploy);
   id("gear-filters").hidden = readOnly;
   query.value = limit.value = "";
   const changed = () => items.some((value, i) => value !== original[i]);
@@ -226,7 +224,6 @@ function editGear(side, unit, source, initial, pretender, apply) {
   bind(id("gear-cancel"), "click", () => dialog.close());
   bind(id("gear-apply"), "click", () => {
     const change = changed() ? {items, original} : {};
-    if (!pretender && deploy.checked) change.deploy = true;
     dialog.close();
     apply(change);
   });

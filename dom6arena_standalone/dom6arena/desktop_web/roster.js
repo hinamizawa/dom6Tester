@@ -50,10 +50,9 @@ function hasRosterLeader(leader, known, pick, god, primaryId) {
   return !group.excluded;
 }
 
-// Changes belong to one observation. Never transfer gear or a deployment
-// override to a newer record of the same unit.
-function pruneAdjustments(picks, god, primaryId, notify = true) {
-  if (!picks.some(pick => pick.adjustments?.length || pick.deployTroops?.length)) return;
+// Gear belongs to one observation. Never transfer it to a newer record.
+function pruneAdjustments(picks, god, notify = true) {
+  if (!picks.some(pick => pick.adjustments?.length)) return;
   const {known} = rosterSelection(picks);
   let removed = 0;
   for (const pick of picks) {
@@ -68,18 +67,8 @@ function pruneAdjustments(picks, god, primaryId, notify = true) {
       if (keep.length) pick.adjustments = keep;
       else delete pick.adjustments;
     }
-    if (pick.deployTroops) {
-      const byKey = new Map(pick.units.map(unit => [unit.key, unit]));
-      const keep = pick.deployTroops.filter(key => {
-        const unit = byKey.get(key);
-        return unit && active(unit.uid) && !hasRosterLeader(byKey.get(unit.leader), known, pick, god, primaryId);
-      });
-      removed += pick.deployTroops.length - keep.length;
-      if (keep.length) pick.deployTroops = keep;
-      else delete pick.deployTroops;
-    }
   }
-  if (removed && notify) status(`因来源或参战名单变更，已移除 ${removed} 个单位的装备或出战调整，请重新核对`);
+  if (removed && notify) status(`因来源或参战名单变更，已移除 ${removed} 个单位的装备调整，请重新核对`);
   return removed;
 }
 
@@ -118,16 +107,6 @@ function setRosterQuantity(members, count) {
   ordered.forEach((row, i) => { row.group.excluded = i >= count; });
 }
 
-// Both the roster and the bulk confirmation edit the existing observation.
-// Never mutate a saved gear edit while a roster dialog can still be cancelled.
-function soloEdit(unit, current, enabled) {
-  const edit = {key: unit.key, uid: unit.uid, ...current};
-  if (enabled) edit.deploy = true;
-  else delete edit.deploy;
-  return edit.items || edit.deploy ? edit : null;
-}
-
-
 function editRoster(side, pick) {
   const dialog = id("roster-dialog"), list = id("roster-list");
   const query = id("roster-query"), role = id("roster-role"), type = id("roster-type"), squad = id("roster-squad");
@@ -151,7 +130,6 @@ function editRoster(side, pick) {
     return !hasRosterLeader(leader, known, pick, god, turns[side]?.id);
   }
   const hasTroops = row => teams.get(row)?.some(member => member !== row && adopted(member));
-  const deploy = id("roster-deploy"), deployed = new Set(pick.deployTroops);
   const adjustments = new Map((pick.adjustments || []).map(edit => [edit.key, edit]));
   const order = id("roster-order"), circle = id("roster-circle"), orders = Strategy.groups(pick.units);
   options(order, [...orders].map(([name, members]) => [name, name + " · " + members.size]), "全部本回合命令");
@@ -201,7 +179,7 @@ function editRoster(side, pick) {
   // Bulk actions cover every matching page. Keep changes inside the dialog
   // until Apply, including when switching between a squad and individuals.
   const pageSize = 100;
-  let matches, lines, loose, updates, page = 0, grouped = true, detail;
+  let matches, lines, updates, page = 0, grouped = true, detail;
 
   function summary() {
     const removed = rows.filter(row => !included(row));
@@ -209,30 +187,20 @@ function editRoster(side, pick) {
     const leaders = contributing.filter(row => row.unit.commander);
     const roles = Strategy.totals(contributing.map(({unit}) => [unit, adjustments.get(unit.key)]));
     id("roster-circles").hidden = !roles;
-    id("roster-circles").textContent = roles ? "本来源勾选 · " + roles + " (含留守, 仅预计)" : "";
-    loose = contributing.filter(row => row.unit.uid != null && unassigned(row));
-    const extra = loose.filter(row => deployed.has(row.unit.key)).length;
-    deploy.checked = extra > 0 && extra === loose.length;
-    deploy.indeterminate = extra > 0 && extra < loose.length;
-    id("roster-deploy-row").hidden = !loose.length;
-    id("roster-deploy-label").textContent = `自动进攻时加派本来源已保留的未编队士兵（${extra} / ${loose.length}），站位由游戏决定`;
+    id("roster-circles").textContent = roles ? "本来源预计出战 · " + roles : "";
+    const loose = contributing.filter(row => row.unit.uid != null && unassigned(row));
     const edited = leaders.filter(row => adjustments.has(row.unit.key)).length;
-    id("roster-count").textContent = `本来源采用 ${contributing.length} / ${rows.length} · 指挥官 ${leaders.length} · 士兵 ${contributing.length - leaders.length} · 排除 ${removed.length} · 调整 ${edited + extra}`;
+    id("roster-count").textContent = `本来源采用 ${contributing.length} / ${rows.length} · 指挥官 ${leaders.length} · 士兵 ${contributing.length - leaders.length} · 排除 ${removed.length} · 换装 ${edited}`;
     const notes = [];
     if (duplicates) notes.push(`有 ${duplicates} 条重复记录，采用最新回合，同回合采用先加入的来源。勾选状态对同一单位的所有记录生效。`);
     if (rows.some(independent)) notes.push("单独加入的神明只出战一次，在主面板中调整装备或取消参战。");
     if (pick.kind === "scout" && rows.some(row => row.unit.uid == null)) {
-      notes.push("匿名侦察估计按来源单独筛选，不支持指定未编队出战。");
+      notes.push("匿名侦察估计按来源单独筛选。");
       if (side === "enemy" && removed.length) notes.push("侦察人数调整后再按名单排除, 已确认的单位优先。");
     }
     if (removed.some(row => row.unit.commander)) notes.push("排除指挥官不会排除其士兵。");
     if (!contributing.length) notes.push("合并后本来源未加入任何单位。");
-    else if (side === id("attacker").value && id("mode").value !== "prebattle") {
-      if (loose.length > extra) notes.push(`${loose.length - extra} 名未编队士兵将留守。`);
-      if (!god && !leaders.some(r => adjustments.get(r.unit.key)?.deploy || hasTroops(r))) {
-        notes.push("本来源没有可自动进攻的指挥官。可勾选「单独出战」，或从其他来源加入带兵的指挥官。");
-      }
-    }
+    if (loose.length) notes.push(`${loose.length} 名未编队士兵随军出战，站位由游戏决定。`);
     id("roster-note").textContent = notes.join(" ");
     id("roster-include").disabled = id("roster-exclude").disabled = !matches.some(row => !independent(row));
     id("roster-only").disabled = id("roster-include").disabled;
@@ -301,24 +269,10 @@ function editRoster(side, pick) {
     }
     if (!locked && unit.commander && group.winner === pick) {
       if (unit.equipment && unit.uid != null) {
-        const solo = element("label"), toggle = element("input");
-        solo.className = "roster-solo";
-        solo.title = "没有带兵时也参加自动进攻。取消勾选不会阻止带兵的指挥官出战。";
-        toggle.type = "checkbox";
-        toggle.setAttribute("aria-label", `${unit.commander} ID ${unit.uid} · 单独出战`);
-        toggle.onchange = () => {
-          const next = soloEdit(unit, adjustments.get(unit.key), toggle.checked);
-          if (next) adjustments.set(unit.key, next);
-          else adjustments.delete(unit.key);
-          changed();
-        };
-        solo.append(toggle, "单独出战");
         const edit = element("button");
         edit.className = "edit-gear";
         updates.push(() => {
           const current = adjustments.get(unit.key);
-          toggle.checked = !group.excluded && Boolean(current?.deploy);
-          toggle.disabled = group.excluded;
           edit.textContent = gearLabel(unit, current);
           edit.title = carried(unit).join(" · ");
           edit.classList.toggle("changed", Boolean(current));
@@ -326,11 +280,11 @@ function editRoster(side, pick) {
           edit.setAttribute("aria-label", `${unit.commander} ID ${unit.uid} · ${edit.textContent}`);
         });
         edit.onclick = () => editGear(side, unit, pickInfo(pick), adjustments.get(unit.key), false, result => {
-          if (result.items || result.deploy) adjustments.set(unit.key, {key: unit.key, uid: unit.uid, ...result});
+          if (result.items) adjustments.set(unit.key, {key: unit.key, uid: unit.uid, ...result});
           else adjustments.delete(unit.key);
           filter(page, list.scrollTop);
         });
-        line.append(solo, edit);
+        line.append(edit);
       } else line.append(element("small", "装备未知"));
     }
     return line;
@@ -410,7 +364,7 @@ function editRoster(side, pick) {
       if (role.value === "conditions" && !unit.health?.conditions.length) return false;
       if (role.value === "gems" && !unit.gems?.some(Boolean)) return false;
       if (role.value === "loose" && !unassigned(row)) return false;
-      if (role.value === "edited" && !adjustments.has(unit.key) && !deployed.has(unit.key)) return false;
+      if (role.value === "edited" && !adjustments.has(unit.key)) return false;
       if ((role.value === "commander" && !unit.commander) || (role.value === "troop" && unit.commander)) return false;
       if ((role.value === "duplicate" && group.records < 2) || (role.value === "excluded" && included(row))) return false;
       if ((type.value && String(unit.id) !== type.value) || (squad.value && String(unit.squad) !== squad.value)) return false;
@@ -424,7 +378,7 @@ function editRoster(side, pick) {
     lines = grouped && !detail ? rosterLines(matches, pick) : matches.map(row => [row]);
     id("roster-view").textContent = detail ? "返回编队" : grouped ? "逐个显示" : "按编队显示";
     const hint = detail?.title ?? (grouped ? "按原编队分组，调数只影响匹配项。点击指挥官只改变本人。" : "逐个显示，坐骑跟随骑手。");
-    id("roster-scope").textContent = `匹配 ${matches.length} 个单位 · ${hint}`;
+    id("roster-scope").textContent = `勾选即参战 · 匹配 ${matches.length} 个单位 · ${hint}`;
     page = Math.min(index, Math.max(0, Math.ceil(lines.length / pageSize) - 1));
     showPage(position);
   }
@@ -461,17 +415,9 @@ function editRoster(side, pick) {
     for (const row of rows) if (!independent(row)) row.group.excluded = !row.unit.formed;
     refilter();
   });
-  bind(deploy, "change", () => {
-    deployed.clear();
-    if (deploy.checked) for (const row of loose) deployed.add(row.unit.key);
-    changed();
-  });
   bind(id("roster-cancel"), "click", () => dialog.close());
   bind(id("roster-apply"), "click", () => {
     apply();
-    const extra = loose.map(row => row.unit.key).filter(key => deployed.has(key));
-    if (extra.length) pick.deployTroops = extra;
-    else delete pick.deployTroops;
     if (adjustments.size) pick.adjustments = [...adjustments.values()];
     else delete pick.adjustments;
     dialog.close();

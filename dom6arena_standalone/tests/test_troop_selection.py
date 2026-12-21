@@ -35,21 +35,19 @@ class AttackCheckTests(unittest.TestCase):
         self.army = dict(picks=[self.pick])
         self.rows = [[self.leader, self.mage, self.troop]]
 
-    def test_filtered_and_unfiltered_armies_and_partial_consent(self):
+    def test_filtering_the_last_soldier_keeps_both_commanders(self):
         self.assertIsNone(roster.attack_issue(self.army, self.rows))
         self.pick["excluded"] = ["u3"]
         edit = dict(uid=2, key="u2", items=[1])
         self.pick["adjustments"] = [edit]
-        issue = roster.attack_issue(self.army, self.rows)
-        self.assertEqual(issue["solo"], [dict(index=0, key="u1", uid=1), dict(index=0, key="u2", uid=2)])
+        self.assertIsNone(roster.attack_issue(self.army, self.rows))
         self.assertNotIn("deploy", edit)
         edit["deploy"] = True
         self.assertIsNone(roster.attack_issue(self.army, self.rows))
 
-    def test_missing_leader_is_not_replaced_by_a_loose_soldier_or_idle_mage(self):
+    def test_idle_mage_is_available_when_the_other_leader_is_removed(self):
         self.pick.update(excluded=["u1"], deployTroops=["u3"])
-        self.assertEqual(roster.attack_issue(self.army, self.rows),
-                         dict(commanders=1, soldiers=1, solo=[]))
+        self.assertIsNone(roster.attack_issue(self.army, self.rows))
         self.pick["excluded"].append("u2")
         self.assertEqual(roster.attack_issue(self.army, self.rows),
                          dict(commanders=0, soldiers=1, solo=[]))
@@ -58,13 +56,12 @@ class AttackCheckTests(unittest.TestCase):
         other = dict(self.pick, turn=6)
         self.army["picks"].append(other)
         self.rows.append([self.leader])
-        self.assertEqual(roster.attack_issue(self.army, self.rows)["soldiers"], 1)
+        self.assertIsNone(roster.attack_issue(self.army, self.rows))
+        self.assertEqual(roster.exclusions(self.army["picks"], self.rows, [5,6]), [{"u1"}, set()])
         self.pick["excluded"] = ["u3", "u2"]
-        self.assertEqual(roster.attack_issue(self.army, self.rows)["solo"],
-                         [dict(index=1, key="u1", uid=1)])
+        self.assertIsNone(roster.attack_issue(self.army, self.rows))
         other["turn"] = 5
-        self.assertEqual(roster.attack_issue(self.army, self.rows)["solo"],
-                         [dict(index=0, key="u1", uid=1)])
+        self.assertEqual(roster.exclusions(self.army["picks"], self.rows, [5,5]), [{"u3","u2"}, {"u1"}])
 
     def test_anonymous_estimates_and_reinforcements_can_form_squads(self):
         self.pick["kind"] = "scout"
@@ -72,7 +69,7 @@ class AttackCheckTests(unittest.TestCase):
         unknown = dict(self.leader, uid=None, key="s10.0")
         self.assertIsNone(roster.attack_issue(self.army, [[unknown, scout]]))
         self.army["assumptions"] = dict(counts={"4": {"33": 0}})
-        self.assertEqual(roster.attack_issue(self.army, [[unknown, scout]])["solo"], [])
+        self.assertIsNone(roster.attack_issue(self.army, [[unknown, scout]]))
         self.army["assumptions"]["extra"] = [dict(id=33, count=3)]
         self.assertIsNone(roster.attack_issue(self.army, [[self.mage]]))
         self.assertEqual(roster.attack_issue(self.army, [[scout]])["commanders"], 0)
@@ -198,26 +195,29 @@ class TroopSelectionTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), bad)
             self.assertFalse(list((self.root / "source").glob("*.2h")))
 
-    def test_preview_distinguishes_held_and_explicitly_deployed_soldiers(self):
+    def test_preview_includes_loose_soldiers_with_or_without_legacy_flags(self):
         rows = [record(1, leader=True, squad=21), record(2, squad=21), record(3)]
         pick = dict(self.pick, excluded=["u1"])
         query = dict(attacker="enemy", hash=self.digest, planes=[(1, 7)], player=[], enemy=[pick], use_orders=False)
         with patch.object(backend, "source_mods", return_value=[]), patch.object(deployment.moddata, "apply"), \
                 patch.object(deployment.trn_parse, "set_map_provinces"), patch.object(roster, "records", return_value=rows):
             pick["rosterHash"] = deployment.preview(self.turn, dict(query, describe=pick))["rosterHash"]
-            self.assertEqual(deployment.preview(self.turn, query)["enemy"][0]["held"], 2)
-            pick["deployTroops"] = ["u2"]
             group, = deployment.preview(self.turn, query)["enemy"]
-            self.assertEqual((group["held"], group["unplaced"]), (1, 1))
+            self.assertEqual((group["held"], group["unplaced"]), (0, 2))
+            pick.update(deployTroops=["u2", "u2", "u1"], adjustments=[dict(key="u1", uid=1, deploy=True)])
+            group, = deployment.preview(self.turn, query)["enemy"]
+            self.assertEqual((group["held"], group["unplaced"]), (0, 2))
             pick["rosterHash"] = "stale"
             with self.assertRaisesRegex(ValueError, "命令已变更"):
                 deployment.preview(self.turn, query)
 
     def test_excluded_duplicated_anonymous_or_superseded_choices_never_transfer(self):
         unit = record(1)
-        for keys in (["u99"], ["u1", "u1"], ["u2"], ["a3"], "u1", [1]):
-            with self.subTest(keys=keys), self.assertRaises(ValueError):
-                roster.troop_choices({"deployTroops": keys}, [unit, record(2, leader=True), dict(unit, uid=None, key="a3")])
+        rows = [unit, record(2, leader=True), dict(unit, uid=None, key="a3")]
+        for keys in (["u99"], ["u2"], ["a3"], "u1", [1], None):
+            with self.subTest(keys=keys):
+                self.assertEqual(roster.troop_choices({"deployTroops": keys}, rows), set())
+        self.assertEqual(roster.troop_choices({"deployTroops": ["u1", "u1", "u99"]}, rows), {"u1"})
         pick = dict(self.pick, _source=str(self.turn), deployTroops=["u1"])
         with patch.object(roster, "records", return_value=[unit]):
             for picks in ([dict(pick, excluded=["u1"])], [dict(pick, deployTroops=[]), pick]):
@@ -226,7 +226,13 @@ class TroopSelectionTests(unittest.TestCase):
             rows, _ = roster.prepare([pick], 14)
             self.assertEqual(combined._normalize(rows)[0]["spec"]["deploy_uid"], 1)
 
-    def test_deploy_only_selected_riders_with_mounts_and_a_real_commander(self):
+    def test_partial_filter_wins_over_old_deployment_flags(self):
+        pick = dict(self.pick, _source=str(self.turn), excluded=["u1"], deployTroops=["u1", "u2", "u2"])
+        with patch.object(roster, "records", return_value=[record(1), record(2), record(3)]):
+            rows, _ = roster.prepare([pick], 14)
+        self.assertEqual([(r["uid"], r["deploy_troop"]) for r in rows], [(2, True), (3, False)])
+
+    def test_selected_rider_and_loose_troops_deploy_by_default_with_mounts(self):
         # One leader, an unassigned rider, its mount, an unassigned troop, a placeholder.
         raw = bytearray(build.STRIDE * 5)
         for uid in range(1, 6):
@@ -240,33 +246,27 @@ class TroopSelectionTests(unittest.TestCase):
         world = self.root / "ftherlnd"
         world.write_bytes(raw)
         with patch.object(build, "_ftherlnd_unit_table", return_value=(0, build.STRIDE, 5)):
-            for leaders, troops in (([], [2]), ([5], [2]), ([1], [1]), ([1], [3]), ([1], [9])):
+            for leaders, troops in (([5], [2]), ([1], [1]), ([1], [3]), ([1], [9])):
                 with self.subTest(leaders=leaders, troops=troops), self.assertRaises(ValueError):
                     backend.deploy(self.root, 14, 4, 3, 5, leaders, troops)
                 self.assertEqual(world.read_bytes(), raw)
-            self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, [1], [2]), ({1, 2, 3}, 1, 1))
+            self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5), ({1, 2, 3, 4}, 1, 0))
             world.write_bytes(raw)
             warnings = []
             self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, [1, 5], [2, 9], warn=warnings.append),
-                             ({1, 2, 3}, 1, 1))
+                             ({1, 2, 3, 4}, 1, 0))
             self.assertEqual(len(warnings), 2)
             self.assertEqual([struct.unpack_from("<H", world.read_bytes(), i * build.STRIDE + 36)[0]
-                              for i in range(5)], [3, 3, 3, 4, 4])
-            # A loose reinforcement can attack. A stale type, an unrequested
-            # rider and a placeholder cannot be silently substituted for it.
+                              for i in range(5)], [3, 3, 3, 3, 4])
+            # A unit generated after staging and a placeholder are not selected.
             world.write_bytes(raw)
-            warnings = []
-            self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, [1],
-                                            reinforcements={2: 42, 3: 33, 4: 33, 5: 33, 9: 33},
-                                            warn=warnings.append), ({1, 4}, 1, 1))
-            self.assertEqual(len(warnings), 1)
-            self.assertIn('1 名新增', warnings[0])
-            # A rider and its mount stay behind together and count once.
-            # The other loose soldier counts once and the placeholder never does.
+            army = {uid: (33, 2 if uid == 3 else 0, uid == 1) for uid in (1, 2, 3, 5)}
+            self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, army=army), ({1, 2, 3}, 1, 1))
+            # Select only the loose soldier. No leader or squad is invented.
             world.write_bytes(raw)
-            self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, [1]), ({1}, 1, 2))
+            self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, army={4: (33, 0, False)}), ({4}, 0, 2))
             self.assertEqual([struct.unpack_from("<H", world.read_bytes(), i * build.STRIDE + 36)[0]
-                              for i in range(5)], [3, 4, 4, 4, 4])
+                              for i in range(5)], [4, 4, 4, 3, 4])
 
     def test_filtered_ordinary_pretender_leads_its_squad_after_renumbering(self):
         # Choosing a god's province and removing a soldier selects the god
@@ -305,15 +305,12 @@ class TroopSelectionTests(unittest.TestCase):
             combined.check_prepared(self.root, result.copy())
             self.assertEqual(backend.deploy(self.root, 14, 4, 3, placeholder), ({1, 2}, 1, 0))
 
-            # An unedited god whose last soldier became detached must not
-            # silently leave the attack, or attack alone without consent.
+            # A lost squad still merits a diagnostic. Both units remain selected.
             struct.pack_into("<I", raw, build.STRIDE + 28, backend.EMPTY)
             world.write_bytes(raw + renumbered + bytes(8))
             with self.assertRaisesRegex(ValueError, "脱离"):
                 combined.check_prepared(self.root, result.copy())
-            with self.assertRaisesRegex(ValueError, "没有编队"):
-                backend.deploy(self.root, 14, 4, 3, placeholder)
-            self.assertEqual(backend.deploy(self.root, 14, 4, 3, placeholder, [1]), ({1}, 1, 1))
+            self.assertEqual(backend.deploy(self.root, 14, 4, 3, placeholder), ({1, 2}, 1, 0))
 
     def test_after_host_check_preserves_arena_and_source_ids_and_rejects_lost_mount(self):
         rider = dict(record(41), mounts=[dict(type=3516)], source_index=0, deploy_troop=True)

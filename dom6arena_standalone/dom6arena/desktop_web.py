@@ -345,9 +345,7 @@ def checked_picks(info, picks):
         seen.add(identity)
         if not isinstance(pick.get("excluded", []), list) or not all(isinstance(k, str) for k in pick.get("excluded", [])):
             raise ValueError("移除名单无效")
-        troops = pick.get("deployTroops", [])
-        if (not isinstance(troops, list) or any(not isinstance(k, str) for k in troops)
-                or len(troops) != len(set(troops)) or not isinstance(pick.get("rosterHash", ""), str)):
+        if not isinstance(pick.get("rosterHash", ""), str):
             raise ValueError("参战名单无效")
         if pick.get("phase") not in ("before", "after"):
             raise ValueError("战报时间无效")

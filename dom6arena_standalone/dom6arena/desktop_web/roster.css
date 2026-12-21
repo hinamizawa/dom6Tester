@@ -9,10 +9,6 @@
 #roster-list .roster-leader { background: #ecead9; border-left: 3px solid var(--gold); }
 #roster-list .roster-leader:hover { background: #e5e3d1; }
 #roster-list .roster-leader label { font-weight: 650; }
-#roster-list .roster-leader .roster-solo {
-  flex: none; gap: 5px; padding: 5px 2px; font-size: 13px; color: var(--accent);
-}
-#roster-list .roster-solo:has(:disabled) { color: var(--muted); cursor: default; }
 #roster-list .roster-identity { flex: 1; min-width: 0; }
 #roster-list .roster-identity > :last-child { margin: 0 0 5px 37px; }
 #roster-list small { font-weight: 400; }
@@ -21,9 +17,6 @@
 #roster-list button { min-height: 28px; padding: 2px 7px; font-size: 12px; }
 #roster-list .roster-team { color: var(--accent); font-weight: 600; }
 #roster-list .roster-quantity { width: 5.3em; min-height: 29px; padding: 2px 5px; text-align: right; }
-#roster-deploy-row { display: flex; align-items: center; gap: 7px; margin: 0; cursor: pointer;
-  font-size: 13px; font-weight: 600; color: var(--accent); }
-#roster-deploy { width: 17px; min-height: 17px; flex: none; margin: 0; accent-color: var(--accent); }
 #roster-note { flex: none; max-height: 4.5em; overflow: auto; }
 #roster-count { flex: 1 1 12em; font-variant-numeric: tabular-nums; }
 @media (max-width: 670px) {

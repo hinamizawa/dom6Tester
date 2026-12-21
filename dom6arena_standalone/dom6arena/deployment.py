@@ -24,7 +24,6 @@ def placements(records, unknown, province, attacking):
             squads[squad][unit_name(kind)] += 1
 
     marks = []
-    held = 0
     for kind, com in commanders:
         tail = com["tail"]
         # Five signed x bytes, then five y bytes, in the original squad slot order.
@@ -39,17 +38,13 @@ def placements(records, unknown, province, attacking):
                                x=struct.unpack_from("b", tail, 152 + slot)[0],
                                y=struct.unpack_from("b", tail, 157 + slot)[0],
                                count=sum(troops.values()), units=dict(troops)))
-        stays = not groups and attacking and not com.get("deploy")
-        if stays:
-            held += 1
         if not com.get("separate_mark"):
             marks.append(dict(kind="commander", key=com.get("roster_key"), name=com["name"], province=province,
                               script=battle_scripts.describe(com, com.get("state")),
-                              x=x, y=y, count=1, held=stays, units={unit_name(kind): 1}))
+                              x=x, y=y, count=1, held=False, units={unit_name(kind): 1}))
         marks.extend(groups)
     unattached = sum(sum(types.values()) for types in squads.values())
-    return dict(marks=marks, unknown=unknown, held=held + (unattached if attacking else 0),
-                unplaced=0 if attacking else unattached)
+    return dict(marks=marks, unknown=unknown, held=0, unplaced=unattached)
 
 
 def preview(turn, query, engine=None):
@@ -111,15 +106,15 @@ def preview(turn, query, engine=None):
                       and participants.same_god(row, pick["_god_uid"], pick.get("_god_type", row["id"]))}
             excluded.update(copies)
             kept = [row for row in rows if row["key"] not in excluded]
-            chosen = roster.troop_choices(pick, kept)
             if pick.get("adjustments"):
                 commanders = {row["key"]: row for row in kept if row.get("com")}
                 for edit in pick["adjustments"]:
+                    if "deploy" in edit and "items" not in edit:
+                        continue
                     selected = commanders.pop(edit.get("key"), None)
                     if not selected:
-                        raise ValueError("无法确认指挥官，请重新核对装备和出战选择")
-                    if participants._intent(selected, edit)["deploy"]:
-                        selected["com"] = dict(selected["com"], deploy=True)
+                        raise ValueError("无法确认指挥官，请重新核对装备")
+                    participants._intent(selected, edit)
             if pick["kind"] == "scout" and not any("spec" in row for row in rows):
                 sources.append(dict(province=province, scout=True, marks=[], unknown=len(kept)))
                 continue
@@ -131,22 +126,14 @@ def preview(turn, query, engine=None):
                 records.append((god["id"], dict(god["com"], name=god["commander"],
                                                 deploy=True, separate_mark=True), None))
             attacking = side == query["attacker"]
-            owned = {slot for _, com, _ in records for slot in com["squads"]}
-            owned.update(slot for row in kept if row.get("com") for slot in row["com"]["squads"])
-            forced = 0
             for row in kept:
                 squad = row["squad"]
-                if attacking and row["key"] in chosen and squad not in owned:
-                    # A loose soldier has no source position to draw.
-                    forced += 1
-                    continue
                 if squad is None and row["uid"] is not None and not row["commander"]:
                     squad = 0xffffffff
                 com = dict(row["com"], roster_key=row["key"],
                            state=row.get("spec", {}).get("state")) if row.get("com") else None
                 records.append((row["id"], com, squad))
             placement = placements(records, 0, province, attacking)
-            placement["unplaced"] += forced
             sources.append(dict(province=province, **placement))
         result[side] = sources
     return result

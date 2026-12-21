@@ -172,5 +172,5 @@ class RosterTests(unittest.TestCase):
             self.assertEqual([r["key"] for r in rows], ["u41", "u43"])
             self.assertTrue(all("spec" not in r and "com" not in r for r in rows))
             preview, = deployment.preview(path, query)["player"]
-            self.assertEqual(preview["held"], 1)
+            self.assertEqual((preview["held"], preview["unplaced"]), (0, 1))
             self.assertEqual(path.read_bytes(), turn(36))

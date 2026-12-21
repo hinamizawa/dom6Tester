@@ -317,16 +317,12 @@ def describe(raw, pick, orders=None, *, planes=()):
 
 
 def troop_choices(pick, kept):
-    """Only surviving identified soldiers can opt in to an unformed attack."""
-    keys = pick.get("deployTroops", [])
-    if not isinstance(keys, list) or any(not isinstance(k, str) for k in keys):
-        raise ValueError("指定参战士兵的名单无效")
-    chosen = set(keys)
-    if chosen:
-        available = {row["key"] for row in kept if row["uid"] is not None and not row["commander"]}
-        if chosen - available or len(chosen) != len(keys):
-            raise ValueError("指定参战的士兵缺少身份、被排除、合并或重复选择，请重新筛选")
-    return chosen
+    """Retain legacy annotations only for identified soldiers still selected."""
+    keys = pick.get("deployTroops")
+    if not isinstance(keys, list) or not keys:
+        return set()
+    available = {row["key"] for row in kept if row["uid"] is not None and not row["commander"]}
+    return {key for key in keys if isinstance(key, str) and key in available}
 
 
 def identity(row):
@@ -400,16 +396,11 @@ def exclusions(picks, rosters, turns, *, ordered=()):
 
 
 def attack_issue(army, rosters, *, ordered=()):
-    """Check the merged attacking roster before starting a Web job.
-
-    Squad IDs and leader keys belong to a single observation. An empty squad
-    slot, or a soldier whose commander lost a merge, cannot enable an attack.
-    """
+    """Report a lack of commanders without requiring a squad or an extra opt-in."""
     picks = army["picks"]
     omitted = exclusions(picks, rosters, [pick["turn"] for pick in picks], ordered=ordered)
     model = army.get("assumptions", {})
-    synthetic = bool(model.get("extra"))
-    commanders, soldiers, solo = 0, 0, []
+    soldiers = 0
     for i, (pick, rows, skip) in enumerate(zip(picks, rosters, omitted, strict=True)):
         kept = [row for row in rows if row["key"] not in skip]
         if (army.get("nation") == 0 and pick["kind"] == "scout" and len(kept) > 1
@@ -417,33 +408,10 @@ def attack_issue(army, rosters, *, ordered=()):
                 and all(r["uid"] is None and not r["commander"] for r in rows)):
             # Anonymous independents are assigned leaders during construction.
             return None
-        leaders = {row["key"] for row in kept if row["commander"]}
-        volunteers = {(edit["key"], edit["uid"]) for edit in pick.get("adjustments", [])
-                      if edit.get("deploy") is True}
-        for row in kept:
-            if row["commander"]:
-                commanders += 1
-                if row.get("uid") is None and pick.get("kind") == "battle":
-                    return None
-                if row["uid"] is not None and row.get("equipment") is not None:
-                    if (row["key"], row["uid"]) in volunteers:
-                        return None
-                    solo.append(dict(index=i, key=row["key"], uid=row["uid"]))
-            elif row["leader"] in leaders:
-                return None
-            elif pick["kind"] == "scout" and row["uid"] is None:
-                # The builder assigns estimated troops and reinforcements to
-                # available leaders. A manual count of zero removes the type.
-                counts = model.get("counts", {}).get(str(pick["province"]), {})
-                if counts.get(str(row["id"]), 1):
-                    synthetic = True
-            else:
-                soldiers += 1
-    if commanders and synthetic:
-        return None
-    # Offer bulk consent only when every remaining unit can actually opt in.
-    return dict(commanders=commanders, soldiers=soldiers,
-                solo=solo if not soldiers and len(solo) == commanders else [])
+        if any(row["commander"] for row in kept):
+            return None
+        soldiers += len(kept)
+    return dict(commanders=0, soldiers=soldiers, solo=[])
 
 
 def prepare(picks, nation, player_orders=None, *, read_turn=None, estimates=None):

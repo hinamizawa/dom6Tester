@@ -89,7 +89,7 @@ on(id("chart-plot"),"pointermove",event => {
 });
 new ResizeObserver(paintChart).observe(id("chart-plot"));
 
-let formationVersion = 0, locations = [], allLocations = [];
+let formationVersion = 0, locations = [];
 const armyColor = { player: "#80dbcd", enemy: "#efa78e" };
 function positionName(group) {
   return group.label + ' · ('+group.x+', '+group.y+') · '+group.marks.length+' 支';
@@ -129,7 +129,6 @@ async function openFormation() {
         const prefix = 'T'+source.turn+' · 省 '+source.province+'　';
         if (source.scout) notes.push(prefix+'侦察估计，站位未知');
         if (source.unknown) notes.push(prefix+source.unknown+' 个单位缺少布阵记录');
-        if (source.held) notes.push(prefix+source.held+' 个单位无有效编队，自动进攻时留守');
         if (source.unplaced) notes.push(prefix+source.unplaced+' 个单位无小队站位，由引擎部署');
         for (const mark of source.marks) {
           const key = [side,mark.x,mark.y].join('/');
@@ -139,19 +138,16 @@ async function openFormation() {
         }
       }
     }
-    allLocations = [...groups.values()];
-    id("field-only").checked = id("mode").value !== "prebattle";
+    locations = [...groups.values()];
     id("formation-notes").textContent = notes.join('。');
     id("formation-status").textContent = "按源存档的指挥官和小队中心绘制。战场地形、单位体型和引擎避让会影响实际落点。";
     id("formation-view").hidden = false;
-    filterFormation();
+    showFormationLocations();
   } catch (error) {
     if (version === formationVersion) id("formation-status").textContent = error.message;
   }
 }
-function filterFormation() {
-  locations = allLocations.map(g => ({...g, marks: g.marks.filter(m => !id("field-only").checked || !m.held)}))
-    .filter(g => g.marks.length);
+function showFormationLocations() {
   for (const [index, heading] of ["left-army","right-army"].entries()) {
     const count = locations.filter(g => g.right === Boolean(index))
       .reduce((total,g) => total + g.marks.reduce((n,mark) => n+mark.count,0), 0);
@@ -199,7 +195,7 @@ function paintFormation(updateDetails = true) {
   id("formation-detail").replaceChildren(...details.map(m => {
     const title = m.kind==="commander" ? "指挥官 " : "第 "+(m.slot+1)+" 小队 · ";
     const troops = Object.entries(m.units).map(([name,n])=>name+" × "+n).join("，");
-    const row = element("li","省 "+m.province+" · "+title+m.name+(m.held ? "（自动进攻时留守）" : "")+"　"+troops);
+    const row = element("li","省 "+m.province+" · "+title+m.name+"　"+troops);
     if (m.kind === "commander") row.append(battleScript(m.script, m.turn));
     Workbench.editMark(row, m);
     return row;
@@ -218,8 +214,7 @@ on(id("formation-plot"),"pointerdown",event => {
 on(id("preview"),"click",openFormation);
 on(id("close-formation"),"click",()=>id("formation-dialog").close());
 on(id("formation-dialog"),"close",()=>{
-  if (!id("formation-dialog").open) { ++formationVersion; locations=[]; allLocations=[]; }
+  if (!id("formation-dialog").open) { ++formationVersion; locations=[]; }
 });
-on(id("field-only"),"change",filterFormation);
 on(id("formation-choice"),"change",paintFormation);
 new ResizeObserver(() => paintFormation(false)).observe(id("formation-plot"));

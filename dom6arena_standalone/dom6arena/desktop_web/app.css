@@ -240,7 +240,6 @@ h3 { font-size: 18px; margin: 0; }
   .map-toolbar { gap: 5px; } .chart-probe output { width: 100%; } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } button { transition: none; } }
 .army-flag { width: 24px; height: 17px; object-fit: contain; margin-right: 5px; vertical-align: -3px; }
-.formation-filter { display: flex; align-items: center; gap: 5px; font-size: 13px; }
 .picks button { flex: none; white-space: nowrap; }
 #province-search { gap: 4px; }
 #province-id { width: 91px; }
@@ -252,8 +251,8 @@ h3 { font-size: 18px; margin: 0; }
 .merge-note { display: block; color: var(--accent); margin: 5px 0; }
 .pretender { margin: 2px 0 8px; padding: 6px 0; border-block: 1px solid var(--line); }
 .pretender .bar { justify-content: space-between; }
-.pretender .bar label, #gear-deploy-row { display: flex; gap: 6px; align-items: center; margin: 0; cursor: pointer; }
-.pretender input, #gear-deploy { margin: 0; min-height: 16px; width: 16px; accent-color: var(--accent); }
+.pretender .bar label { display: flex; gap: 6px; align-items: center; margin: 0; cursor: pointer; }
+.pretender input { margin: 0; min-height: 16px; width: 16px; accent-color: var(--accent); }
 .pretender-info { display: block; margin-top: 3px; overflow-wrap: anywhere; }
 .battle-script { margin: 4px 0; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .battle-script summary { cursor: pointer; color: var(--accent); font-weight: 600; }

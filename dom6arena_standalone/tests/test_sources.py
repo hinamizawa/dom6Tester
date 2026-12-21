@@ -93,7 +93,7 @@ class SourceTests(unittest.TestCase):
             request = dict(mode='auto', attacker=side, **{side: army})
             with self.subTest(side=side, index=index), patch.object(
                     self.handler, 'deployment', return_value={'units': [leader]}) as read:
-                self.assertEqual(self.handler.check_attack(request, sources)['solo'][0]['uid'], 7)
+                self.assertIsNone(self.handler.check_attack(request, sources))
                 read.assert_called_once_with(sources[index], side, army['picks'], side, orders, describe=True)
                 self.assertIsNone(self.handler.check_attack(dict(request, mode='prebattle'), sources))
                 army['pretender'] = dict(uid=1)
