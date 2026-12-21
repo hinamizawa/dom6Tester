@@ -517,7 +517,12 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
             tail = commander[2] + arena_build.COM_BODY - arena_build.COM_TAIL
             struct.pack_into("<I", raw, tail + arena_build.T_PROV, destination)
     world.write_bytes(raw)
-    return moved, len(leaders), len(units) - len(moved)
+    # Count the same individuals as the roster, even when a mounted
+    # commander has transferred away their last soldier and stays behind.
+    held = sum(1 for uid, (off, _, _) in units.items()
+               if uid not in moved and uid != placeholder
+               and struct.unpack_from("<i", raw, off + 81)[0] <= 0)
+    return moved, len(leaders), held
 
 
 def read_result(save, log, attacker, defender, province, moved, leader_count, detail_path=None,

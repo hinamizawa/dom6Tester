@@ -703,10 +703,10 @@ def _force_pretender_alive(buf: bytearray, nation: int, *, trn: bool) -> int:
 #     [u32 comid][xor-encoded name][0x4f][u32 unit id]
 #     [5 x u32 squad id (ff ff ff ff = empty slot)]
 #     [181 byte tail: items, magic paths, battle orders]
-# Tail fields that reference the world and therefore need remapping:
-#     +92  u32 province the commander is in (0 when none)
+# Selected tail fields:
+#     +92  order argument, including the destination for movement orders
 #     +112 5 x u16 personal spell script (verified by engine spell validation)
-#     +126..129 separate word and byte fields in 6.40. Keep the original bytes.
+#     +126 u16 army number, followed by two separate bytes at +128 and +129
 #     +140 u8  the commander's order/status code, dropped on transplant
 #     +141 9 x u8 carried gems (F,A,W,E,S,D,N,G,B)
 #     +152 29 bytes of squad layouts/orders
@@ -716,7 +716,7 @@ COM_TAIL = 181
 T_PROV = 92
 T_SPELL_SCRIPTS = 112   # five u16 spell ids; 0 = empty, fffd = no spell order
 T_SPELL_SCRIPTS_END = T_SPELL_SCRIPTS + 10
-T_PERSONAL = 126        # preserve through +129, including the pretender's final byte
+T_PERSONAL = 126        # start of the army number and two adjacent bytes
 T_PATHS = 130           # ten bytes: F,A,W,E,S,D,N,G,B,H
 T_ORDER = 140           # one byte; +141 starts the nine gem counts
 T_SQUAD_LAYOUT = 152    # 29 bytes: squad layouts and squad battle orders
@@ -905,16 +905,15 @@ def _source_com(h2_raw: bytes | None, trn_raw: bytes, uid: int
                 ) -> dict | None:
     """A source commander's com record, orders file first.
 
-    ``.2h`` holds the player's current state (items, carried gems, magic
-    paths, squads, battle script). The processed ``.trn`` provides the same
-    turn's starting snapshot and determines which units are commanders.
+    Matched orders supply items, gems, army number, squads and battle script.
+    The processed turn determines commander identity and individual paths.
     """
     tables = binary_records.current(trn_raw)
     if tables is not None:
         source = tables.commander(trn_raw, uid)
         if source is None or not h2_raw:
             return source
-        return pending.commander_update(h2_raw, source)
+        return pending.commander_update(h2_raw, source, turn=trn_raw)
     com = _trn_commander(h2_raw, uid) if h2_raw else None
     if com is not None and _com_tail_ok(com.get('tail') or b''):
         return dict(com, script_source='orders')
@@ -990,6 +989,11 @@ def _allowed_item(iid):
 T_SPELL_SLOT_MAX = 0x4000   # real spell ids sit far below this
 
 
+def _allowed_spell_slot(value):
+    # Includes zero and the 0xfffb..0xffff no-order markers.
+    return value < T_SPELL_SLOT_MAX or value >= 0xfffb
+
+
 def _com_tail_ok(tail: bytes) -> bool:
     """True when ``tail`` is a real 181-byte com tail, not a stale text block.
 
@@ -1009,14 +1013,7 @@ def _com_tail_ok(tail: bytes) -> bool:
         return False
     if any(not _allowed_item(v) for v in _items_of(tail)):
         return False
-    for k in range(5):
-        v = struct.unpack_from('<H', tail, T_SPELL_SCRIPTS + 2 * k)[0]
-        # 0xfffb..0xffff are the "no spell order" markers real saves use
-        # (0xfffb, 0xfffc, 0xfffd, 0xfffe and the 0xffff terminator).
-        if v == 0 or v < T_SPELL_SLOT_MAX or v >= 0xFFFB:
-            continue
-        return False
-    return True
+    return all(_allowed_spell_slot(v) for v in struct.unpack_from('<5H', tail, T_SPELL_SCRIPTS))
 
 
 def _sanitize_items(tail: bytearray, who: str) -> bytearray:

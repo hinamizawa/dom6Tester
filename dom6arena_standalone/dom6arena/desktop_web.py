@@ -531,13 +531,15 @@ class Handler(BaseHTTPRequestHandler):
             return None
         # Read the same ordered sources as the roster editor. Description
         # checks the original fingerprint, including pending player orders.
-        rosters = []
-        for pick in army["picks"]:
+        rosters, ordered = [], set()
+        for i, pick in enumerate(army["picks"]):
             index = pick["file_index"]
             orders = side == "player" and index == 0 and not sources[0][1]["archive"]
             result = self.deployment(sources[index], side, [pick], side, orders, describe=True)
+            if result.get("with_orders"):
+                ordered.add(i)
             rosters.append(result["units"])
-        return roster.attack_issue(army, rosters)
+        return roster.attack_issue(army, rosters, ordered=ordered)
 
     def preview(self, data):
         if data["attacker"] not in ("player", "enemy"):
@@ -563,8 +565,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.deployment(sources[index], side, group, data["attacker"], orders, describe)
 
             if len(picks) > 1:
-                rows = [inspect_group([p], True)["units"] for p in picks]
-                dropped = roster.exclusions(picks, rows, [p["turn"] for p in picks])
+                descriptions = [inspect_group([p], True) for p in picks]
+                rows = [d["units"] for d in descriptions]
+                ordered = {i for i, d in enumerate(descriptions) if d.get("with_orders")}
+                dropped = roster.exclusions(picks, rows, [p["turn"] for p in picks], ordered=ordered)
                 for pick, keys in zip(picks, dropped):
                     pick["excluded"] = sorted(keys)
             for pick_index, pick in enumerate(picks):

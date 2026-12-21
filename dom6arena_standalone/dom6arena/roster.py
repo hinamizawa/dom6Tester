@@ -347,7 +347,7 @@ def report_key(pick, turn):
             pick["nation"], pick.get("copy"), pick.get("phase", "before"))
 
 
-def exclusions(picks, rosters, turns):
+def exclusions(picks, rosters, turns, *, ordered=()):
     """Choose one national copy per battle side before counting anonymous survivors."""
     views = {}
     for i, (pick, rows, turn) in enumerate(zip(picks, rosters, turns, strict=True)):
@@ -360,8 +360,12 @@ def exclusions(picks, rosters, turns):
     # Select one snapshot per individual. At equal turn prefer current
     # records over earlier observations, regardless of selection order.
     priority = {"own": 4, "observed": 3, "scout": 2}
-    ranks = [(turn, priority.get(p.get("kind"), int(p.get("phase") == "after")))
-             for p, turn in zip(picks, turns, strict=True)]
+    # Break same-turn ties for the entire current province, including
+    # soldiers. An archived copy must not split a pending squad from its
+    # commander. Callers identify the sources that actually read orders.
+    ranks = [(turn, priority.get(p.get("kind"), int(p.get("phase") == "after")),
+              p.get("kind") == "own" and i in ordered)
+             for i, (p, turn) in enumerate(zip(picks, turns, strict=True))]
     blocked, removed, winners, seen = [], set(), {}, {}
     for i, (pick, rows, turn) in enumerate(zip(picks, rosters, turns, strict=True)):
         keys = pick.get("excluded", [])
@@ -395,14 +399,14 @@ def exclusions(picks, rosters, turns):
     return blocked
 
 
-def attack_issue(army, rosters):
+def attack_issue(army, rosters, *, ordered=()):
     """Check the merged attacking roster before starting a Web job.
 
     Squad IDs and leader keys belong to a single observation. An empty squad
     slot, or a soldier whose commander lost a merge, cannot enable an attack.
     """
     picks = army["picks"]
-    omitted = exclusions(picks, rosters, [pick["turn"] for pick in picks])
+    omitted = exclusions(picks, rosters, [pick["turn"] for pick in picks], ordered=ordered)
     model = army.get("assumptions", {})
     synthetic = bool(model.get("extra"))
     commanders, soldiers, solo = 0, 0, []
@@ -444,7 +448,7 @@ def attack_issue(army, rosters):
 
 def prepare(picks, nation, player_orders=None, *, read_turn=None, estimates=None):
     """Merge known identities once, including the known part of partial scouts."""
-    files, turns, rosters = {}, [], []
+    files, turns, rosters, ordered = {}, [], [], set()
     for i, pick in enumerate(picks):
         if pick["nation"] != nation:
             raise ValueError("同一方的部队须来自同一国家")
@@ -458,10 +462,12 @@ def prepare(picks, nation, player_orders=None, *, read_turn=None, estimates=None
             rows = estimates[i]
         else:
             orders = player_orders if pick.get("_primary") else None
+            if orders and pick["kind"] == "own":
+                ordered.add(i)
             rows = records(raw, pick, orders)
         turns.append(struct.unpack_from("<I", raw, 14)[0])
         rosters.append(rows)
-    skip = exclusions(picks, rosters, turns)
+    skip = exclusions(picks, rosters, turns, ordered=ordered)
     selected = []
     for i, (rows, omitted) in enumerate(zip(rosters, skip, strict=True)):
         kept = [row for row in rows if row["key"] not in omitted]

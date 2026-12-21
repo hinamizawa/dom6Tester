@@ -61,7 +61,7 @@ def current_commander(raw, unit, design, orders=None):
     if com and orders and research.file_nation(raw) == unit["nation"]:
         if binary_records.current(raw) is not None:
             from .orders import commander_update
-            return commander_update(orders, com)
+            return commander_update(orders, com, turn=raw)
         if pending := named_commander(orders, name, uid):
             return dict(pending, script_source="orders")
     return com
@@ -107,10 +107,10 @@ def find(raw: bytes, nation: int, orders: bytes | None = None, *, units=None, de
         from .trial_errors import notice
         notice('神明带有骑乘标记但没有对应的坐骑记录, 请核对实际参战状态.')
 
-    name = design['god']
     com = current_commander(raw, unit, design, orders)
     if not com:
         raise ValueError('无法确认神明的指挥官记录, 请尝试该国自己的回合文件')
+    name = com['name'] or design['god']
     try:
         display = name.encode('latin1').decode('utf-8')
     except UnicodeError:

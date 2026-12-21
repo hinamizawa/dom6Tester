@@ -13,7 +13,53 @@ def owns_turn(raw, nation, path, expected_stem):
     return not expected_stem or path.stem == expected_stem
 
 
-def commander_update(orders, source):
+def commander_update(orders, source, *, turn=None):
+    """Use the paired army table before looking for individual records."""
+    from . import arena_build, battle_scripts
+
+    uid = source["uid"]
+    table = binary_records.pending_orders(orders)
+    if table is not None:
+        match = table.commander(orders, uid)
+        if match is None:
+            return source
+        if (match["comid"] != source["comid"]
+                or (turn is not None and not binary_records.same_unit(turn, orders, uid))):
+            notice(f"单位 {uid} 的身份与指挥官命令不符, 已改用回合初记录.")
+            return source
+    else:
+        match = _partial_commander(orders, source)
+        if match is None:
+            return source
+
+    # The commander's own path vector can differ from the national design.
+    # Restore only individual state. Do not undo a zero or an empty slot.
+    command = bytearray(match["tail"])
+    changed = []
+    for label, field in (("英雄能力", battle_scripts.HERO),
+                         ("个人字段 128–129", battle_scripts.PERSONAL),
+                         ("魔法路径", battle_scripts.PATHS)):
+        if command[field] != source["tail"][field]:
+            changed.append(label)
+            command[field] = source["tail"][field]
+    if changed:
+        notice(f"单位 {uid} 命令中的{'、'.join(changed)}与回合初不同, 已保留对应的回合初记录.")
+
+    # Once identity and record boundaries are known, one unsupported item
+    # or script slot cannot invalidate a rename, transfer or other orders.
+    for slot, item in enumerate(arena_build._items_of(command)):
+        if not arena_build._allowed_item(item):
+            struct.pack_into("<h", command, slot * 2, 0)
+            notice(f"单位 {uid} 的命令中装备格 {slot + 1} 无法使用物品 {item}, 已清空该格, 保留其他命令.")
+    for slot, spell in enumerate(battle_scripts.slots(command)):
+        if not arena_build._allowed_spell_slot(spell):
+            offset = arena_build.T_SPELL_SCRIPTS + 2 * slot
+            command[offset:offset + 2] = source["tail"][offset:offset + 2]
+            notice(f"单位 {uid} 的命令中施法脚本第 {slot + 1} 格无法核实 ({spell}), 仅该格沿用回合初记录.")
+    return dict(match, tail=bytes(command), script_source="orders")
+
+
+def _partial_commander(orders, source):
     """Bind a partial orders record to both IDs from the processed commander table.
 
     The editor can rename a commander. In that case use the command number
@@ -48,30 +94,26 @@ def commander_update(orders, source):
                 continue
             if not name or not name.isprintable():
                 continue
-        # Pending orders can change equipment, formations, gems and spells.
-        # A copied heroic ability or path vector is not a new decision. In
-        # particular it must not undo a path loss already recorded this turn.
         if len(tail) != arena_build.COM_TAIL:
             notice(f"单位 {uid} 的指挥官命令不完整, 保留回合初记录.")
             continue
-        command = bytearray(tail)
-        for field in (battle_scripts.HERO, battle_scripts.PERSONAL, battle_scripts.PATHS):
-            command[field] = source["tail"][field]
-        if not arena_build._com_tail_ok(command):
+        # Without a table boundary, an apparent ID and name can be text.
+        # Check the candidate before considering it a duplicate.
+        check = bytearray(tail)
+        check[battle_scripts.PATHS] = source["tail"][battle_scripts.PATHS]
+        if not arena_build._com_tail_ok(check):
             notice(f"单位 {uid} 的指挥官命令无法核实, 保留回合初记录.")
             continue
+        candidate = binary_records.Tables({}, {uid: (start, body)}).commander(orders, uid)
         if match is not None:
+            if (candidate["name"], candidate["slots"], tail) == (match["name"], match["slots"], match["tail"]):
+                continue
             notice(f"单位 {uid} 有多份指挥官命令, 已改用回合初记录.")
-            return source
-        match = binary_records.Tables({}, {uid: (start, body)}).commander(orders, uid)
-        if tail != command:
-            notice(f"单位 {uid} 命令中的个人状态与回合初不同, 保留回合初的英雄能力、个人字段和魔法路径.")
-        match.update(tail=bytes(command), script_source="orders")
-    if match is not None:
-        return match
-    if conflict:
+            return None
+        match = candidate
+    if match is None and conflict:
         notice(f"单位 {uid} 的指挥官编号与命令不符, 已改用回合初记录.")
-    return source
+    return match
 
 
 def read_orders(path):

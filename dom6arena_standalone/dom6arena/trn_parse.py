@@ -947,6 +947,10 @@ def order_squads(raw, orders):
         return {}
     identities = None
     if binary_records.current(raw) is not None:
+        table = binary_records.pending_orders(orders)
+        if table is not None:
+            return {uid: struct.unpack_from("<I", orders, off + 28)[0]
+                    for uid, off in table.units.items() if binary_records.same_unit(raw, orders, uid)}
         identities = {r['uid']: (r['nation'], r['type']) for r in current_unit_records(raw)}
     return {r['uid']: struct.unpack_from('<I', orders, r['pos'] + 32)[0]
             for r in unit_records(orders, exclude=vcr_ranges(orders), identities=identities)}

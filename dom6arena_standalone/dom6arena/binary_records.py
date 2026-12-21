@@ -39,7 +39,7 @@ class Tables:
                     tail=bytes(raw[body + 24:end]), start=start, end=end)
 
 
-def _walk(raw, pos, limit):
+def _walk(raw, pos, limit, *, orders=False):
     units = {}
     while pos + 4 <= limit:
         uid, = _WORD.unpack_from(raw, pos)
@@ -57,6 +57,9 @@ def _walk(raw, pos, limit):
     while pos + 4 <= limit:
         cid, = _WORD.unpack_from(raw, pos)
         if cid in _END:
+            if orders:
+                # A separate list of national orders can follow this table.
+                return Tables(units, commands)
             trailer = raw[pos + 4:min(limit, pos + 16)]
             if trailer.startswith((_NEXT, b'\xff' * 8 + b'\0' * 4)):
                 return Tables(units, commands)
@@ -76,14 +79,14 @@ def _walk(raw, pos, limit):
     return None
 
 
-def _locate(raw, pos, limit, marker):
+def _locate(raw, pos, limit, marker, *, orders=False):
     found = None
     while (at := raw.find(marker, pos, limit)) >= 0:
         pos = at + 1
         sentinel = at + len(marker)
         if sentinel + 4 > limit or _WORD.unpack_from(raw, sentinel)[0] not in _END:
             continue
-        tables = _walk(raw, sentinel + 4, limit)
+        tables = _walk(raw, sentinel + 4, limit, orders=orders)
         if tables is not None:
             if found is not None:
                 return None
@@ -108,6 +111,36 @@ def current(raw):
     if national(raw):
         return _current(bytes(raw))
     return None
+
+
+@lru_cache(maxsize=4)
+def _orders(raw):
+    # The private national record ends in 02 01 ff ff, followed by
+    # the sentinel before the unit table. Leave the final order-list
+    # terminator, version trailer and checksum outside the walk.
+    if raw[-11:-2] == b'\xff\xff\xff\xff\x00\x02\x31\x00\x00':
+        return _locate(raw, 38, len(raw) - 11, b'\x02\x01\xff\xff', orders=True)
+    return None
+
+
+def pending_orders(raw):
+    """Locate an army in already paired orders. Pairing belongs to orders.py."""
+    if (len(raw) >= 49 and raw.startswith(b'\x01\x02\x04DOM')
+            and _WORD.unpack_from(raw, 10)[0] == 641 and raw[18:22] == bytes(4)):
+        return _orders(bytes(raw))
+    return None
+
+
+def same_unit(turn, orders, uid):
+    """Check a pending unit's type and nation against its current body."""
+    source, pending = current(turn), pending_orders(orders)
+    if source is None or pending is None:
+        return False
+    current_pos = source.units.get(uid)
+    pending_pos = pending.units.get(uid)
+    return (current_pos is not None and pending_pos is not None
+            and all(turn[current_pos + k:current_pos + k + 2] == orders[pending_pos + k:pending_pos + k + 2]
+                    for k in (32, 64)))
 
 
 @lru_cache(maxsize=8)

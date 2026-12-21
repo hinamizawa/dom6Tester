@@ -41,10 +41,11 @@ class Script:
     tail: bytes | None = None
 
 
-# Two u16s immediately after the five spell IDs hold the heroic ability
-# and its strength. Native code reads the following word and two bytes separately.
+# In 6.40 the word after the heroic pair is the army number. The game
+# can assign or clear it when editing orders, independently of squad IDs.
 HERO = slice(122, 126)
-PERSONAL = slice(126, 130)
+ARMY_NUMBER = slice(126, 128)
+PERSONAL = slice(128, 130)
 PATHS = slice(130, 140)
 GEMS = slice(141, 150)
 
@@ -85,7 +86,8 @@ def check_commander(script, tail, uid, where, *, warn=None):
     if script.tail is None:
         return
     for label, field in (('装备', slice(0, 46)), ('英雄能力', HERO),
-                         ('个人字段 126–129', PERSONAL), ('魔法路径', PATHS), ('宝石', GEMS),
+                         ('军队编号', ARMY_NUMBER), ('个人字段 128–129', PERSONAL),
+                         ('魔法路径', PATHS), ('宝石', GEMS),
                          ('编队战术', slice(152, 181))):
         if tail[field] != script.tail[field]:
             message = f'{where} 指挥官 {uid} 的{label}与战前配置不一致'
@@ -170,6 +172,7 @@ def restore(buf, filename, plans, *, warn=None):
     for _, script, pos in _records(buf, filename, plans, warn):
         if script.tail is not None:
             buf[pos + HERO.start:pos + HERO.stop] = script.tail[HERO]
+            buf[pos + ARMY_NUMBER.start:pos + ARMY_NUMBER.stop] = script.tail[ARMY_NUMBER]
             buf[pos + PERSONAL.start:pos + PERSONAL.stop] = script.tail[PERSONAL]
             buf[pos + PATHS.start:pos + PATHS.stop] = script.tail[PATHS]
             # The extra preparation month can generate gems. Restore carried

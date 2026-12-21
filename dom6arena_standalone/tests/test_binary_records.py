@@ -43,6 +43,13 @@ def turn(units=(), commands=(), prefix=b'', version=641):
             + bytes(8) + prefix + b'\x86\x22' + table(units, commands))
 
 
+def orders_file(units, commands, prefix=b'', extra=b''):
+    from dom6arena import savecrc
+    header = turn()[:18] + bytes(4) + turn()[22:38]
+    return savecrc.fix(header + prefix + b'\x02\x01\xff\xff'
+                       + table(units, commands, extra) + END + b'\x00\x02\x31' + bytes(4))
+
+
 def report(units, commands, *counts):
     def number(n):
         return bytes([n]) if n < 128 else b'\x81' + struct.pack('<H', n)
@@ -96,6 +103,102 @@ class BinaryTests(unittest.TestCase):
         self.assertEqual(trn_parse.order_squads(raw, orders), {0: 37})
         self.assertFalse(trn_parse._looks_like_record(orders, 36))
         self.assertEqual(trn_parse.order_squads(raw, None), {})
+
+    def test_paired_table_ignores_lookalikes_and_keeps_cleared_values(self):
+        original = command(2, 'Old', groups=[9], item=318, gems=7)
+        raw = turn([body(0, squad=9), body(2)], [original])
+        fresh = command(2, 'élise', spell=0, item=0, gems=0)
+        orders = orders_file([body(0), body(2)], [fresh], prefix=body(0, squad=9) + original,
+                             extra=body(0, squad=24) + command(2, 'Other'))
+        self.assertTrue(pending.orders_match(raw, orders))
+        with collect_notices() as messages:
+            team = roster.describe(raw, dict(kind='own', nation=67, province=3), orders)
+            updated = build._source_com(orders, raw, 2)
+        self.assertFalse(messages)
+        self.assertEqual((team[0]['leader'], team[0]['squad'], team[1]['commander']), (None, None, 'élise'))
+        self.assertEqual(updated['slots'], [EMPTY] * 5)
+        self.assertEqual(updated['tail'], fresh[-181:])
+        self.assertEqual(build._source_com(None, raw, 2)['tail'], original[-181:])
+        self.assertIsNone(binary_records.pending_orders(orders[:-1]))
+        self.assertIsNone(binary_records.pending_orders(raw))
+        self.assertIsNone(binary_records.pending_orders(orders_file([body(0)], [fresh])))
+        self.assertIsNone(binary_records.pending_orders(orders_file([body(2)], [fresh, fresh])))
+
+    def test_bad_slot_does_not_discard_the_rest_of_a_verified_order(self):
+        raw = turn([body(2)], [command(2, 'Old', spell=245, gems=9)])
+        fresh = bytearray(command(2, 'New', groups=[13], item=138, spell=200, gems=0))
+        struct.pack_into('<h', fresh, -181, 2000)
+        struct.pack_into('<H', fresh, -181 + 114, 0x4000)
+        fresh[-181 + 126] = 61
+        fresh[-181 + 172] = 12
+        orders = orders_file([body(2)], [fresh])
+        with collect_notices() as messages:
+            com = build._source_com(orders, raw, 2)
+        self.assertEqual((com['name'], com['squads'], com['script_source']), ('New', [13], 'orders'))
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any('装备格 1' in w for w in messages))
+        self.assertTrue(any('第 2 格' in w for w in messages))
+        struct.pack_into('<h', fresh, -181, 0)
+        struct.pack_into('<H', fresh, -181 + 114, 245)
+        self.assertEqual(com['tail'], fresh[-181:])
+
+    def test_order_table_must_match_the_body_and_command_number(self):
+        units = [body(0), body(2)]
+        raw = turn(units, [command(2, 'Iris')])
+        fresh = command(2, 'New', groups=[0], spell=200)
+        for soldier, leader, cmd in ((body(0, squad=0), body(2, 749), fresh),
+                                     (body(0, squad=0), body(2, nation=14), fresh),
+                                     (body(0, squad=0), body(2), struct.pack('<I', 5) + fresh[4:])):
+            orders = orders_file([soldier, leader], [cmd])
+            with collect_notices() as messages:
+                com = build._source_com(orders, raw, 2)
+            self.assertTrue(messages)
+            self.assertEqual(com, build._source_com(None, raw, 2))
+            self.assertEqual(trn_parse.order_squads(raw, orders)[0], 0)
+
+    def test_independent_pretender_displays_the_same_pending_name_as_the_army(self):
+        god = bytearray(body(0, 158))
+        god[21] = 4
+        struct.pack_into('<H', god, 42, 636)
+        raw = turn([god], [command(0, 'Original')])
+        designs = {67: dict(god='Design', title_end=30)}
+        orders = orders_file([god], [command(0, 'élise', item=138, spell=200)])
+        choice = pretenders.find(raw, 67, orders, designs=designs)
+        row, = roster.describe(raw, dict(kind='own', nation=67, province=3), orders)
+        self.assertEqual((choice['name'], row['commander']), ('élise', 'élise'))
+        self.assertEqual(pretenders.find(raw, 67, designs=designs)['name'], 'Original')
+
+    def test_same_turn_orders_win_for_soldiers_and_commanders_in_either_order(self):
+        units = [body(0), body(1), body(2)]
+        raw = turn(units, [command(2, 'Old', item=318, gems=8)])
+        current = [body(0, squad=0), body(1, squad=0), body(2)]
+        updated = command(2, 'New', groups=[EMPTY, 0], gems=0, spell=200, item=138)
+        orders = orders_file(current, [updated])
+        # Deliberately misleading client metadata must not select an archive.
+        primary = dict(kind='own', nation=67, province=3, _source=str(SOURCE), with_orders=False)
+        other = dict(primary, _source=str(SOURCE.with_name('other.trn')), file_index=2, with_orders=True)
+        for picks in ([other, primary], [primary, other]):
+            for drop in ([], ['u1']):
+                side = dict(nation=67, _battle_report_picks=[dict(p, excluded=drop if p is other else [])
+                                                            for p in picks])
+                rows, counts = combined.prepare(side, SOURCE, orders, read_turn=lambda p: raw)
+                self.assertEqual(counts, dict(duplicates=3, excluded=len(drop)))
+                self.assertTrue(all(r['source_index'] == picks.index(primary) for r in rows))
+                leader = rows[-1]
+                self.assertEqual(leader['com']['tail'], updated[-181:])
+                self.assertEqual(leader['com']['name'], 'New')
+                self.assertEqual(len(rows), 3 - len(drop))
+                for row in rows[:-1]:
+                    self.assertEqual(row['original_leader'], leader['uid'])
+                    self.assertEqual(row['report_squad'], leader['com']['slots'][1])
+                unchanged, _ = combined.prepare(side, SOURCE, read_turn=lambda p: raw)
+                self.assertEqual(unchanged[-1]['com']['name'], 'Old')
+                self.assertTrue(all(r['source_index'] == 0 for r in unchanged))
+                later = bytearray(raw)
+                struct.pack_into('<I', later, 14, 40)
+                newer, _ = combined.prepare(side, SOURCE, orders, read_turn=lambda p: raw if p == SOURCE else bytes(later))
+                self.assertEqual(newer[-1]['com']['name'], 'Old')
+                self.assertTrue(all(r['source_index'] == picks.index(other) for r in newer))
 
     def test_fifth_squad_cannot_move_an_assigned_group_to_bodyguard(self):
         slots = [EMPTY, 11, 12, 13, 14]
@@ -311,9 +414,56 @@ class BinaryTests(unittest.TestCase):
         self.assertEqual(updated['name'].encode('latin1').decode(), 'éloïse')
         self.assertEqual(updated['squads'], [91])
         self.assertEqual(updated['script_source'], 'orders')
+        with collect_notices() as messages:
+            duplicate = build._source_com(bytes(40) + renamed + renamed, raw, 2)
+        self.assertFalse(messages)
+        self.assertEqual(duplicate['tail'], updated['tail'])
         self.assertIsNone(build._source_com(orders, raw, 3))
         rows = roster.describe(raw, dict(kind='own', nation=67, province=3), orders)
         self.assertEqual((rows[0]['health']['stars'], rows[0]['health']['leadership']), (1, 15))
+
+    def test_army_number_is_an_order_even_for_a_single_commander(self):
+        for old, new in ((0, 20599), (20599, 0), (701, 702)):
+            with self.subTest(old=old, new=new):
+                original = bytearray(command(2, 'Angel', spell=65535))
+                updated = bytearray(command(2, 'Angel', spell=200, item=138))
+                for record, number in ((original, old), (updated, new)):
+                    struct.pack_into('<H', record, len(record) - build.COM_TAIL + 126, number)
+                    record[-181 + 139] = 2
+                raw = turn([body(2, 2057)], [original])
+                with collect_notices() as warnings:
+                    paired = build._source_com(bytes(40) + updated, raw, 2)
+                self.assertFalse(warnings)
+                self.assertEqual(paired['tail'], updated[-181:])
+                self.assertEqual(build._source_com(None, raw, 2)['tail'], original[-181:])
+                self.assertEqual(paired['squads'], [])
+
+    def test_only_the_conflicting_immutable_field_is_reported(self):
+        raw = turn([body(2)], [command(2, 'Iris')])
+        for offset, label in ((122, '英雄能力'), (128, '个人字段'), (129, '个人字段'), (136, '魔法路径')):
+            with self.subTest(offset=offset), collect_notices() as warnings:
+                record = bytearray(command(2, 'Iris'))
+                record[-181 + 126] = 42
+                record[-181 + offset] = 7
+                com = build._source_com(bytes(40) + record, raw, 2)
+                self.assertEqual(com['tail'][126], 42)
+                self.assertEqual(com['tail'][offset], 0)
+                message, = warnings
+                self.assertEqual([s for s in ('英雄能力', '个人字段', '魔法路径') if s in message], [label])
+
+    def test_scout_only_warning_separates_rounded_total_from_type_counts(self):
+        from unittest.mock import patch
+
+        scout = trn_parse.ScoutReport([(18, 4)], total=5)
+        side = dict(nation=6, _battle_report_picks=[dict(kind='scout', province=68, nation=6,
+                                                       _source=str(SOURCE))])
+        with patch.object(trn_parse, 'scout_report', return_value=scout), collect_notices() as warnings:
+            self.assertIsNone(battle_roster.source_reference(side, lambda p: turn(), turn()))
+        message, = warnings
+        self.assertIn('国家 6', message)
+        self.assertIn('报告约 5 人', message)
+        self.assertIn('按兵种估计 4 人', message)
+        self.assertNotIn('0 名', message)
 
     def test_paired_actions_keep_turn_paths_and_hero_even_if_order_copy_is_stale(self):
         # The current body has Nature 6, even if a stale copy says 7.
@@ -329,7 +479,9 @@ class BinaryTests(unittest.TestCase):
             with collect_notices() as warnings:
                 com = build._source_com(bytes(40) + pending_record, raw, 2)
             self.assertTrue(any('魔法路径' in w for w in warnings))
-            self.assertEqual(com['tail'][122:140], before['tail'][122:140])
+            self.assertEqual(com['tail'][122:126], before['tail'][122:126])
+            self.assertEqual(com['tail'][126:128], bytes(2))
+            self.assertEqual(com['tail'][128:140], before['tail'][128:140])
             self.assertEqual((com['name'], com['squads'], com['tail'][136]), ('Spring', [4], 6))
             self.assertEqual((battle_scripts.slots(com['tail'])[0], com['tail'][140], com['tail'][145]), (928, 4, 3))
             self.assertEqual(build._items_of(com['tail'])[16], 318)

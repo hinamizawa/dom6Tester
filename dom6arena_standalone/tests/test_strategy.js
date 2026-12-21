@@ -4,6 +4,23 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const Strategy = require("../dom6arena/desktop_web/strategy.js");
 
+test("pending orders win same-turn ties for the whole squad in either selection order", () => {
+  const file = require.resolve("../dom6arena/desktop_web/roster.js");
+  const source = require("node:fs").readFileSync(file, "utf8");
+  const select = require("node:vm").runInNewContext(source + "\nrosterSelection", {Strategy});
+  const live = {kind:"own", turn:5, units:records(), excluded:[], with_orders:true};
+  const archive = {...live, units:records(), with_orders:false, excluded:["u2"]};
+  archive.units[2].leader = "u1";
+  for (const picks of [[live, archive], [archive, live]]) {
+    const {rows} = select(picks, live);
+    assert.ok(rows.every(r => r.group.winner === live));
+    assert.equal(rows[2].group.excluded, true);
+    assert.equal(rows[2].unit.leader, "u0");
+  }
+  const newer = {...archive, turn:6};
+  assert.ok(select([live, newer], live).rows.every(r => r.group.winner === newer));
+});
+
 test("a recorded ordinary commander keeps its identity on a pretender chassis", () => {
   const unit = {key:"u0", uid:0, id:158, commander:"Raven", pretender:false};
   const god = {...unit, pretender:true};

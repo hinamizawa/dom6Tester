@@ -244,11 +244,11 @@ class TroopSelectionTests(unittest.TestCase):
                 with self.subTest(leaders=leaders, troops=troops), self.assertRaises(ValueError):
                     backend.deploy(self.root, 14, 4, 3, 5, leaders, troops)
                 self.assertEqual(world.read_bytes(), raw)
-            self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, [1], [2]), ({1, 2, 3}, 1, 2))
+            self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, [1], [2]), ({1, 2, 3}, 1, 1))
             world.write_bytes(raw)
             warnings = []
             self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, [1, 5], [2, 9], warn=warnings.append),
-                             ({1, 2, 3}, 1, 2))
+                             ({1, 2, 3}, 1, 1))
             self.assertEqual(len(warnings), 2)
             self.assertEqual([struct.unpack_from("<H", world.read_bytes(), i * build.STRIDE + 36)[0]
                               for i in range(5)], [3, 3, 3, 4, 4])
@@ -258,9 +258,15 @@ class TroopSelectionTests(unittest.TestCase):
             warnings = []
             self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, [1],
                                             reinforcements={2: 42, 3: 33, 4: 33, 5: 33, 9: 33},
-                                            warn=warnings.append), ({1, 4}, 1, 3))
+                                            warn=warnings.append), ({1, 4}, 1, 1))
             self.assertEqual(len(warnings), 1)
             self.assertIn('1 名新增', warnings[0])
+            # A rider and its mount stay behind together and count once.
+            # The other loose soldier counts once and the placeholder never does.
+            world.write_bytes(raw)
+            self.assertEqual(backend.deploy(self.root, 14, 4, 3, 5, [1]), ({1}, 1, 2))
+            self.assertEqual([struct.unpack_from("<H", world.read_bytes(), i * build.STRIDE + 36)[0]
+                              for i in range(5)], [3, 4, 4, 4, 4])
 
     def test_filtered_ordinary_pretender_leads_its_squad_after_renumbering(self):
         # Choosing a god's province and removing a soldier selects the god

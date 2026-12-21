@@ -170,6 +170,23 @@ class SourceTests(unittest.TestCase):
             self.handler.preview(data)
         self.assertEqual(observed, [(36, True, []), (34, False, ['u2'])])
 
+    def test_preview_breaks_equal_turn_ties_using_the_actual_orders_read(self):
+        self.turns['previous'][1]['turn'] = 36
+        for paired in (False, True):
+            data = dict(self.ids, attacker='player', enemy=[],
+                        player=[dict(pick('previous'), with_orders=True), pick('current')])
+            observed = []
+
+            def fake(source, side, picks, attacker, use_orders, describe):
+                if describe:
+                    return dict(units=[dict(key='u0', uid=0)], with_orders=use_orders and paired)
+                observed.append(picks[0]['excluded'])
+                return {side: [{}], 'stale_orders': False}
+
+            with patch.object(self.handler, 'deployment', side_effect=fake):
+                self.handler.preview(data)
+            self.assertEqual(observed, [['u0'], []] if paired else [[], ['u0']])
+
     def test_incompatible_and_expired_turns_are_rejected(self):
         with patch.dict(self.turns['previous'][1]['signature'], {'maps': 'other'}):
             self.handler.sources(self.ids)
