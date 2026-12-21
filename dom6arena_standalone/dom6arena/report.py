@@ -12,6 +12,7 @@ from .scenario import ResolvedArena, ResolvedSide
 
 ATTACKER = "attacker"
 DEFENDER = "defender"
+THIRD_PARTY = "third_party"
 UNKNOWN = "unknown"
 
 
@@ -23,6 +24,9 @@ class BattleOutcome:
     winner: str
     detailed: bool = False
     losses: dict[str, dict[str, int]] = field(default_factory=dict)
+    winner_id: int | None = None
+    province_owner: int | None = None
+    control: str = UNKNOWN
 
     @property
     def loser(self) -> str:
@@ -34,12 +38,9 @@ class BattleOutcome:
 
 
 def _winner(arena: ResolvedArena, battle: battlelog.Battle) -> str:
-    # Host log player numbers are the nation ids (0 = independents).
-    if battle.winner_id == arena.attacker.nation.id:
-        return ATTACKER
-    if battle.winner_id == arena.defender.nation.id:
-        return DEFENDER
-    if battle.has_unit_data:
+    if battle.winner_id is not None:
+        return battlelog.side_for(battle.winner_id, arena.attacker.nation.id, arena.defender.nation.id)
+    if battle.has_unit_data and battle.attacker_id is None:
         attack_left = sum(battle.counts(ATTACKER, "after").values())
         defend_left = sum(battle.counts(DEFENDER, "after").values())
         if attack_left and not defend_left:
@@ -60,6 +61,10 @@ def collect(arena: ResolvedArena, results: list[RunResult]) -> list[BattleOutcom
                         turn=turn.turn,
                         province=battle.province,
                         winner=_winner(arena, battle),
+                        winner_id=battle.winner_id,
+                        province_owner=battle.province_owner,
+                        control=battlelog.side_for(battle.province_owner, arena.attacker.nation.id,
+                                                   arena.defender.nation.id),
                         detailed=battle.has_unit_data,
                         losses={
                             ATTACKER: battle.losses(ATTACKER),
@@ -105,9 +110,11 @@ def _average_losses(arena: ResolvedArena, outcomes: list[BattleOutcome]) -> dict
 
 def summarise(arena: ResolvedArena, results: list[RunResult]) -> dict:
     outcomes = collect(arena, results)
-    wins = {ATTACKER: 0, DEFENDER: 0, UNKNOWN: 0}
+    wins = {ATTACKER: 0, DEFENDER: 0, THIRD_PARTY: 0, UNKNOWN: 0}
+    control = dict.fromkeys(wins, 0)
     for outcome in outcomes:
         wins[outcome.winner] = wins.get(outcome.winner, 0) + 1
+        control[outcome.control] += 1
 
     total = len(outcomes)
     detailed = [outcome for outcome in outcomes if outcome.detailed]
@@ -120,9 +127,11 @@ def summarise(arena: ResolvedArena, results: list[RunResult]) -> dict:
         "no_battle_runs": [result.game for result in results if not result.battles and not result.error],
         "battles": total,
         "wins": wins,
+        "control": control,
         "win_rate": {
             ATTACKER: round(wins[ATTACKER] / total, 3) if total else 0.0,
             DEFENDER: round(wins[DEFENDER] / total, 3) if total else 0.0,
+            THIRD_PARTY: round(wins[THIRD_PARTY] / total, 3) if total else 0.0,
         },
         "losses": _average_losses(arena, detailed) if detailed else {},
         "outcomes": [
@@ -131,6 +140,10 @@ def summarise(arena: ResolvedArena, results: list[RunResult]) -> dict:
                 "turn": outcome.turn,
                 "province": outcome.province,
                 "winner": outcome.winner,
+                "winner_id": outcome.winner_id,
+                "loser": outcome.loser,
+                "province_owner": outcome.province_owner,
+                "control": outcome.control,
                 "detailed": outcome.detailed,
                 "losses": outcome.losses,
             }
@@ -148,17 +161,14 @@ def write_files(arena: ResolvedArena, summary: dict) -> list[str]:
     csv_path = output / f"report_{arena.game}.csv"
     with csv_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(["run", "turn", "province", "winner", "loser", "detailed", "side", "unit", "deaths"])
+        writer.writerow(["run", "turn", "province", "winner", "loser", "detailed", "side", "unit", "deaths",
+                         "winner_id", "province_owner", "control"])
         for outcome in summary["outcomes"]:
             for side, units in outcome["losses"].items():
-                if not units:
+                for unit, deaths in (units or {"": 0}).items():
                     writer.writerow([outcome["run"], outcome["turn"], outcome["province"],
-                                     outcome["winner"], "unknown" if outcome["winner"] == UNKNOWN else
-                                     (DEFENDER if outcome["winner"] == ATTACKER else ATTACKER),
-                                     outcome["detailed"], side, "", 0])
-                for unit, deaths in units.items():
-                    writer.writerow([outcome["run"], outcome["turn"], outcome["province"],
-                                     outcome["winner"], "unknown", outcome["detailed"], side, unit, deaths])
+                                     outcome["winner"], outcome["loser"], outcome["detailed"], side, unit, deaths,
+                                     outcome["winner_id"], outcome["province_owner"], outcome["control"]])
     return [str(json_path), str(csv_path)]
 
 
@@ -177,17 +187,21 @@ def print_summary(summary: dict) -> None:
     if summary["battles"]:
         print()
         print(f"{'result':10} {'count':>5} {'rate':>7}")
-        for key in (ATTACKER, DEFENDER, UNKNOWN):
+        for key in (ATTACKER, DEFENDER, THIRD_PARTY, UNKNOWN):
             count = wins.get(key, 0)
             rate = count / summary["battles"]
             print(f"{key:10} {count:5d} {rate:6.0%}")
         print()
+        print("post-host province control:", summary["control"])
         print("per battle:")
         for outcome in summary["outcomes"]:
             province = outcome["province"] if outcome["province"] is not None else "?"
-            detail = "with unit losses" if outcome["detailed"] else "winner only"
+            detail = "with unit losses" if outcome["detailed"] else "no unit loss data"
+            winner_id = outcome["winner_id"] if outcome["winner_id"] is not None else "?"
+            owner_id = outcome["province_owner"] if outcome["province_owner"] is not None else "?"
             print(f"  run {outcome['run']} turn {outcome['turn']} province {province}: "
-                  f"{outcome['winner']} wins ({detail})")
+                  f"winner {outcome['winner']} (ID {winner_id}), "
+                  f"control {outcome['control']} (ID {owner_id}), {detail}")
 
     if summary["losses"]:
         print()

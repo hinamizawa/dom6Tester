@@ -5,7 +5,7 @@ import struct
 import tempfile
 import unittest
 
-from dom6arena import defense, savecrc, saveedit, trn_parse
+from dom6arena import battlefield, defense, savecrc, saveedit, trn_parse
 
 
 def land(province, owner, pd):
@@ -31,6 +31,38 @@ def battle():
         struct.pack("<BBHBB4x", 5, 129, 1215, 0, 0),
     ]
     return header + bytes(32) + trn_parse.BCD_HEAD + b"".join(entries) + b"\xff\x2c"
+
+
+class ProvinceControlTests(unittest.TestCase):
+    def test_land_is_separate_from_fort_dominion_and_masked_owners(self):
+        raw = bytearray(land(3, 14, 0))
+        struct.pack_into("<HH", raw, 12 + 36, 12, 3)
+        self.assertEqual(battlefield.land_owner(raw, 3), 14)
+        self.assertIsNone(battlefield.land_owner(raw + raw, 3))
+        self.assertIsNone(battlefield.land_owner(land(3, 65535, 0), 3, world=True))
+        self.assertIsNone(battlefield.land_owner(land(3, 0, 0), 3))
+        self.assertEqual(battlefield.land_owner(land(3, 0, 0), 3, world=True), 0)
+
+    def test_skip_false_id_before_another_provinces_name(self):
+        # An unrelated integer followed by binary padding can reach the
+        # capital's two name terminators and yield its perfectly valid owner.
+        other = struct.pack("<I", 3) + b"\xff\xff" + bytes(6) + land(1, 67, 0)
+        self.assertIsNone(battlefield.land_owner(other, 3, world=True))
+        name = bytes(b ^ 79 for b in "森林".encode("utf-8"))
+        field = land(3, 14, 0).replace(b"abc", name)
+        self.assertEqual(battlefield.land_owner(other + field, 3, world=True), 14)
+
+    def test_prefer_host_then_two_agreeing_national_views(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            save = Path(tmp)
+            warnings = []
+            self.assertEqual(battlefield.post_owner(save, 3, (14, 14)), 14)
+            self.assertIsNone(battlefield.post_owner(save, 3, (14, None)))
+            self.assertIsNone(battlefield.post_owner(save, 3, (14, 12), warnings.append))
+            self.assertEqual(len(warnings), 1)
+            (save / "ftherlnd").write_bytes(land(3, 12, 0))
+            self.assertEqual(battlefield.post_owner(save, 3, (14, 14), warnings.append), 12)
+            self.assertEqual(len(warnings), 2)
 
 
 class DefenseTests(unittest.TestCase):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import struct
 
-from . import desktop_map, gamedata, scenario, trn_parse
+from . import battlelog, desktop_map, gamedata, scenario, trn_parse
 
 # Signed scales follow the game's left-to-right order. The keys name the
 # positive poles. Dominion is relative to the selected sides, not the attacker:
@@ -13,6 +13,42 @@ from . import desktop_map, gamedata, scenario, trn_parse
 # and an absolute dominion_nation. Keep that id for third-party dominion.
 SCALES = ("turmoil", "sloth", "cold", "death", "misfortune", "drain")
 NO_DOMINION = 0xffff
+
+
+def land_owner(raw, province, *, world=False):
+    """Post-host land only. Ignore opening VCRs, fort ownership and dominion."""
+    try:
+        # An earlier integer can match the province id and reach a different
+        # province's terminators. Validate the XOR-encoded UTF-8 name first.
+        bodies = [body for body, name, _ in _records(raw, province, trn_parse.vcr_ranges(raw))
+                  if bytes(i ^ 79 for i in name).decode("utf-8", "surrogateescape").isprintable()]
+        if len(bodies) != 1:
+            return None
+        owner, = struct.unpack_from("<H", raw, bodies[0] + 34)
+        # National views can zero masked land. Only the world proves owner 0.
+        if battlelog.valid_nation(owner) and (world or owner != 0):
+            return owner
+    except (ValueError, IndexError, struct.error):
+        pass
+    return None
+
+
+def post_owner(save, province, views=(), warn=None):
+    """Prefer the host world. Fall back to two agreeing current national views."""
+    try:
+        owner = land_owner((save / "ftherlnd").read_bytes(), province, world=True)
+    except OSError:
+        owner = None
+    known = {n for n in views if n is not None}
+    if owner is not None:
+        if known - {owner} and warn:
+            warn("战后省份归属与回合视角不一致, 采用主机记录.")
+        return owner
+    if len(views) == 2 and views[0] == views[1]:
+        return views[0]
+    if len(known) > 1 and warn:
+        warn("双方对战后省份归属的记录不一致, 归属未知.")
+    return None
 
 
 def validate(settings):

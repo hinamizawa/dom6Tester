@@ -1,6 +1,50 @@
 "use strict";
 
 const Metrics = (() => {
+  function sideName(nation, names) {
+    if (nation === 0) return "独立军 #0";
+    if (nation > 0 && nation < 5) return "特殊怪物 #" + nation;
+    return names[nation] ?? "#" + nation;
+  }
+
+  const validNation = n => Number.isInteger(n) && n >= 0 && n < 500;
+  function winnerName(row, names) {
+    if (row.mode === "prebattle") return "战前存档";
+    if (!validNation(row.winner)) return "未知";
+    const third = row.winner !== row.player && row.winner !== row.enemy;
+    return (third ? "第三方 · " : "") + sideName(row.winner, names);
+  }
+
+  function landLabel(row, names) {
+    if (row.mode === "prebattle") return "—";
+    if (!validNation(row.province_owner)) return "归属未知";
+    const action = {attacker:"进攻方占领", defender:"防守方守住", third_party:"其他势力控制"};
+    return (action[row.control] ?? "战后控制") + " · " + sideName(row.province_owner, names);
+  }
+
+  function outcomes(rows) {
+    const control = {attacker:0, defender:0, third_party:0, unknown:0};
+    let player = 0, enemy = 0, third = 0;
+    for (const row of rows) {
+      if (!validNation(row.winner)) continue;
+      if (row.winner === row.player) player++;
+      else if (row.winner === row.enemy) enemy++;
+      else third++;
+      const key = validNation(row.province_owner) && Object.hasOwn(control, row.control) ? row.control : "unknown";
+      control[key]++;
+    }
+    return {player, enemy, third, control};
+  }
+
+  function controlText(counts, total) {
+    const known = total - (counts?.unknown ?? (counts ? 0 : total));
+    if (!known) return "战后省份归属未知";
+    const part = n => (n ?? 0) + "/" + known + " (" + pct(n ?? 0, known) + ")";
+    return ["进攻方占领 " + part(counts.attacker), "防守方守住 " + part(counts.defender),
+      counts.third_party && "其他势力控制 " + part(counts.third_party),
+      counts.unknown && "归属未知 " + counts.unknown + " 场"].filter(Boolean).join(" · ");
+  }
+
   const advanced = new Set(["sources","efficiency","attempts","accuracy","network","summons"]);
   const names = {weapon:"武器",ranged:"远程",spell:"法术",effect:"附加效果",dot:"持续伤害",field:"战场",other:"独立记录",counter:"反击"};
   const value = x => String(x?.textContent ?? x ?? "—");
@@ -191,7 +235,7 @@ const Metrics = (() => {
     const bins=[[],[],[]], seen=new Set();
     const observations = [...chosen].map(a=>new Map(a.trials.map(t=>[t.game,t])));
     for (const row of rows) {
-      if (!row.sides || ![row.player,row.enemy].includes(row.winner) || !Number.isInteger(row.seed) || seen.has(row.seed)) continue;
+      if (!row.sides || !validNation(row.winner) || !Number.isInteger(row.seed) || seen.has(row.seed)) continue;
       seen.add(row.seed);
       const flags=observations.map(map=>map.get(row.game)).map(t=>t?.seed===row.seed?happened(t,event,spell):null);
       bins[flags.includes(true)?0:flags.length && flags.every(x=>x===false)?1:2].push(row);
@@ -254,6 +298,6 @@ const Metrics = (() => {
     panel.append(bar,actions,output);
     return {panel,update};
   }
-  return {advanced,show,damage,index,tsv,happened,conditional,groups,download,logExport};
+  return {validNation,winnerName,landLabel,outcomes,controlText,advanced,show,damage,index,tsv,happened,conditional,groups,download,logExport};
 })();
 if (typeof module !== "undefined") module.exports = Metrics;

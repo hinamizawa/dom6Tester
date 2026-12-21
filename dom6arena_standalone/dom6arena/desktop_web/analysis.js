@@ -80,19 +80,22 @@ const Analysis = (() => {
     const s = entry.settings;
     const seen = new Set(), scored = entry.rows.filter(row => {
       if (!row.sides || !Number.isInteger(row.seed) || seen.has(row.seed) ||
-          ![row.player, row.enemy].includes(row.winner)) return false;
+          !Metrics.validNation(row.winner)) return false;
       seen.add(row.seed);
       return true;
     });
-    const wins = scored.filter(row => row.player === row.winner).length;
+    const {player, enemy, third, control} = Metrics.outcomes(scored);
     const warnings = scored.filter(row => row.warnings?.length);
     const pair = key => ["player", "enemy"].map(side => typical(scored, side, key)).join(" / ");
     const fields = {
       "游戏": entry.game,
       "状态": ({complete:"已完成", partial:"未完成", running:"进行中", failed:"失败"})[entry.status],
       "计分 / 目标": entry.mode === "prebattle" ? "战前存档" : scored.length + " / " + entry.count,
-      "胜 / 负": scored.length ? wins + " / " + (scored.length - wins) : "—",
-      "我方胜率": scored.length ? percent.format(wins / scored.length) : "—",
+      "我方胜 / 敌方胜 / 第三方胜": scored.length ? [player, enemy, third].join(" / ") : "—",
+      "我方战斗胜率": scored.length ? percent.format(player / scored.length) : "—",
+      "敌方战斗胜率": scored.length ? percent.format(enemy / scored.length) : "—",
+      "第三方战斗胜率": scored.length ? percent.format(third / scored.length) : "—",
+      "战后省份控制": scored.length ? Metrics.controlText(control, scored.length) : "—",
       "警告场次": warnings.length,
       "排除 / 未核实": entry.mode === "prebattle" ? "—" : entry.failures.length + " / " + (entry.rows.length - scored.length),
       "请求详细日志": s.journal ? "是" : "否",

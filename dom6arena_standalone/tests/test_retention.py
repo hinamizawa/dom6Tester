@@ -218,7 +218,7 @@ class BatchTests(unittest.TestCase):
                 if "retention" in event:
                     self.assertEqual({r["attempt"]: r["retention_reasons"] for r in rows if r["retained"]},
                                      event["retention"])
-                    self.assertLessEqual(len(kept), 18)
+                    self.assertLessEqual(len(kept), 26 if record["summary"].get("third_party_wins") else 18)
                 for kind in ("maps", "savedgames"):
                     self.assertEqual({f.name for f in (job / kind).glob("*")}, kept)
                 if interrupt and len(rows) == 3:
@@ -246,6 +246,20 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(gzip.decompress((job / "battle_details" / f"{game}.json.gz").read_bytes()), b"{}")
             self.assertEqual((job / "savedgames" / game / "ftherlnd").exists(), row["retained"])
         return [row for row in rows if row["retained"]]
+
+    def test_third_force_counts_and_retains_its_own_examples(self):
+        def adjust(row):
+            row.update(province_owner=12, control="defender")
+            if row["attempt"] in (1, 2):
+                row.update(winner=3, winner_side="third_party")
+        retained = self.run_batch("representative", 6, adjust=adjust)
+        self.assertEqual({r["winner"] for r in retained}, {3, 12, 14})
+        self.assertEqual(self.report["summary"]["wins"], {"3": 2, "12": 2, "14": 2})
+        self.assertEqual(self.report["summary"]["third_party_wins"], 2)
+        self.assertEqual(self.report["summary"]["control"], {"defender": 6})
+        self.assertEqual((self.events[-1]["attempts"], self.events[-1]["excluded"]), (6, 0))
+        typical = select(self.report["battles"]["Demo"])
+        self.assertEqual(sum("典型第三方胜利" in typical.get(i, []) for i in (1, 2)), 1)
 
     def test_replay_warnings_count_even_when_the_entire_batch_is_affected(self):
         def adjusted(row):

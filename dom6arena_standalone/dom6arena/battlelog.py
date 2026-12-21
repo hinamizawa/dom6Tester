@@ -37,6 +37,29 @@ BEFORE_CODES = {"0": "attacker", "2": "defender"}
 AFTER_CODES = {"1": "attacker", "3": "defender"}
 
 
+def valid_nation(nation):
+    """National slots include independents (0) and special monsters (1-4)."""
+    return type(nation) is int and 0 <= nation < 500
+
+
+def side_for(nation, attacker, defender):
+    if not valid_nation(nation):
+        return "unknown"
+    if nation == attacker:
+        return "attacker"
+    if nation == defender:
+        return "defender"
+    return "third_party"
+
+
+def winner_match(block):
+    """Only a single result in the matched host block is usable."""
+    matches = list(WINNER.finditer(block))
+    if len(matches) == 1 and valid_nation(int(matches[0][1])):
+        return matches[0]
+    return None
+
+
 @dataclass
 class UnitEntry:
     side: str  # "attacker" | "defender"
@@ -56,6 +79,7 @@ class Battle:
     routed: list[str] = field(default_factory=list)
     commanders: list[str] = field(default_factory=list)
     entries: list[UnitEntry] = field(default_factory=list)
+    province_owner: int | None = None
 
     @property
     def has_unit_data(self) -> bool:
@@ -63,14 +87,8 @@ class Battle:
 
     @property
     def winner_side(self) -> str | None:
-        """Tactical winner: "attacker", "defender" or None (unknown/indy)."""
-        if self.winner_id is None:
-            return None
-        if self.winner_id == self.attacker_id:
-            return "attacker"
-        if self.winner_id == self.defender_id:
-            return "defender"
-        return None
+        """The winning side in the host log, including an outside force."""
+        return side_for(self.winner_id, self.attacker_id, self.defender_id) if self.winner_id is not None else None
 
     def counts(self, side: str, phase: str) -> dict[str, int]:
         return {
@@ -127,7 +145,7 @@ def _parse_block(index: int, block: str, started: re.Match[str]) -> Battle:
         defender_id=int(started.group(2)),
         province=int(started.group(3)),
     )
-    winner = WINNER.search(block)
+    winner = winner_match(block)
     if winner:
         battle.winner_id = int(winner.group(1))
     for name in PROVINCE_NAME.finditer(block):

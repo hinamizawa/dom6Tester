@@ -221,6 +221,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         index += 1
         text = path.read_text(encoding="utf-8", errors="replace")
         scan = battlelog.scan(text)
+        runner.restore_owners(path, scan.battles)
         turn = int(path.stem.rsplit("turn", 1)[-1])
         results.append(
             runner.RunResult(

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import struct
 
-from . import arena_build, participants, roster, test_library
+from . import arena_build, battlelog, participants, roster, test_library
 
 
 def allocate(base, stride, slots, specs, report_specs, merged, god_slot, god):
@@ -196,7 +196,7 @@ def summarize(job):
     groups, warnings, seeds = {}, [], set()
     trials = sorted(test_library._rows(job, settings, data), key=lambda row: row["attempt"])
     for trial in trials:
-        if (type(trial.get("seed")) is not int or trial.get("winner") not in (trial["player"], trial["enemy"])
+        if (type(trial.get("seed")) is not int or not battlelog.valid_nation(trial.get("winner"))
                 or trial["seed"] in seeds or not trial.get("sides")):
             warnings.append(f"试验 {trial['attempt']} · 无可核对的独立战果")
             continue

@@ -1,5 +1,6 @@
 """Synthetic regressions for report identity, current orders and optional log capture."""
 
+import csv
 import gzip
 import hashlib
 import json
@@ -7,9 +8,11 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from dom6arena import arena_build, combat_review as review, deployment, desktop_backend as backend
+from dom6arena import battlelog, report, runner
 from dom6arena import participants, roster, tracking, windows_journal as native
 
 
@@ -37,6 +40,41 @@ JOURNAL = [
     (7, 8, 4, 1, "Penetration roll 9+1 vs magic resistance roll 10+5 = Drake resisted the effect"),
     (8, 7, 3, 0, "Drake missed Iris"),
 ]
+
+
+class CliOutcomeTests(unittest.TestCase):
+    def test_third_party_and_control_survive_export_and_log_reload(self):
+        def side(number):
+            return SimpleNamespace(nation=SimpleNamespace(id=number, name=str(number)), ai=None)
+        arena = SimpleNamespace(game="Demo", attacker=side(14), defender=side(12))
+        text = LOG.replace("winner 14", "winner 3")
+        battle, = battlelog.scan(text).battles
+        self.assertEqual(battle.winner_side, "third_party")
+        battle.province_owner = 12
+        run = runner.RunResult(1, "Demo_1", [runner.TurnLog(1, text, [battle], False)])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(runner.config, "ensure_output_dir", return_value=Path(tmp)):
+            runner._dump_logs([run])
+            path = Path(tmp) / "logs/Demo_1_turn1.txt"
+            restored, = battlelog.scan(path.read_text(encoding="utf-8")).battles
+            runner.restore_owners(path, [restored])
+            self.assertEqual(restored.province_owner, 12)
+            summary = report.summarise(arena, [run])
+            self.assertEqual(summary["wins"]["third_party"], 1)
+            self.assertEqual(summary["control"]["defender"], 1)
+            json_path, csv_path = report.write_files(arena, summary)
+            self.assertEqual(json.loads(Path(json_path).read_bytes())["outcomes"][0]["winner_id"], 3)
+            with Path(csv_path).open(encoding="utf-8", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            self.assertEqual([(r["winner"], r["province_owner"], r["control"]) for r in rows],
+                             [("third_party", "12", "defender")] * 2)
+            battle.province_owner = None
+            path.write_text(text + "changed", encoding="utf-8")
+            runner.restore_owners(path, [battle])
+            self.assertIsNone(battle.province_owner)
+            runner._dump_logs([run])
+            runner.restore_owners(path, [battle])
+            self.assertIsNone(battle.province_owner)
+            self.assertEqual(report.summarise(arena, [run])["control"]["unknown"], 1)
 
 
 class OrderTests(unittest.TestCase):
@@ -202,6 +240,30 @@ class LogTests(unittest.TestCase):
         self.assertEqual(review.journal_page(journal,"damage",0,level=4,uid=80)["total"], 0)
         with self.assertRaises(ValueError):
             review.journal_page(journal,"",0,level=12)
+
+    def test_third_party_winner_counts_without_taking_the_land(self):
+        counts = {14: {100: 1}, 12: {100: 1}}
+        report = dict(REPORT, vcr=1, bcd=2, start=counts, end=counts, start_commanders=counts, end_commanders=counts)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(backend.savecrc, "fix", side_effect=lambda b:b), \
+                patch.object(backend.trn_parse, "battle_reports", return_value=[report]), \
+                patch.object(backend.research, "file_nation", side_effect=lambda raw: raw[0]), \
+                patch.object(arena_build, "_scan_vcr_snapshots", return_value={7:dict(province=4)}), \
+                patch.object(backend.recruitment_cost, "casualties", return_value=[]):
+            save = Path(tmp)
+            for nation in (14, 12):
+                (save / f"{nation}.trn").write_bytes(bytes([nation]))
+            log = LOG.replace("winner 14", "winner 3")
+            with patch.object(backend.battlefield, "post_owner", return_value=12):
+                row = backend.read_result(save, log, 14, 12, 4, {7}, 1)
+            self.assertEqual((row["winner"], row["winner_side"], row["province_owner"], row["control"]),
+                             (3, "third_party", 12, "defender"))
+            self.assertNotIn("warnings", row)
+            for value in (0, 17):
+                other = backend.read_result(save, log.replace("winner 3", f"winner {value}"), 14, 12, 4, {7}, 1)
+                self.assertEqual((other["winner"], other["control"]), (value, "unknown"))
+            for invalid in (log * 2, log.replace("winner 3", "winner -1"), log.replace("winner 3", "winner 65535")):
+                with self.assertRaises(backend.TrialError):
+                    backend.read_result(save, invalid, 14, 12, 4, {7}, 1)
 
     def test_scored_summary_conflict_keeps_both_sources_and_uses_each_owners_losses(self):
         total = {14: {100: 3}, 12: {100: 3}}

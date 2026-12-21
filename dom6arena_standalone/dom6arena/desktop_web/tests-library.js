@@ -124,7 +124,9 @@ const testLibrary = (() => {
     id("test-heading").textContent = entry.name || entry.game;
     id("test-subtitle").textContent = [
       sideName(entry, "player") + " 对 " + sideName(entry, "enemy"),
-      modes[modeOf(entry)], states[entry.status], rate(entry) === "—" ? "" : "胜率 " + rate(entry),
+      modes[modeOf(entry)], states[entry.status], rate(entry) === "—" ? "" : "我方战斗胜率 " + rate(entry),
+      entry.summary?.third_party_wins ? "第三方胜 " + entry.summary.third_party_wins + " 场" : "",
+      entry.mode === "auto" && entry.completed ? Metrics.controlText(entry.summary?.control, entry.completed) : "",
       entry.retained + " 份存档", size(entry.size)
     ].filter(Boolean).join(" · ");
     showSettings(entry);
@@ -146,7 +148,8 @@ const testLibrary = (() => {
     id("test-settings").querySelector("details").open = false;
     options(target, entry.rows.flatMap((row, i) => {
       if (!row.retained) return [];
-      const label = row.mode === "prebattle" ? "战前存档" : `第 ${i+1} 场 · ${entry.nations[row.winner] ?? row.winner} 胜`;
+      const label = row.mode === "prebattle" ? "战前存档" :
+        `第 ${i+1} 场 · ${Metrics.winnerName(row, entry.nations)} 胜 · ${Metrics.landLabel(row, entry.nations)}`;
       return [[row.game, (row.favorite ? "★ " : "") + [label, ...(row.retention_reasons ?? [])].join(" · ")]];
     }), entry.favorite ? "★ 整个批次" : "整个批次");
     if (entry.rows.some(r => r.game === game && r.retained)) target.value = game;

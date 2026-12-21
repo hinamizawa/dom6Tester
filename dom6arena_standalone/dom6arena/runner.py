@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import battlelog, config, generated
+from . import battlefield, battlelog, config, generated
 from .scenario import ResolvedArena
 
 # --textonly is required: without it the host opens a window and blocks forever
@@ -227,6 +228,9 @@ def simulate(arena: ResolvedArena, template: str, runs: int, max_turns: int,
             for turn in range(1, max_turns + 1):
                 text, game_over = host_turn(game)
                 scan = battlelog.scan(text)
+                for battle in scan.battles:
+                    if battle.province is not None:
+                        battle.province_owner = battlefield.post_owner(config.save_dir(game), battle.province)
                 result.turns.append(
                     TurnLog(turn=turn, text=text, battles=scan.battles, game_over=game_over)
                 )
@@ -254,6 +258,26 @@ def _dump_logs(results: list[RunResult]) -> None:
             path = logs / f"{result.game}_turn{turn.turn}.txt"
             with path.open("w", encoding="utf-8", errors="replace") as handle:
                 handle.write(turn.text)
+            owners = {b.province: b.province_owner for b in turn.battles if b.province_owner is not None}
+            if turn.battles:
+                # A log alone cannot establish who held the land after hosting.
+                path.with_suffix(".owners.json").write_text(json.dumps({
+                    "log_sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "owners": owners
+                }), encoding="utf-8")
+
+
+def restore_owners(path, battles):
+    """Read only snapshots bound to this exact CLI log. Older logs have none."""
+    try:
+        data = json.loads(path.with_suffix(".owners.json").read_bytes())
+        if data["log_sha256"] != hashlib.sha256(path.read_bytes()).hexdigest():
+            return
+        for battle in battles:
+            owner = data["owners"].get(str(battle.province))
+            if battlelog.valid_nation(owner):
+                battle.province_owner = owner
+    except (OSError, KeyError, TypeError, AttributeError, ValueError):
+        return
 
 
 def clean(game_prefix: str) -> int:

@@ -963,7 +963,8 @@ function drawResults(rows, nations, itemNames, batch = "") {
     }).join(" / ") : "—";
     const pd = result.pd;
     const pdLoss = pd?.starting_troops !== undefined ? `${pd.lost_troops} / ${pd.lost_commanders}` : "—";
-    for (const value of [index + 1, nations[result.winner] ?? result.winner ?? "战前存档", loss("player"), loss("enemy"), pdLoss, gold,
+    for (const value of [index + 1, Metrics.winnerName(result, nations), Metrics.landLabel(result, nations),
+      loss("player"), loss("enemy"), pdLoss, gold,
       result.seed ?? "—"]) {
       tr.append(element("td", value));
     }
@@ -1059,9 +1060,18 @@ function drawBatchSummary(summary, request, nations, completed) {
     const name = element("th", `${armies[side].label} · ${nations[nation] ?? nation}`);
     name.scope = "row";
     row.append(name);
-    cells(row, [wins, completed - wins, percent.format(wins / completed),
+    cells(row, [wins, percent.format(wins / completed),
       number.format(totals.gold_loss), number.format(totals.lost_commanders)]);
   }
+  const third = summary.third_party_wins ?? Object.entries(summary.wins)
+    .filter(([n]) => ![request.player.nation, request.enemy.nation].includes(Number(n)))
+    .reduce((sum, [, count]) => sum + count, 0);
+  const other = table.insertRow();
+  const label = element("th", "第三方");
+  label.scope = "row";
+  other.append(label);
+  cells(other, [third, percent.format(third / completed), "—", "—"]);
+  id("batch-control").textContent = Metrics.controlText(summary.control, completed);
   id("batch-summary").hidden = false;
 }
 
@@ -1126,7 +1136,7 @@ function battleLogURL(result, batch) {
 async function showBattle(result, nations, index, itemNames, batch = "") {
   const battle = { result, nations, itemNames, batch, data: null };
   activeBattle = battle;
-  id("battle-title").textContent = `第 ${index} 场 · ${nations[result.winner] ?? result.winner} 胜`;
+  id("battle-title").textContent = `第 ${index} 场 · ${Metrics.winnerName(result, nations)} 胜 · ${Metrics.landLabel(result, nations)}`;
   const warnings = result.warnings || [];
   drawMessages(id("battle-source-notes"), "本场来源与估算说明", result.source_notes ?? []);
   drawMessages(id("battle-warnings"), `回放警告 ${warnings.length} 条 · 本场已计入统计`, warnings);
@@ -1301,9 +1311,9 @@ async function run() {
         }
         if (event.done) {
           const label = job.split(/[\\/]/).pop();
-          const wins = rows.filter(row => row.winner === row.player).length;
+          const {player, enemy, third} = Metrics.outcomes(rows);
           status(body.mode === "prebattle" ? `战前存档已生成 · ${label}` :
-            `${rows.length} 场完成 · 我方胜 ${wins} · 敌方胜 ${rows.length - wins} · ` +
+            `${rows.length} 场完成 · 我方胜 ${player} · 敌方胜 ${enemy} · 第三方胜 ${third} · ` +
             (event.excluded ? `共试跑 ${event.attempts} 次 · 已排除 ${event.excluded} 次 · ` : "") +
             `保留 ${rows.filter(row => row.retained).length} 个存档 · ${label}`);
         }
@@ -1496,7 +1506,7 @@ for (const key of ["player", "enemy"]) on(id("add-" + key), "click", () => addPi
 function retentionHint() {
   id("journal-group").hidden = id("mode").value === "prebattle";
   const hints = {
-    typical: "从候选战例中找出接近全批胜场、负场各自中位战损的两场，并保留最佳和最差战果。相同场次合并。",
+    typical: "我方、敌方、第三方各选一场接近该组中位战损的战例, 另保留最佳和最差战果。相同场次合并。",
     representative: "各胜方只保留首场通过验证的存档。",
     reports_only: "不保留可回放存档，无法只凭种子恢复。",
     all: "保留每场可回放存档，所需空间随场数增加。"

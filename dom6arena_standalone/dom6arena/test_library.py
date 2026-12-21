@@ -181,11 +181,13 @@ def _describe(job, row, starred, settings):
                 available_detail=detail.is_file(), available_log=log.is_file())
 
 
-def _summary(rows):
+def battle_summary(rows):
     if not rows or not all(row.get("sides") for row in rows):
         return {}
     fields = ("lost_units", "lost_commanders", "gold_loss", "unpriced_losses")
     return dict(wins=dict(Counter(str(r["winner"]) for r in rows)),
+                third_party_wins=sum(r["winner"] not in (r["player"], r["enemy"]) for r in rows),
+                control=dict(Counter(r.get("control", "unknown") for r in rows)),
                 average_losses={str(n): {k: round(sum(r["sides"][str(n)].get(k, 0) for r in rows) / len(rows), 2)
                                          for k in fields} for n in (rows[0]["player"], rows[0]["enemy"])})
 
@@ -219,7 +221,7 @@ def describe(job, *, active=False, details=True):
         with (config.DATA_DIR / "items.csv").open(encoding="utf-8-sig") as handle:
             items = {r["id"]: r["name"] for r in csv.DictReader(handle, delimiter="\t")}
         entry.update(rows=rows, settings=settings, failures=data.get("failures", []), warnings=warnings,
-                     summary=data.get("summary") or _summary(rows), item_names=items)
+                     summary=data.get("summary") or battle_summary(rows), item_names=items)
     return entry
 
 

@@ -33,7 +33,7 @@ def _rates(side):
 class _Battle:
     attempt: int
     rank: bytes
-    win: bool
+    winner: str
     rates: tuple
     gold: int | None
 
@@ -42,13 +42,14 @@ class _Battle:
         left, right = (row["sides"][str(row[side])] for side in ("player", "enemy"))
         gold = None if left["unpriced_losses"] or right["unpriced_losses"] else (
             right["gold_loss"] - left["gold_loss"])
+        winner = next((key for key in ("player", "enemy") if row[key] == row["winner"]), "third_party")
         return cls(row["attempt"], hashlib.sha256(str(row["seed"]).encode()).digest(),
-                   row["winner"] == row["player"], _rates(left) + _rates(right), gold)
+                   winner, _rates(left) + _rates(right), gold)
 
     def score(self):
         own, leaders, enemy, opposing_leaders = self.rates
         # Give an incomplete price estimate no tie-breaking advantage or penalty.
-        return self.win, enemy + opposing_leaders - own - leaders, self.gold or 0
+        return self.winner == "player", enemy + opposing_leaders - own - leaders, self.gold or 0
 
 
 class Typical:
@@ -59,12 +60,12 @@ class Typical:
     """
 
     def __init__(self):
-        self.groups = {True: [], False: []}
+        self.groups = {"player": [], "enemy": [], "third_party": []}
         self.best = self.worst = None
 
     def add(self, row, *, final: bool) -> dict[int, list[str]]:
         battle = _Battle.from_row(row)
-        self.groups[battle.win].append(battle)
+        self.groups[battle.winner].append(battle)
         if self.best is None or (battle.score(), -battle.attempt) > (self.best.score(), -self.best.attempt):
             self.best = battle
         if self.worst is None or (battle.score(), battle.attempt) < (self.worst.score(), self.worst.attempt):
@@ -87,8 +88,9 @@ class Typical:
                 return (sum(abs(a - m) for a, m in zip(b.rates, center)),
                         abs(b.gold - gold) if gold is not None else 0, b.attempt)
 
-            closest = min((b for b in candidates if b.win == win), key=distance)
-            selected[closest.attempt] = ["典型胜利" if win else "典型失败"]
+            closest = min((b for b in candidates if b.winner == win), key=distance)
+            labels = {"player": "典型胜利", "enemy": "典型失败", "third_party": "典型第三方胜利"}
+            selected[closest.attempt] = [labels[win]]
         selected.setdefault(self.best.attempt, []).append("最佳战果")
         selected.setdefault(self.worst.attempt, []).append("最差战果")
         return selected

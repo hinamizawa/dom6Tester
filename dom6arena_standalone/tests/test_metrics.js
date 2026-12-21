@@ -23,6 +23,20 @@ test("absence requires known evidence, unique seeds and both sides' losses",()=>
   assert.deepEqual(a.map(r=>[r[1],r[2],r[3],r[7]]),[[1,"100.0%",1,2],[1,"0.0%",2,4],[1,"0.0%",3,6]]);
   assert.equal(M.happened({state:"unmatched"},"dead",""),null);
 });
+test("third-party wins, post-host control and unknown historical control stay separate",()=>{
+  const row={player:14, enemy:12, seed:3, winner:3, sides:{}, province_owner:14, control:"defender"};
+  const names={14:"A",12:"B"};
+  assert.equal(M.winnerName(row,names),"第三方 · 特殊怪物 #3");
+  assert.equal(M.landLabel(row,names),"防守方守住 · A");
+  assert.equal(M.winnerName({...row,winner:0},names),"第三方 · 独立军 #0");
+  assert.equal(M.landLabel({winner:12},names),"归属未知");
+  const counts=M.outcomes([row,{...row,winner:12,control:"attacker",province_owner:12},
+    {player:14,enemy:12,winner:14}]);
+  assert.deepEqual(counts,{player:1,enemy:1,third:1,control:{attacker:1,defender:1,third_party:0,unknown:1}});
+  assert.match(M.controlText(counts.control,3),/占领 1\/2 .*守住 1\/2 .*未知 1 场/);
+  assert.equal(M.controlText(undefined,3),"战后省份归属未知");
+  assert.equal(M.conditional([row,row],new Set(),"dead","")[2][1],1);
+});
 test("filtered TSV escapes formula cells and tab and newline injection",()=>{
   assert.equal(M.tsv(["单位","伤害"],[["=cmd\tX\n",3]]),"单位\t伤害\r\n'=cmd X \t3");
 });

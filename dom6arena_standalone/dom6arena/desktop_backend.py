@@ -20,7 +20,7 @@ import tempfile
 import time
 
 from . import arena_build, battlelog, config, gamedata, moddata, newgame, research, runner, savecrc, scenario, trn_parse
-from . import assumptions, battle_details, battle_roster, defense, generated, recruitment_cost, retention, turn_archive
+from . import assumptions, battle_details, battle_roster, battlefield, defense, generated, recruitment_cost, retention, test_library, turn_archive
 from .desktop_process import start_backend
 from . import orders as pending
 from .orders import read_orders, orders_match
@@ -554,6 +554,7 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
     fields = {}
     anchor = None
     views = {}
+    owners = []
     replay = None
     # The two national views usually describe the same changes. Report each
     # difference once, without charging it to the failed-host retry budget.
@@ -578,10 +579,11 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
             if viewer not in (attacker, defender) or viewer in views:
                 raise TrialError("result", "必须从攻守双方各核实一份战斗回放")
             views[viewer] = report
+            owners.append(battlefield.land_owner(raw, province))
             if dominion is not None:
                 compare(defense.verify_dominion, raw, report, province, defender, dominion, pd=pd, conditions=conditions)
             if terrain is not None:
-                from . import battlefield, desktop_map
+                from . import desktop_map
                 try:
                     if anchor is None:
                         folder = save.parent.parent / "maps" / save.name
@@ -639,10 +641,13 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
         warn("双方回放的兵力或战损汇总有差异, 采用各自本国记录估算战损, 请复核原始数据.")
     # A host log may include a different battle in the same province.
     lines, _ = battle_details.battle_block(log, report, province)
-    winners = battlelog.WINNER.findall("\n".join(lines))
-    if len(winners) != 1 or int(winners[0][0]) not in (attacker, defender):
+    match = battlelog.winner_match("\n".join(lines))
+    if match is None:
         raise TrialError("result", f"无法按双方、战场和种子 {report['seed']} 核实胜方, 保留本场并补跑")
-    winner = int(winners[0][0])
+    winner = int(match[1])
+    owner = battlefield.post_owner(save, province, owners, warn)
+    outcome = dict(winner_side=battlelog.side_for(winner, attacker, defender),
+                   province_owner=owner, control=battlelog.side_for(owner, attacker, defender))
     sides = {}
     losses = {}
     for nation in (attacker, defender):
@@ -691,8 +696,8 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
                         warn("详细日志与普通日志的施法者或法术记录有差异, 请核对原文")
             except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, struct.error) as exc:
                 warn(f"详细日志不可用, 保留普通日志和战果 ({exc})")
-        battle_details.write(detail_path, {"losses": losses, **analysis})
-    result = {"seed": report["seed"], "winner": winner, "province": province, "sides": sides}
+        battle_details.write(detail_path, {"losses": losses, **analysis, **outcome})
+    result = {"seed": report["seed"], "winner": winner, "province": province, "sides": sides, **outcome}
     if discrepancies:
         result["summary_conflicts"] = discrepancies
     if fields:
@@ -1146,18 +1151,7 @@ def run(request_path, output):
                 for index, entry in enumerate(sorted(rows, key=lambda entry: entry["attempt"]), 1):
                     entry["battle"] = index
                 ordered = sorted(rows, key=lambda r: r["attempt"])
-                summary = {}
-                if req["mode"] == "auto":
-                    summary = {
-                        "wins": dict(Counter(str(entry["winner"]) for entry in ordered)),
-                        "average_losses": {
-                            str(nation): {
-                                field: round(sum(entry["sides"][str(nation)][field] for entry in ordered) / len(ordered), 2)
-                                for field in ("lost_units", "lost_commanders", "gold_loss", "unpriced_losses")
-                            }
-                            for nation in (row["player"], row["enemy"])
-                        },
-                    }
+                summary = test_library.battle_summary(ordered) if req["mode"] == "auto" else {}
                 checkpoint(number)
                 # The new manifest and saved results are readable before any
                 # previous candidate goes away. Cancellation leaves usable saves.

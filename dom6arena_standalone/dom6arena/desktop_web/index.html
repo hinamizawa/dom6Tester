@@ -184,7 +184,7 @@
           <caption class="sr-only">按日期显示历史测试。选择批次查看配置、战报和可用存档。</caption>
           <thead><tr>
             <th scope="col">游戏 / 批次</th><th scope="col">我方 / 敌方</th><th scope="col">完成场次</th>
-            <th scope="col">胜率</th><th scope="col">存档</th><th scope="col">大小</th>
+            <th scope="col">我方战斗胜率</th><th scope="col">存档</th><th scope="col">大小</th>
           </tr></thead>
           <tbody id="test-rows"></tbody>
         </table>
@@ -421,7 +421,7 @@
         <label id="count-group" hidden>场数 <input id="count" type="number" min="1" max="500" value="30"></label>
         <label id="retention-group" hidden>批量存档
           <select id="retention">
-            <option value="typical">保留典型战例（最多四场）</option>
+            <option value="typical">保留典型战例（最多五场）</option>
             <option value="representative">各胜方保留一场</option>
             <option value="reports_only">仅保留战报</option>
             <option value="all">保留全部存档</option>
@@ -461,10 +461,11 @@
   <div id="batch-summary" hidden>
     <table>
       <caption id="batch-summary-title">批量汇总</caption>
-      <thead><tr><th scope="col">阵营</th><th scope="col">胜场</th><th scope="col">负场</th><th scope="col">胜率</th><th scope="col">估计金币损失 / 场</th><th scope="col">指挥官损失 / 场</th></tr></thead>
+      <thead><tr><th scope="col">阵营</th><th scope="col">战斗胜场</th><th scope="col">战斗胜率</th><th scope="col">估计金币损失 / 场</th><th scope="col">指挥官损失 / 场</th></tr></thead>
       <tbody id="batch-averages"></tbody>
     </table>
-    <p class="hint">金币合计仅计入有估计招募价的单位。</p>
+    <p id="batch-control"></p>
+    <p class="hint">战斗胜率按全部计分场次计算. 占领率与守住率只计战后归属已知的场次. 金币合计仅计入有估计招募价的单位.</p>
   </div>
   <section id="loss-chart" hidden aria-labelledby="chart-title">
     <div class="chart-tools"><h3 id="chart-title">逐场战损</h3>
@@ -475,8 +476,8 @@
     <div class="bar chart-probe"><label for="chart-trial">查看场次</label><input id="chart-trial" type="range" min="1" value="1"><output id="chart-values" for="chart-trial"></output></div>
   </section>
   <div class="table-scroll">
-    <table><thead><tr><th scope="col">场次</th><th scope="col">胜方 / 状态</th><th scope="col">我方总损失 / 指挥官</th><th scope="col">敌方总损失 / 指挥官</th><th scope="col">省防损失（士兵 / 指挥官）</th><th scope="col">估计金币损失（我方 / 敌方）</th><th scope="col">回放种子</th><th scope="col">存档</th></tr></thead>
-      <tbody id="results"><tr><td colspan="8">等待生成测试</td></tr></tbody>
+    <table><thead><tr><th scope="col">场次</th><th scope="col">战斗胜方 / 状态</th><th scope="col">战后省份控制</th><th scope="col">我方总损失 / 指挥官</th><th scope="col">敌方总损失 / 指挥官</th><th scope="col">省防损失（士兵 / 指挥官）</th><th scope="col">估计金币损失（我方 / 敌方）</th><th scope="col">回放种子</th><th scope="col">存档</th></tr></thead>
+      <tbody id="results"><tr><td colspan="9">等待生成测试</td></tr></tbody>
     </table>
   </div>
 </section>
