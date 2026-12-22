@@ -6,7 +6,7 @@ import re
 import struct
 from pathlib import Path
 
-from . import gamedata, savecrc, saveedit, trn_parse
+from . import battlefield, gamedata, savecrc, saveedit, trn_parse
 from .trial_errors import TrialError
 
 # Map manual, pp. 6–7. Keep native local troops consistent across generated
@@ -59,25 +59,15 @@ def validate(field: dict, player: dict, enemy: dict) -> None:
             raise ValueError("仅省防模式不能同时选择常备军或增援")
 
 
-def _offset(raw: bytes, province: int, defender: int, pd_only: bool = False) -> int:
+def _offset(raw: bytes, province: int, defender: int, pd_only: bool = False, *, anchor=None) -> int:
     """Locate one generated province, never a replay's embedded copy.
 
     The two 0x4f-terminated names precede the fixed province fields. Owner,
     fort owner, PD and the first marker are +34, +36, +44 and +54 from there.
     Only accept an unambiguous record matching the requested field owner.
     """
-    spans = trn_parse.vcr_ranges(raw)
     candidates = []
-    for match in re.finditer(re.escape(struct.pack("<I", province)), raw):
-        if any(lo <= match.start() < hi for lo, hi in spans):
-            continue
-        pos = match.end()
-        first = raw.find(b"O", pos, pos + 36)
-        if first <= pos:
-            continue
-        body = raw.find(b"O", first + 1, first + 37) + 1
-        if body <= first + 2 or body + 56 > len(raw):
-            continue
+    for body in battlefield.land_bodies(raw, province, anchor):
         left, right = struct.unpack_from("<HH", raw, body + 26)
         owners = struct.unpack_from("<HH", raw, body + 34)
         # During preparation the engine can mark an empty province neutral.
@@ -92,10 +82,10 @@ def _offset(raw: bytes, province: int, defender: int, pd_only: bool = False) -> 
 
 
 def verify_dominion(raw: bytes, report: dict, province: int, defender: int, setting: dict, *,
-                    pd=None, conditions=None) -> None:
+                    pd=None, conditions=None, anchor=None) -> None:
     """Read the battle's own province snapshot, independent of post-host spread."""
     snapshot = raw[report["vcr"] + len(trn_parse.VCR_MAGIC):report["bcd"]]
-    index = _offset(snapshot, province, defender)
+    index = _offset(snapshot, province, defender, anchor=anchor)
     if pd is not None and snapshot[index] != pd:
         raise TrialError("defense", f"回放中省份 {province} 的省防为 {snapshot[index]}，设置为 {pd}")
     if conditions:
@@ -122,6 +112,7 @@ def prepare(save: Path, field: dict, pd_only: bool) -> None:
     turns = sorted(save.glob("*.trn"))
     if len(turns) != 2:
         raise ValueError("省防检查需要双方的测试回合")
+    anchor = battlefield.arena_anchor(save, province)
     edits = {}
     for path in [save / "ftherlnd", *turns]:
         raw = path.read_bytes()
@@ -137,11 +128,10 @@ def prepare(save: Path, field: dict, pd_only: bool) -> None:
                 kind, hp, here = struct.unpack_from("<HHH", raw, offset + 32)
                 if kind and hp and here == province and struct.unpack_from("<H", raw, offset + 64)[0] == defender:
                     raise TrialError("garrison", "仅省防模式下仍有常备军驻守测试省份")
-        index = _offset(raw, province, defender, pd_only)
-        from .battlefield import _write
+        index = _offset(raw, province, defender, pd_only, anchor=anchor)
         conditions = field.get("conditions", {})
         buf = bytearray(raw)
-        _write(buf, index - 44, conditions, None, None)
+        battlefield._write(buf, index - 44, conditions, None, None)
         if pd_only:
             struct.pack_into("<HH", buf, index - 10, defender, defender)
         if pd is not None:
@@ -162,12 +152,13 @@ def prepare(save: Path, field: dict, pd_only: bool) -> None:
 
 def result(reports: list[dict], log: str, province: int, defender: int, pd: int,
            pd_only: bool = False, poptype: int = LAND_POPTYPE) -> dict:
-    """Check the actual host setting and both views of the generated defense."""
+    """Verify the host record and every available participating view."""
     from .battle_details import battle_block
 
     pd = level(pd)
-    if (len(reports) != 2 or reports[0]["defender"] != defender
-            or any(reports[0][key] != reports[1][key]
+    expected_views = 1 if defender == 0 else 2
+    if (len(reports) != expected_views or reports[0]["defender"] != defender
+            or any(reports[0][key] != other[key] for other in reports[1:]
                    for key in ("attacker", "defender", "seed", "pd_start", "pd_end"))):
         raise TrialError("defense", "双方省防战报不一致")
     # A later random event can start another fight here with different PD.

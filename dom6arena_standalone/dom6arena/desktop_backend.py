@@ -23,6 +23,7 @@ from . import arena_build, battlelog, config, gamedata, moddata, newgame, resear
 from . import assumptions, battle_details, battle_roster, battlefield, defense, generated, recruitment_cost, retention, test_library, turn_archive
 from .desktop_process import start_backend
 from . import orders as pending
+from . import independents
 from .orders import read_orders, orders_match
 from .trial_errors import REJECTED_TRIAL, BatchStopped, PreparationFailure, RetryBudget, TrialError, collect_notices
 
@@ -376,9 +377,8 @@ def native_environment(data, engine, working_dir):
 
 def arena_request(request):
     """Separate independent source records (0) from the two playable arena slots.
-
-    Keep the actual engine ID in the manifest so both .trn headers, logs,
-    replay seeds, loss tables and saved-game exports remain verifiable.
+    Keep the staging ID for the two national files. A transferred garrison
+    fights as nation zero, recorded separately in the actual result.
     """
     enemy = request.get("enemy", {})
     if enemy.get("nation") != 0:
@@ -546,13 +546,39 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
     return moved, len(leaders), held
 
 
+def _target_reports(raw, log, province, attacker, defender, moved):
+    reports = [r for r in trn_parse.battle_reports(raw, province)
+               if (r["attacker"], r["defender"]) == (attacker, defender)]
+    if len(reports) <= 1:
+        return reports
+    # Repeated encounters can share the province and sides. Only disambiguate
+    # when the first matching host fight has the requested attacking roster.
+    for start, block in battlelog.host_blocks(log):
+        if tuple(map(int, start.groups()[:3])) != (attacker, defender, province):
+            continue
+        seeds = set(map(int, battlelog.VCR_SEED.findall(block)))
+        first = [r for r in reports if r["seed"] in seeds]
+        if len(first) == len(seeds) == 1 and moved:
+            r = first[0]
+            units = arena_build._scan_vcr_snapshots(raw, r["vcr"], r["bcd"], attacker)
+            if {uid for uid, u in units.items() if u["province"] == province} == moved:
+                return first
+        break
+    return reports
+
+
 def read_result(save, log, attacker, defender, province, moved, leader_count, detail_path=None,
                 *, pd=None, pd_only=False, dominion=None, conditions=None, enemy_defense=None, plans=None, forced_troops=(),
                 expected_units=None, commanders=None, battle_rosters=None, actors=None, identity=None, journal=None,
-                terrain=None):
+                terrain=None, staging_nation=None):
     reports = []
     fields = {}
-    anchor = None
+    anchor = battlefield.arena_anchor(save, province)
+    native = staging_nation is not None
+    if native and (defender != 0 or staging_nation in (attacker, 0)):
+        raise TrialError("result", "独立军战场与占位国家不一致")
+    national_files = set()
+    world_header = (save / "ftherlnd").read_bytes()[10:26] if native else None
     views = {}
     owners = []
     replay = None
@@ -572,23 +598,26 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
         raw = turn.read_bytes()
         if savecrc.fix(raw) != raw:
             raise TrialError("result", f"{turn.name} 校验失败, 保留记录并补跑")
-        for report in trn_parse.battle_reports(raw, province):
-            if (report["attacker"], report["defender"]) != (attacker, defender):
-                continue
+        try:
             viewer = research.file_nation(raw)
+        except ValueError as exc:
+            raise TrialError("result", f"无法核实 {turn.name} 的测试回合 ({exc})") from exc
+        if native:
+            if viewer in national_files or raw[10:26] != world_header:
+                raise TrialError("result", "独立军战斗的测试回合重复或与主机不一致")
+            national_files.add(viewer)
+            if viewer != attacker:
+                continue  # The empty staging nation is not a second battle observer.
+        for report in _target_reports(raw, log, province, attacker, defender, moved):
             if viewer not in (attacker, defender) or viewer in views:
                 raise TrialError("result", "必须从攻守双方各核实一份战斗回放")
             views[viewer] = report
-            owners.append(battlefield.land_owner(raw, province))
+            owners.append(battlefield.land_owner(raw, province, anchor=anchor))
             if dominion is not None:
-                compare(defense.verify_dominion, raw, report, province, defender, dominion, pd=pd, conditions=conditions)
+                compare(defense.verify_dominion, raw, report, province, defender, dominion,
+                        pd=pd, conditions=conditions, anchor=anchor)
             if terrain is not None:
-                from . import desktop_map
                 try:
-                    if anchor is None:
-                        folder = save.parent.parent / "maps" / save.name
-                        anchor = desktop_map.terrain_anchors(folder / (save.name + ".d6m"),
-                                                             folder / (save.name + ".map"), 1).get(province)
                     values, ground = battlefield.reported_land(raw, report["vcr"], province, anchor)
                     fields[viewer] = dict(terrain=ground, field=values)
                     if terrain != ground:
@@ -627,12 +656,15 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
             reports.append(report)
             if replay is None:
                 replay = raw
-    if len(reports) != 2 or reports[0]["seed"] != reports[1]["seed"]:
+    if native:
+        if national_files != {attacker, staging_nation} or len(reports) != 1:
+            raise TrialError("result", "独立军战斗缺少对应的测试回合或唯一进攻方回放")
+    elif len(reports) != 2 or reports[0]["seed"] != reports[1]["seed"]:
         raise TrialError("result", "双方回放的场次或种子不一致, 保留记录并补跑")
     report = dict(reports[0])
     discrepancies = {}
     for key in ("start", "end", "start_commanders", "end_commanders"):
-        if reports[0][key] != reports[1][key]:
+        if not native and reports[0][key] != reports[1][key]:
             # Both sides identify this fight. Keep both original tables for
             # inspection and use each nation's own view for its casualty rows.
             discrepancies[key] = {viewer: view[key] for viewer, view in views.items()}
@@ -644,10 +676,14 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
     match = battlelog.winner_match("\n".join(lines))
     if match is None:
         raise TrialError("result", f"无法按双方、战场和种子 {report['seed']} 核实胜方, 保留本场并补跑")
+    if match.re is not battlelog.WINNER:
+        warn("主胜方日志行缺失, 采用两个一致的原生战斗结束标记核实胜方.")
     winner = int(match[1])
-    owner = battlefield.post_owner(save, province, owners, warn)
+    owner = battlefield.post_owner(save, province, owners, warn, anchor=anchor)
     outcome = dict(winner_side=battlelog.side_for(winner, attacker, defender),
                    province_owner=owner, control=battlelog.side_for(owner, attacker, defender))
+    if native:
+        outcome["staging_nation"] = staging_nation
     sides = {}
     losses = {}
     for nation in (attacker, defender):
@@ -668,6 +704,8 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
             analysis = battle_details.analyze(replay, report, log, province)
         except (OSError, ValueError, IndexError, KeyError, TypeError, AttributeError, struct.error) as exc:
             warn(f"战斗详情不完整, 已保留核实的战果 ({exc})")
+        if native and analysis.get("log_matched"):
+            outcome["native_retreat_losses"] = battle_details.native_retreat_losses(analysis["participants"], losses[0])
         if identity:
             analysis["battle"] = dict(identity, seed=report["seed"], province=province, winner=winner)
         analysis["log_sha256"] = hashlib.sha256(log.encode()).hexdigest()
@@ -675,9 +713,13 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
             combat_review.enrich(analysis, log, report, province)
         except (ValueError, IndexError, KeyError, TypeError, AttributeError) as exc:
             warn(f"无法分析普通日志, 已保留核实的战果 ({exc})")
-        if actors:
+        if actors or any(p.get("pretender") for p in analysis["participants"]):
             try:
-                tracking.observe(actors, analysis, save, province, warn)
+                gods = tracking.observe(actors or [], analysis, save, province, warn, attacker=attacker,
+                                        winner=winner, owner=owner)
+                if gods:
+                    tracking.bind_strategic_deaths(gods, log)
+                    outcome["pretender_outcomes"] = gods
             except (OSError, ValueError, IndexError, KeyError, TypeError, AttributeError, struct.error) as exc:
                 warn(f"无法核实个人去向, 已保留核实的战果 ({exc})")
         if journal is not None:
@@ -714,12 +756,12 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
     return result
 
 
-def research_warnings(nation, side, actual):
+def research_warnings(nation, side, actual, *, proxy_reason=None):
     """Report the battle assumptions separately from the levels read back."""
     evidence = side.get("researchEvidence") or {}
     if side.get("source_nation") == 0:
-        yield (f"独立军使用 {gamedata.nations()[nation].name} (#{nation}) 作为游戏内占位国家，"
-               "不复制其战役祝福或神明。若设置了敌方神域或防守省防, 按占位国家模拟。七系默认 8 级，手动修改优先。")
+        yield (f"因{proxy_reason or '测试设置'}, 独立军使用 {gamedata.nations()[nation].name} (#{nation}) "
+               "作为占位国家, 不复制其战役祝福或神明. 占位国统率可能改变独立军编队.")
     elif evidence.get("fallback") == 8:
         reason = "科研记录冲突" if evidence.get("status") == "conflict" else "无国家存档或可用回放科研"
         edited = " 手动修改的项目按输入值结算。" if evidence.get("changed") else ""
@@ -784,9 +826,12 @@ def worker(job, attempt):
     except ValueError as exc:
         levels = {}
         warnings.append(f"无法读取战前科研 ({exc})")
+    independent = request["enemy"].get("source_nation") == 0
+    proxy_reason = independents.proxy_reason(request) if independent else None
     for key in ("player", "enemy"):
         nation = prepared[f"{key}_nation"]
-        warnings.extend(research_warnings(nation, request[key], levels.get(nation)))
+        if key != "enemy" or not independent or proxy_reason:
+            warnings.extend(research_warnings(nation, request[key], levels.get(nation), proxy_reason=proxy_reason))
     for province, leaders in prepared["assumptions"].get("scout_commanders", {}).items():
         names = Counter(gamedata.units()[kind].name for kind in leaders)
         text = "、".join(f"{name} × {count}" for name, count in names.items())
@@ -794,6 +839,8 @@ def worker(job, attempt):
     result = {"game": name, "research": levels, "mode": request["mode"],
               "player": prepared["player_nation"], "enemy": prepared["enemy_nation"],
               "turn": struct.unpack_from("<I", (save / "ftherlnd").read_bytes(), 14)[0]}
+    if prepared.get("restored_squad_members"):
+        result["restored_squad_members"] = prepared["restored_squad_members"]
     if notes:
         result["source_notes"] = list(notes)
     if prepared.get("source_check"):
@@ -817,6 +864,18 @@ def worker(job, attempt):
     if "pd" in field:
         result["pd"] = {"level": field["pd"], "defender": field["defender"]}
     if request["mode"] != "prebattle":
+        staging_nation = None
+        if independent and not proxy_reason:
+            try:
+                staging_nation = independents.transfer(save, prepared)
+            except (ValueError, struct.error) as exc:
+                warnings.append(f"无法转为原生独立军 ({exc}), 继续使用占位国家 #{result['enemy']}, 编队可能改变.")
+            else:
+                independents.bind(prepared, staging_nation)
+                result["enemy"] = 0
+                result["pd"] = {"level": 0, "defender": 0}
+                result.setdefault("source_notes", []).append(
+                    "守军按原生独立军 (#0) 结算, 施法由游戏决定. 从进攻方回放核对双方, 占位国仅用于准备.")
         side = request["attacker"]
         other = "enemy" if side == "player" else "player"
         attacker, defender = prepared[f"{side}_nation"], prepared[f"{other}_nation"]
@@ -849,14 +908,15 @@ def worker(job, attempt):
             except OSError as exc:
                 warnings.append(f"详细日志不可用, 继续普通结算 ({exc})")
         log, _ = runner.host_turn(name, mods=prepared["mods"], journal=journal)
-        warnings.extend(runner.order_warnings(log))
+        warnings.extend(runner.order_warnings(log, omitted_proxy=staging_nation))
         if failure := runner.host_failure(log):
             raise TrialError("host", f"游戏在战斗结算时出错 ({failure}), 本场未计入结果")
         hosted_turn = struct.unpack_from("<I", (save / "ftherlnd").read_bytes(), 14)[0]
         if hosted_turn != result["turn"] + 1:
             raise TrialError("host", "自动战斗没有推进到下一回合")
         result.update(read_result(save, log, attacker, defender, province, moved, leader_count,
-                                  work / "battle.json.gz", pd=field.get("pd"), plans=plans, forced_troops=forced,
+                                  work / "battle.json.gz", staging_nation=staging_nation,
+                                  pd=field.get("pd"), plans=plans, forced_troops=forced,
                                   actors=actors, journal=journal,
                                   identity=dict(game=name, player=result["player"], enemy=result["enemy"]),
                                   dominion=field["dominion"], conditions=field.get("conditions"),

@@ -1945,6 +1945,31 @@ def _custom_units(entry) -> list[int]:
     return [spec['id'] for spec in _custom_unit_specs(entry)]
 
 
+def _custom_army_specs(specs, existing):
+    """Expand known mounted extras with their linked native mount bodies.
+
+    All primary units stay in the original input order. In particular,
+    custom commander indexes address the rider, never an inserted mount.
+    Synthetic links use a range separate from scout-created records.
+    """
+    used = {entry.get('src_uid') for entry in existing if isinstance(entry, dict)}
+    primary, mounts = [], []
+    source_uid = 8_000_000
+    for spec in specs:
+        kind = spec['id']
+        mount = gamedata.units()[kind].mount
+        if not mount:
+            primary.append(kind)
+            continue
+        while source_uid in used:
+            source_uid -= 1
+        used.add(source_uid)
+        primary.append(dict(type=kind, src_uid=source_uid, master=-2, rider=1))
+        mounts.append(dict(type=mount, master=source_uid, rider=0))
+        source_uid -= 1
+    return primary + mounts
+
+
 def _has_commander_stats(unit) -> bool:
     """True when units.csv gives the unit commander-only attributes.
 
@@ -4018,10 +4043,10 @@ def _enemy_army(raw: bytes, enemy_cfg: dict,
         extra_start.append(len(army))
     if extra_specs is None:
         extra_specs = _custom_unit_specs(enemy_cfg.get('extra_units'))
-    extra = [spec['id'] for spec in extra_specs]
+    extra = _custom_army_specs(extra_specs, army)
     if extra:
         print(f'  extra units not in .trn: {len(extra)} '
-              f'({sorted(set(extra))})')
+              f'({sorted({spec["id"] for spec in extra_specs})})')
     army += extra
     report_units, detailed = _report_details(
         raw, _battle_picks(enemy_cfg['_battle_report_picks']), 'enemy')
@@ -4972,7 +4997,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
           f'before adding report and extra units (.trn {trn_path.name})')
     player_extra_specs = _custom_unit_specs(player_cfg.get('extra_units'))
     player_extra_start = len(src_specs)
-    extra = [{'type': spec['id']} for spec in player_extra_specs]
+    extra = [dict(type=entry) if isinstance(entry, int) else entry
+             for entry in _custom_army_specs(player_extra_specs, src_specs)]
     if extra:
         print(f'  extra units not in .trn: {len(extra)} ({[e["type"] for e in extra]})')
     src_specs += extra
@@ -5134,7 +5160,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         selected_god = _roster_god(selected, gamedata.pretender_chassis())
         enemy_comp = [r['type'] if r is selected_god else r['spec'] for r in selected]
         enemy_extra_start_at.append(len(enemy_comp))
-        enemy_comp.extend(spec['id'] for spec in enemy_extra_specs)
+        enemy_comp.extend(_custom_army_specs(enemy_extra_specs, enemy_comp))
         enemy_report_cmdrs, enemy_scout_god = [], None
         # Mounts, equipment and squads were already resolved in their own
         # sources. Downstream code must not re-read the primary replay.
@@ -6844,6 +6870,15 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         result['patch_turn_files']()
         warn = result.setdefault('warnings', []).append if staged else notice
         field = cfg['arena'].get('battlefield') or {}
+        if staged and cfg.get('enemy', {}).get('_independent'):
+            from . import independents
+            try:
+                generated.mark(save)  # The preceding state patch may have changed both generated turns.
+                restored = independents.restore_squads(save, raw, result)
+                if restored:
+                    result['restored_squad_members'] = restored
+            except (ValueError, struct.error) as exc:
+                warn(f"无法恢复准备回合中脱队的独立军, 按实际编队继续 ({exc})")
         if 'pd' in field or 'dominion' in field:
             only = result.get('filtered_garrison') or any(
                 cfg.get(side, {}).get('pd_only') for side in ('player', 'enemy'))

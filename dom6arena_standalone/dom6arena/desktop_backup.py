@@ -86,6 +86,19 @@ def required_maps(world, game):
     return {game} | {name.decode("ascii") for name in re.findall(pattern, decoded)}
 
 
+def national_slots(row, settings):
+    """Nation zero fights but has no national file of its own."""
+    if "staging_nation" not in row:
+        return {row["player"], row["enemy"]}
+    slot = row["staging_nation"]
+    enemy = settings.get("enemy", {})
+    if (settings.get("mode") != "auto" or settings.get("attacker") != "player"
+            or row["enemy"] != 0 or enemy.get("source_nation") != 0
+            or type(slot) is not int or slot in (0, row["player"]) or slot != enemy.get("nation")):
+        raise ValueError("独立军战报与占位国家不符")
+    return {row["player"], slot}
+
+
 def _save_files(job, row, settings):
     game = row["game"]
     source = job / "savedgames" / game
@@ -98,7 +111,7 @@ def _save_files(job, row, settings):
         raise ValueError("测试世界文件与试验名称或回合不符")
     files = {"ftherlnd": source / "ftherlnd"}
     turns = {}
-    nations = {row["player"], row["enemy"]}
+    nations = national_slots(row, settings)
     for path in saves:
         if path.suffix.lower() != ".trn":
             continue
@@ -110,7 +123,7 @@ def _save_files(job, row, settings):
         files[path.name] = path
     if (len(turns) != 2 or len(nations) != 2 or sum(p.suffix.lower() == ".trn" for p in saves) != 2
             or {int.from_bytes(raw[26:30], "little") for raw in turns.values()} != nations):
-        raise ValueError("测试存档须包含参战双方各一份回合文件")
+        raise ValueError("测试存档须包含两个测试国家各一份回合文件")
     last = source / "lastnation"
     if last.is_file() and last.read_bytes() in (raw[26:30] for raw in turns.values()):
         files[last.name] = last

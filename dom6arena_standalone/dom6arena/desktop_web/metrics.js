@@ -8,6 +8,13 @@ const Metrics = (() => {
   }
 
   const validNation = n => Number.isInteger(n) && n >= 0 && n < 500;
+  function resultLabel(row) {
+    if (row.mode === "prebattle") return "战前存档";
+    if (!validNation(row.winner)) return "未知";
+    if (row.winner === row.player) return "我方胜";
+    if (row.winner === row.enemy) return "敌方胜";
+    return "第三方胜";
+  }
   function winnerName(row, names) {
     if (row.mode === "prebattle") return "战前存档";
     if (!validNation(row.winner)) return "未知";
@@ -43,6 +50,35 @@ const Metrics = (() => {
     return ["进攻方占领 " + part(counts.attacker), "防守方守住 " + part(counts.defender),
       counts.third_party && "其他势力控制 " + part(counts.third_party),
       counts.unknown && "归属未知 " + counts.unknown + " 场"].filter(Boolean).join(" · ");
+  }
+
+  function aftermathText(summary) {
+    const extra = summary?.native_retreat_losses, god = summary?.attacking_pretenders;
+    const lines = [];
+    if (extra?.reported) {
+      lines.push(`独立军撤退另损 ${extra.units - extra.commanders} 兵、${extra.commanders} 将` +
+        (extra.mount_bodies ? `、${extra.mount_bodies} 坐骑` : "") +
+        ` (涉及 ${extra.affected} 场, 有记录 ${extra.reported}/${summary.native_defenses} 场)`);
+    } else if (summary?.native_defenses) {
+      lines.push("独立军撤退损失未核实");
+    }
+    if (god) {
+      const known = god.battles - god.unresolved;
+      lines.push("进攻神明存活并占领 " + (known ? god.captured_alive + "/" + known : "—") +
+        (god.unresolved ? ` (另有 ${god.unresolved} 场未核实)` : "") +
+        ` · 阵亡 ${god.deaths} 场 (其中获胜仍阵亡 ${god.victory_deaths} 场)`);
+    }
+    return lines.join(" · ");
+  }
+
+  function godText(god, winner) {
+    const status = {dead:"阵亡", alive:"存活", retreated:"撤退生还", unknown:"生死未核实"};
+    let text = status[god.state] ?? status.unknown;
+    if (god.state === "dead" && god.nation === winner) text = "获胜仍阵亡";
+    if (god.death_phase === "battle_aftermath") text += " (胜负判定后)";
+    if (god.death_phase === "strategic_turn") text += " (战略回合中)";
+    if (god.captured_alive) text += "并占领";
+    return (god.attacker ? "进攻" : "防守") + "神明" + text;
   }
 
   const advanced = new Set(["sources","efficiency","attempts","accuracy","network","summons"]);
@@ -298,6 +334,6 @@ const Metrics = (() => {
     panel.append(bar,actions,output);
     return {panel,update};
   }
-  return {validNation,winnerName,landLabel,outcomes,controlText,advanced,show,damage,index,tsv,happened,conditional,groups,download,logExport};
+  return {validNation,resultLabel,winnerName,landLabel,outcomes,controlText,aftermathText,godText,advanced,show,damage,index,tsv,happened,conditional,groups,download,logExport};
 })();
 if (typeof module !== "undefined") module.exports = Metrics;

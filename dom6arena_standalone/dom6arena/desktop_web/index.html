@@ -443,7 +443,8 @@
 
 <section id="reports" class="results" aria-label="测试结果">
   <div class="panel-heading"><h2>战报簿</h2><span id="run-settings" class="hint">本批结果</span>
-      <button id="track-units" type="button" aria-haspopup="dialog" disabled>关键单位</button>
+    <label class="check"><input type="checkbox" id="show-result-stats">显示战损与省份控制</label>
+    <button id="track-units" type="button" aria-haspopup="dialog" disabled>关键单位</button>
     <button id="open-tests" type="button" aria-haspopup="dialog">历史测试</button>
   </div>
   <details id="batch-failures" hidden>
@@ -465,7 +466,8 @@
       <tbody id="batch-averages"></tbody>
     </table>
     <p id="batch-control"></p>
-    <p class="hint">战斗胜率按全部计分场次计算. 占领率与守住率只计战后归属已知的场次. 金币合计仅计入有估计招募价的单位.</p>
+    <p id="batch-aftermath" hidden></p>
+    <p class="hint">胜率按全部计分场次计算. 省份控制按结算后归属已知的场次统计. 估价只含战报中有招募价的损失.</p>
   </div>
   <section id="loss-chart" hidden aria-labelledby="chart-title">
     <div class="chart-tools"><h3 id="chart-title">逐场战损</h3>
@@ -476,7 +478,7 @@
     <div class="bar chart-probe"><label for="chart-trial">查看场次</label><input id="chart-trial" type="range" min="1" value="1"><output id="chart-values" for="chart-trial"></output></div>
   </section>
   <div class="table-scroll">
-    <table><thead><tr><th scope="col">场次</th><th scope="col">战斗胜方 / 状态</th><th scope="col">战后省份控制</th><th scope="col">我方总损失 / 指挥官</th><th scope="col">敌方总损失 / 指挥官</th><th scope="col">省防损失（士兵 / 指挥官）</th><th scope="col">估计金币损失（我方 / 敌方）</th><th scope="col">回放种子</th><th scope="col">存档</th></tr></thead>
+    <table id="result-table"><thead><tr><th scope="col">场次</th><th scope="col">战果</th><th scope="col">战后省份控制</th><th scope="col">我方战损 / 其中指挥官</th><th scope="col">敌方战损 / 其中指挥官</th><th scope="col">省防损失（士兵 / 指挥官）</th><th scope="col">估计金币损失（我方 / 敌方）</th><th scope="col">回放种子</th><th scope="col">存档</th></tr></thead>
       <tbody id="results"><tr><td colspan="9">等待生成测试</td></tr></tbody>
     </table>
   </div>
@@ -599,7 +601,7 @@
   </div>
   <section id="combat-details" hidden></section>
   <section id="loss-details">
-    <p class="hint">战前和战后人数来自下回合战报。金币按可估价单位的招募成本估算，未计价单位单独标出。</p>
+    <p class="hint">战前和战斗结束时的人数来自下回合战报. 估价只含战报损失. 撤退另损只计原有独立军在胜负判定后有日志证实的撤退死亡, 坐骑单列.</p>
     <div id="loss-tables"></div>
     <div id="pd-details"></div>
   </section>

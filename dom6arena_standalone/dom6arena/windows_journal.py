@@ -64,7 +64,9 @@ class Journal:
             return
         if not kernel.ReadProcessMemory(handle, ctypes.c_void_p(self.image + 0x46E79C), ctypes.byref(winner), 4, None):
             return
-        if winner.value <= 0:
+        # Nation zero is a possible winner. Validate the completed result
+        # against the host block in finish(), including the seed and sides.
+        if not battlelog.valid_nation(winner.value):
             return
         if count == self.count and self.winner == winner.value and count < LIMIT - 10:
             return
@@ -77,9 +79,10 @@ class Journal:
         if self.error or not self.data:
             raise ValueError(self.error or "主机退出前未读到详细日志")
         battles = list(battlelog.BATTLE_STARTED.finditer(log))
+        marker = battlelog.winner_match(log)
         if (self.winner != winner or len(battles) != 1 or
                 set(map(int, communion_losses.VCR_SEED.findall(log[battles[0].start():]))) != {report["seed"]} or
-                [int(m[1]) for m in battlelog.WINNER.finditer(log)] != [winner] or
+                marker is None or int(marker[1]) != winner or
                 tuple(map(int, battles[0].groups()[:3])) !=
                 (report["attacker"], report["defender"], province)):
             raise ValueError("无法唯一匹配详细日志的战场、双方、种子或胜方")

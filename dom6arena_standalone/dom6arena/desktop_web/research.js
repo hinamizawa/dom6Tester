@@ -31,7 +31,7 @@ function armyResearch(panel, nation = Number(panel.nation.value)) {
   const main = turns[panel.side];
   if (!main || !panel.nation.value) return null;
   if (nation === 0) return {source: main, levels: fallbackResearch,
-    row: {independent: true, origin: "独立军", details: "独立军七系默认 8 级，使用测试局占位国家。"}};
+    row: {independent: true, origin: "独立军", details: "原生独立军施法由游戏决定, 七系等级仅用于占位国。"}};
   const sources = [main, ...historyTurns[panel.side]];
   if (id("linked").checked && turns.player === turns.enemy) {
     sources.push(...historyTurns[panel.side === "player" ? "enemy" : "player"]);
@@ -139,7 +139,7 @@ function syncResearch(panel, touched = "all") {
     (changes.length ? ` · 已改 ${changes.length} 项` : "");
   const warnings = [];
   if (row?.independent) {
-    warnings.push("七系默认 8 级。独立军不复制占位国家的战役祝福和神明。敌方神域及防守省防如有设置, 按占位国家模拟。");
+    warnings.push("自动结算时, 无额外省防的独立守军按原生独立军参战, 施法由游戏决定。战前存档、独立军进攻、额外国家省防、敌方神域或手改科研时使用占位国, 可能改变编队。");
   } else if (row && !row.profile) {
     warnings.push(row.details +
       (changes.length ? "手动修改的项目按输入值结算。" : "可手动调整。"));
@@ -147,7 +147,7 @@ function syncResearch(panel, touched = "all") {
   for (const key of corrected) warnings.push(`${schools[key]}输入无效，按 ${basis.levels[key]} 级模拟。`);
   panel.warning.hidden = !warnings.length;
   panel.warning.textContent = warnings.length ?
-    `警告：${source.nations[nation] ?? nation} T${source.turn} ${warnings.join(" ")}` : "";
+    `${row?.independent && !corrected.length ? "说明" : "警告"}：${source.nations[nation] ?? nation} T${source.turn} ${warnings.join(" ")}` : "";
 }
 
 // An archive comparison is temporary and leaves both armies and their drafts intact.

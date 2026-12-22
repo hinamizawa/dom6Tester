@@ -78,9 +78,12 @@ def read_turn(path: Path) -> bytes:
     return data
 
 
-def order_warnings(text: str):
+def order_warnings(text: str, *, omitted_proxy=None):
     """A rejected national snapshot is relevant even when the turn advances."""
     for nation, code in re.findall(r"failed reading 2h file from (\d+), error (-?\d+)", text, re.I):
+        # An empty staging nation has no submission after transfer to nation 0.
+        if code == "0" and int(nation) == omitted_proxy:
+            continue
         yield f"引擎未读取国家 {nation} 的测试局命令 (错误 {code}), 请核对实际参战记录."
 
 

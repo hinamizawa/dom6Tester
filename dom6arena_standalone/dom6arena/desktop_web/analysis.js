@@ -79,7 +79,7 @@ const Analysis = (() => {
   function config(entry) {
     const s = entry.settings;
     const seen = new Set(), scored = entry.rows.filter(row => {
-      if (!row.sides || !Number.isInteger(row.seed) || seen.has(row.seed) ||
+      if (!Number.isInteger(row.seed) || seen.has(row.seed) ||
           !Metrics.validNation(row.winner)) return false;
       seen.add(row.seed);
       return true;
@@ -96,6 +96,7 @@ const Analysis = (() => {
       "敌方战斗胜率": scored.length ? percent.format(enemy / scored.length) : "—",
       "第三方战斗胜率": scored.length ? percent.format(third / scored.length) : "—",
       "战后省份控制": scored.length ? Metrics.controlText(control, scored.length) : "—",
+      "撤退损失与神明": Metrics.aftermathText(entry.summary) || "—",
       "警告场次": warnings.length,
       "排除 / 未核实": entry.mode === "prebattle" ? "—" : entry.failures.length + " / " + (entry.rows.length - scored.length),
       "请求详细日志": s.journal ? "是" : "否",
@@ -124,7 +125,8 @@ const Analysis = (() => {
         ...(Array.isArray(p.deployTroops) ? p.deployTroops : []).map(key => "加派 " + key)
       ]).join("\n") || "无";
       fields[name + "神明"] = army.pretender ? "#" + army.pretender.uid + " " + (army.pretender.items ?? []).filter(Boolean).join("/") : "未单独加入";
-      fields[name + "科研"] = Object.keys(schools).map(k => army.research?.[k] ?? "—").join(" / ");
+      fields[name + "科研"] = side === "enemy" && entry.summary?.native_defenses ?
+        `原生独立军 ${entry.summary.native_defenses} 场, 由游戏决定` : Object.keys(schools).map(k => army.research?.[k] ?? "—").join(" / ");
     }
     fields["敌方假设"] = JSON.stringify(s.enemy.assumptions ?? {});
     fields["警告原因"] = [...new Set(warnings.flatMap(r => r.warnings))].join("\n") || "无";

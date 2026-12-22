@@ -15,13 +15,37 @@ SCALES = ("turmoil", "sloth", "cold", "death", "misfortune", "drain")
 NO_DOMINION = 0xffff
 
 
-def land_owner(raw, province, *, world=False):
+def arena_anchor(save, province):
+    """Find the generated battlefield by file coordinates and original terrain."""
+    folder = save.parent.parent / "maps" / save.name
+    try:
+        return desktop_map.terrain_anchors(folder / (save.name + ".d6m"),
+                                           folder / (save.name + ".map"), 1).get(province)
+    except (OSError, ValueError, struct.error):
+        return None
+
+
+def _current_records(raw, province, spans, anchor):
+    """Filter false province IDs, including printable prefixes of another record."""
+    for body, name, _ in _records(raw, province, spans):
+        decoded = bytes(i ^ 79 for i in name).decode("utf-8", "surrogateescape")
+        if not decoded.isprintable():
+            continue
+        offset = _terrain_offset(raw, body, anchor)
+        if anchor is None or offset is not None:
+            yield body, decoded, offset
+
+
+def land_bodies(raw, province, anchor=None):
+    """Distinct current records, excluding replay copies and false ID prefixes."""
+    spans = trn_parse.vcr_ranges(raw)
+    return sorted({body for body, _, _ in _current_records(raw, province, spans, anchor)})
+
+
+def land_owner(raw, province, *, world=False, anchor=None):
     """Post-host land only. Ignore opening VCRs, fort ownership and dominion."""
     try:
-        # An earlier integer can match the province id and reach a different
-        # province's terminators. Validate the XOR-encoded UTF-8 name first.
-        bodies = [body for body, name, _ in _records(raw, province, trn_parse.vcr_ranges(raw))
-                  if bytes(i ^ 79 for i in name).decode("utf-8", "surrogateescape").isprintable()]
+        bodies = land_bodies(raw, province, anchor)
         if len(bodies) != 1:
             return None
         owner, = struct.unpack_from("<H", raw, bodies[0] + 34)
@@ -33,10 +57,11 @@ def land_owner(raw, province, *, world=False):
     return None
 
 
-def post_owner(save, province, views=(), warn=None):
+def post_owner(save, province, views=(), warn=None, *, anchor=None):
     """Prefer the host world. Fall back to two agreeing current national views."""
     try:
-        owner = land_owner((save / "ftherlnd").read_bytes(), province, world=True)
+        owner = land_owner((save / "ftherlnd").read_bytes(), province, world=True,
+                           anchor=anchor or arena_anchor(save, province))
     except OSError:
         owner = None
     known = {n for n in views if n is not None}
@@ -154,18 +179,14 @@ def _terrain(raw, body, anchor):
 
 def current_land(raw, province, spans, anchor=None):
     """The current view, including capitals whose two names differ."""
-    fallback = None
-    for body, name, _ in _records(raw, province, spans):
-        decoded = bytes(value ^ 79 for value in name).decode("latin1")
+    records = {}
+    for body, name, offset in _current_records(raw, province, spans, anchor):
         owner = struct.unpack_from("<H", raw, body + 34)[0]
-        if decoded.isprintable() and (owner in (0, 65535) or owner in gamedata.nations()):
-            record = {"name": decoded, "owner": owner if owner not in (0, 65535) else None,
-                      "field": _source(raw, body), "terrain": _terrain(raw, body, anchor)}
-            if record["terrain"] or anchor is None:
-                return record
-            if fallback is None:
-                fallback = record
-    return fallback
+        if owner in (0, 65535) or owner in gamedata.nations():
+            terrain = desktop_map.terrain_key(struct.unpack_from("<Q", raw, offset)[0]) if offset is not None else None
+            records[body] = dict(name=name, owner=owner if owner not in (0, 65535) else None,
+                                 field=_source(raw, body), terrain=terrain)
+    return next(iter(records.values())) if len(records) == 1 else None
 
 
 def reported_land(raw, vcr, province, anchor):

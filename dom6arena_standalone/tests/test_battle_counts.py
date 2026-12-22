@@ -4,7 +4,7 @@ import struct
 import unittest
 from unittest.mock import patch
 
-from dom6arena import arena_build, battle_details, trn_parse
+from dom6arena import arena_build, battle_details, combat_review, trn_parse
 
 
 def report(*records):
@@ -15,6 +15,46 @@ def report(*records):
 
 
 class BattleCountTests(unittest.TestCase):
+    def test_native_cleanup_and_later_turn_deaths_have_different_scope(self):
+        battle = dict(attacker=79, defender=0, province=3, seed=91, winner=79)
+        roster = [(dict(uid=7, type="Barbarian Chief", type_id=141, nation=0, name="Chief",
+                        commander=True, master=0, starting=True), None),
+                  (dict(uid=8, type="Barbarian", type_id=139, nation=0, name="Barbarian",
+                        commander=False, master=0, starting=True), None),
+                  (dict(uid=9, type="Mount", type_id=3500, nation=0, name="Mount",
+                        commander=False, master=7, starting=True), None)]
+        log = ("79 vs 0 in lnr 3 (castlemode 2)\ncreatevcr to79 lnr3 seed91\n"
+               "battle winner 79, afterbatticks 150000\n"
+               "killing fleeing indep/merc unit: Chief (unr 7, hp 10, lnr -10)\n"
+               "expirebattleenches Chief (unr 7, hp -9989, lnr -10)\n"
+               "killing fleeing indep/merc unit: Mount (unr 9, hp 10, lnr -10)\n"
+               "expirebattleenches Mount (unr 9, hp -9989, lnr -10)\n"
+               "killing fleeing mindless unit: Shrub (unr 10, hp 10, lnr -10)\n"
+               "expirebattleenches Shrub (unr 10, hp -9989, lnr -10)\n"
+               "eventlog turn 2: strategic event\n"
+               "Income for MA Vanarus = 10 gold\n"
+               "expirebattleenches Barbarian (unr 8, hp 0, lnr 3)\n"
+               "Barbarian (unr 8, hp 0, lnr 3) died from disease\n"
+               "hostack 1\n")
+        with patch.object(battle_details, "starting_roster", return_value=roster):
+            detail = battle_details.analyze(b'', battle, log, 3)
+        rows = {row['uid']: row for row in detail['participants']}
+        self.assertEqual(rows[7]['death']['cause'], 'retreat_loss')
+        self.assertEqual(rows[7]['death']['evidence_line'], 4)
+        self.assertEqual(rows[9]['death']['cause'], 'retreat_loss')
+        self.assertEqual(rows[10]['death']['cause'], 'retreat_loss')
+        self.assertIsNone(rows[8]['death'])
+        self.assertEqual(battle_details.native_retreat_losses(detail['participants']), dict(
+            units=1, commanders=1, mount_bodies=1, types=[dict(type=141, commander=True, count=1)]))
+        block, _ = combat_review.block(log, battle, 3)
+        self.assertTrue(block[-1].startswith('expirebattleenches Shrub'))
+
+    def test_cleanup_attribution_requires_matching_unit_id(self):
+        lines = ["killing fleeing indep/merc unit: Barbarian (unr 7, hp 10, lnr -10)",
+                 "expirebattleenches Barbarian (unr 8, hp -1, lnr -10)"]
+        cause = battle_details.cause_at(lines, 1, 1, 'Barbarian', 'Barbarian', True)
+        self.assertEqual(cause.cause, 'unknown')
+
     def test_soldiers_and_commanders_of_the_same_type_share_one_row(self):
         result = report(bytes([2, 18, 11, 3, 0, 0, 0, 0]),
                         bytes([3, 18, 2, 1, 0, 0, 4, 0]),

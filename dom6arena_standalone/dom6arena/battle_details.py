@@ -1,17 +1,18 @@
 """Index the events that the host log can attribute to a battle participant."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import asdict, replace
 import gzip
 import json
 import re
 
 from . import arena_build, battle_scripts, battlelog, communion_losses as combat, gamedata
+from .battlelog import combat_cutoff
 
 
 UNIT_REF = re.compile(r"([^()]+?) \(unr (\d+), hp (-?\d+), lnr (-?\d+)(?=[ ,)])")
 REF_PREFIX = re.compile(
-    r"^(?:expirebattleenches |broken unit: |killing fleeing mindless unit: |"
+    r"^(?:expirebattleenches |broken unit: |killing fleeing (?:mindless|indep/merc) unit: |"
     r"flee: unit |dispunits: flee |eff_\w+ \S+ on |newench \d+ by |tmpgems: |"
     r"separated: |Separate |important rider/mount died \()"
 )
@@ -22,6 +23,7 @@ RETREAT = re.compile(r"^flee: (.+?)(?:, smart \d+| marked for killing)")
 DAMAGE = re.compile(r"^(\w+) dmg (\d+) on (.+?)(?:,|$)")
 ESTIMATED_HIT = {"cold": "cold", "fire": "fire", "poison": "poison",
                  "shock": "shock", "acid": "acid"}
+NATIVE_RETREAT_KILL = combat.NATIVE_RETREAT_KILL
 
 
 def write(path, report):
@@ -30,16 +32,14 @@ def write(path, report):
 
 
 def battle_block(text, report, province):
-    starts = list(battlelog.BATTLE_STARTED.finditer(text))
     selected = None
-    for index, start in enumerate(starts):
+    for start, block in battlelog.host_blocks(text):
         attacker, defender, place, _ = map(int, start.groups())
         if (attacker, defender, place) != (report["attacker"], report["defender"], province):
             continue
-        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
-        block = text[start.start():end]
-        if set(map(int, combat.VCR_SEED.findall(block))) == {report["seed"]} and battlelog.WINNER.search(block):
-            if selected is not None:
+        seeds = set(map(int, battlelog.VCR_SEED.findall(block)))
+        if report["seed"] in seeds:
+            if selected is not None or len(seeds) != 1 or battlelog.winner_match(block) is None:
                 return [], 1
             selected = (block, start.start())
     if selected is None:
@@ -70,7 +70,8 @@ def starting_roster(raw, report, province):
             script = battle_scripts.describe(com)["slots"] if com and com.get("tail") else None
             yield {"uid": uid, "type": unit_type, "type_id": unit["type"], "nation": nation,
                    "name": f"{com['name']} the {unit_type}" if com and com['name'] != unit_type else unit_type,
-                   "commander": commander, "starting": True, "script": script}, com
+                   "commander": commander, "master": unit["master"], "pretender": unit["pretender"],
+                   "starting": True, "script": script}, com
 
 
 class ParticipantIndex:
@@ -130,8 +131,6 @@ def explicit_ref(line):
 def cause_at(lines, index, first_line, name, unit_type, aftermath):
     if index:
         prior = lines[index - 1].strip()
-        if aftermath and prior.startswith("killing fleeing mindless unit: " + name + " (unr "):
-            return combat.Cause("retreat_loss", None, first_line + index - 1, prior, "explicit")
         if not aftermath and (damage := DAMAGE.match(prior)) and damage[3] == name and int(damage[2]) > 0:
             if damage[1] in ESTIMATED_HIT:
                 return combat.Cause(ESTIMATED_HIT[damage[1]], None, first_line + index - 1, prior, "context")
@@ -144,11 +143,8 @@ def analyze(raw, report, log, province):
     participants = ParticipantIndex(starting_roster(raw, report, province))
     # Avoid attributing any name-only event to a unit type that has multiple observed IDs.
     observed_names = defaultdict(set)
-    end = next((i for i, line in enumerate(lines) if line.startswith("battle winner ")), 0)
-    # Retreats are resolved after the winner is logged, before turn-wide enchantments and events.
-    cutoff = next((i for i in range(end + 1, len(lines)) if lines[i].startswith(
-        ("host status: Enchantments", "hostack "))), len(lines))
-    lines = lines[:cutoff]
+    winner_index = battlelog.winner_line_index(lines)
+    lines = lines[:combat_cutoff(lines, winner_index)]
     for line in lines:
         ref, _ = explicit_ref(line.strip())
         if ref:
@@ -181,7 +177,7 @@ def analyze(raw, report, log, province):
         # Round counters are periodic; the UI marks their timestamps as approximate.
         if round_match := combat.ROUND.match(line):
             round_number = int(round_match[1])
-        if line.startswith("battle winner "):
+        if index == winner_index:
             aftermath = True
         ref, kind = explicit_ref(line)
         if ref:
@@ -196,7 +192,8 @@ def analyze(raw, report, log, province):
                 if reason := re.search(r"\) died from (.+)$", line[ref.end():]):
                     source = combat.Cause("explicit", reason[1], first + index, line, "explicit")
                 if row["death"] is None or source.cause == "explicit":
-                    row["death"] = {"line": first + index, "round": round_number, **asdict(source)}
+                    row["death"] = {"line": first + index, "round": round_number,
+                                    "phase": "battle_aftermath" if aftermath else "battle", **asdict(source)}
             continue
         if spell := SPELL_TARGET.match(line):
             link(named(spell[1]), index, "target")
@@ -237,3 +234,38 @@ def analyze(raw, report, log, province):
                 for unit in {named(name) for name in commander_names.findall(line)} - {None}:
                     link(unit, index, "log")
     return {"participants": participants.rows, "unlinked": unlinked, "log_matched": bool(lines)}
+
+
+def native_retreat_losses(participants, tactical=None):
+    """Separate confirmed independent retreat deaths from the closing replay totals."""
+    counts, initial, deaths = Counter(), Counter(), Counter()
+    mounts = 0
+    for row in participants:
+        if not row.get("starting") or row.get("nation") != 0:
+            continue
+        death = row.get("death") or {}
+        cleanup = (death.get("cause") == "retreat_loss"
+                   and (death.get("evidence") or "").startswith(NATIVE_RETREAT_KILL))
+        if (row.get("master") or 0) > 0:
+            mounts += int(cleanup)
+            continue
+        key = row["type_id"], bool(row["commander"])
+        initial[key] += 1
+        if death:
+            deaths[key] += 1
+        if cleanup:
+            counts[key] += 1
+    result = dict(units=sum(counts.values()), commanders=sum(n for (_, leader), n in counts.items() if leader),
+                  mount_bodies=mounts, types=[dict(type=kind, commander=leader, count=n)
+                                              for (kind, leader), n in sorted(counts.items())])
+    if tactical is not None:
+        # Only combine counts if both the opening and every type/role balance.
+        before, lost = Counter(), Counter()
+        for row in tactical:
+            key = row["type"], row["commander"]
+            before[key] += row["before"]
+            lost[key] += row["lost"]
+        result["reconciled"] = (bool(initial) and initial == before and
+                                all(lost[k] >= 0 and deaths[k] == lost[k] + counts[k] <= initial[k]
+                                    for k in initial.keys() | lost.keys()))
+    return result

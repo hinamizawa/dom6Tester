@@ -14,12 +14,11 @@ HIT = re.compile(r"\bhit .+? for (\d+) points? of damage\b")
 
 def block(log, report, province):
     lines, first = battle_details.battle_block(log, report, province)
-    end = next((i for i, line in enumerate(lines) if line.startswith("battle winner ")), None)
-    if end is None or ("winner" in report and
-                       [int(m[1]) for m in battlelog.WINNER.finditer("\n".join(lines))] != [report["winner"]]):
+    end = battlelog.winner_line_index(lines)
+    match = battlelog.winner_match("\n".join(lines))
+    if match is None or end is None or ("winner" in report and int(match[1]) != report["winner"]):
         raise ValueError("没有唯一匹配双方、省份和种子的日志")
-    cutoff = next((i for i in range(end + 1, len(lines)) if lines[i].startswith(
-        ("host status: Enchantments", "hostack "))), len(lines))
+    cutoff = battle_details.combat_cutoff(lines, end)
     return lines[:cutoff], first
 
 

@@ -11,7 +11,7 @@ import stat
 import tempfile
 from threading import Lock
 
-from . import config, desktop_backup, gamedata, research, roster, turn_archive
+from . import battlelog, config, desktop_backup, gamedata, research, roster, turn_archive
 
 _BATCH = re.compile(r"Arena[0-9]{6}_[a-z0-9_]{8}")
 _HASH = re.compile("[0-9a-f]{64}")
@@ -123,7 +123,9 @@ def _rows(job, settings, data):
             attempt = int(game.rsplit("_", 1)[1])
             if (attempt < 1 or attempt in seen or row.get("attempt", attempt) != attempt
                     or row.get("mode", settings["mode"]) != settings["mode"]
-                    or any(row[side] != settings[side]["nation"] for side in ("player", "enemy"))):
+                    or row["player"] != settings["player"]["nation"]
+                    or desktop_backup.national_slots(row, settings) !=
+                    {settings["player"]["nation"], settings["enemy"]["nation"]}):
                 raise ValueError("战报与批次不一致")
             seen.add(attempt)
             yield dict(row, mode=settings["mode"], attempt=attempt)
@@ -165,7 +167,7 @@ def _availability(job, row, settings):
                 or raw[10:26] != header[10:26]):
             return False, "回合与试验记录不一致"
         nations.add(int.from_bytes(raw[26:30], "little"))
-    if nations != {row["player"], row["enemy"]}:
+    if nations != desktop_backup.national_slots(row, settings):
         return False, "缺少双方对应的测试回合"
     return True, ""
 
@@ -182,14 +184,35 @@ def _describe(job, row, starred, settings):
 
 
 def battle_summary(rows):
-    if not rows or not all(row.get("sides") for row in rows):
+    if not rows or not all(battlelog.valid_nation(row.get("winner")) for row in rows):
         return {}
     fields = ("lost_units", "lost_commanders", "gold_loss", "unpriced_losses")
-    return dict(wins=dict(Counter(str(r["winner"]) for r in rows)),
-                third_party_wins=sum(r["winner"] not in (r["player"], r["enemy"]) for r in rows),
-                control=dict(Counter(r.get("control", "unknown") for r in rows)),
-                average_losses={str(n): {k: round(sum(r["sides"][str(n)].get(k, 0) for r in rows) / len(rows), 2)
-                                         for k in fields} for n in (rows[0]["player"], rows[0]["enemy"])})
+    native = sum("staging_nation" in r for r in rows)
+    # A failed transfer can leave one trial under its staging nation. Use
+    # each row's actual combatants for losses and wins. Preserve raw IDs too.
+    labels = {"player": rows[0]["player"], "enemy": 0 if native else rows[0]["enemy"]}
+    summary = dict(wins=dict(Counter(str(r["winner"]) for r in rows)),
+                   third_party_wins=sum(r["winner"] not in (r["player"], r["enemy"]) for r in rows),
+                   control=dict(Counter(r.get("control", "unknown") for r in rows)))
+    # Older reports can identify the winner without itemized casualty tables.
+    if all(str(r[side]) in (r.get("sides") or {}) for r in rows for side in labels):
+        summary["average_losses"] = {
+            str(n): {k: round(sum(r["sides"][str(r[side])].get(k, 0) for r in rows) / len(rows), 2)
+                     for k in fields} for side, n in labels.items()}
+    if native:
+        summary.update(native_defenses=native, enemy_wins=sum(r["winner"] == r["enemy"] for r in rows))
+        known = [r["native_retreat_losses"] for r in rows if "native_retreat_losses" in r]
+        summary["native_retreat_losses"] = dict(
+            reported=len(known), affected=sum(bool(x["units"] or x["mount_bodies"]) for x in known),
+            **{k: sum(x[k] for x in known) for k in ("units", "commanders", "mount_bodies")})
+    attacks = [(r, god) for r in rows for god in r.get("pretender_outcomes", ()) if god["attacker"]]
+    if attacks:
+        summary["attacking_pretenders"] = dict(
+            battles=len(attacks), captured_alive=sum(g["captured_alive"] is True for _, g in attacks),
+            unresolved=sum(g["captured_alive"] is None for _, g in attacks),
+            deaths=sum(g["state"] == "dead" for _, g in attacks),
+            victory_deaths=sum(g["state"] == "dead" and r["winner"] == g["nation"] for r, g in attacks))
+    return summary
 
 
 def describe(job, *, active=False, details=True):
@@ -216,7 +239,10 @@ def describe(job, *, active=False, details=True):
                  mode=settings["mode"], count=count, completed=len(rows), wins=sum(r.get("winner") == player for r in rows),
                  retained=sum(r["retained"] for r in rows), time=timestamp, size=_bytes(job), status=status, **notes)
     if settings["enemy"].get("source_nation") == 0:
-        entry["nations"][enemy] = "独立军"
+        entry["nations"][enemy] = "独立军 (占位国)"
+        if any("staging_nation" in row for row in rows):
+            entry["enemy"] = 0
+            entry["nations"][0] = "独立军"
     if details:
         with (config.DATA_DIR / "items.csv").open(encoding="utf-8-sig") as handle:
             items = {r["id"]: r["name"] for r in csv.DictReader(handle, delimiter="\t")}

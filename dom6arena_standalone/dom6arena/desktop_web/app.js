@@ -942,6 +942,10 @@ function drawMessages(panel, title, messages) {
   panel.querySelector("ul").replaceChildren(...messages.map(text => element("li", text)));
 }
 
+on(id("show-result-stats"), "change", event => {
+  id("reports").classList.toggle("show-stats", event.target.checked);
+});
+
 function drawResults(rows, nations, itemNames, batch = "") {
   const track = id("track-units");
   track.disabled = !rows.some(row => row.sides);
@@ -963,15 +967,20 @@ function drawResults(rows, nations, itemNames, batch = "") {
     }).join(" / ") : "—";
     const pd = result.pd;
     const pdLoss = pd?.starting_troops !== undefined ? `${pd.lost_troops} / ${pd.lost_commanders}` : "—";
-    for (const value of [index + 1, Metrics.winnerName(result, nations), Metrics.landLabel(result, nations),
+    for (const value of [index + 1, Metrics.resultLabel(result), Metrics.landLabel(result, nations),
       loss("player"), loss("enemy"), pdLoss, gold,
       result.seed ?? "—"]) {
       tr.append(element("td", value));
     }
+    tr.cells[1].title = Metrics.winnerName(result, nations);
+    const extra = result.native_retreat_losses;
+    if (extra?.units || extra?.mount_bodies) {
+      tr.cells[result.enemy === 0 ? 4 : 3].append(element("small",
+        `撤退另损 ${extra.units} / ${extra.commanders}` + (extra.mount_bodies ? ` · 坐骑 ${extra.mount_bodies}` : "")));
+    }
     const hasDetails = result.sides && result.available_detail !== false;
     if (result.warnings?.length) {
-      const count = result.warnings.length;
-      tr.cells[1].append(element("small", `警告 ${count} 条`));
+      tr.cells[1].append(element("small", "有警告"));
       warned++;
       for (const message of result.warnings) {
         if (!warnings.has(message)) warnings.set(message, []);
@@ -1054,14 +1063,16 @@ function drawBatchSummary(summary, request, nations, completed) {
   const table = id("batch-averages");
   table.replaceChildren();
   for (const side of ["player", "enemy"]) {
-    const nation = request[side].nation;
-    const totals = summary.average_losses[nation], wins = summary.wins[nation] ?? 0;
+    const nation = side === "enemy" && summary.native_defenses ? 0 : request[side].nation;
+    const totals = summary.average_losses?.[nation];
+    const wins = (side === "enemy" ? summary.enemy_wins : undefined) ?? summary.wins[nation] ?? 0;
     const row = table.insertRow();
     const name = element("th", `${armies[side].label} · ${nations[nation] ?? nation}`);
     name.scope = "row";
     row.append(name);
     cells(row, [wins, percent.format(wins / completed),
-      number.format(totals.gold_loss), number.format(totals.lost_commanders)]);
+      totals?.gold_loss == null ? "—" : number.format(totals.gold_loss),
+      totals?.lost_commanders == null ? "—" : number.format(totals.lost_commanders)]);
   }
   const third = summary.third_party_wins ?? Object.entries(summary.wins)
     .filter(([n]) => ![request.player.nation, request.enemy.nation].includes(Number(n)))
@@ -1072,6 +1083,9 @@ function drawBatchSummary(summary, request, nations, completed) {
   other.append(label);
   cells(other, [third, percent.format(third / completed), "—", "—"]);
   id("batch-control").textContent = Metrics.controlText(summary.control, completed);
+  const aftermath = id("batch-aftermath");
+  aftermath.textContent = Metrics.aftermathText(summary);
+  aftermath.hidden = !aftermath.textContent;
   id("batch-summary").hidden = false;
 }
 
@@ -1085,16 +1099,29 @@ function showLossTables(battle) {
     const summary = `估计 ${number.format(totals.gold_loss)} 金` +
       (totals.unpriced_losses ? ` · ${totals.unpriced_losses} 未计价` : "");
     table.createCaption().textContent = `${armies[side].label} · ${battle.nations[nation] ?? nation} · ${summary}`;
-    cells(table.createTHead().insertRow(), ["单位类型", "战前", "战后", "损失", "估计单价", "估计金币损失"], true);
+    const extra = nation === 0 ? battle.data.native_retreat_losses ?? battle.result.native_retreat_losses : null;
+    cells(table.createTHead().insertRow(), ["单位类型", "战前", "战斗结束", "战斗损失",
+      ...(extra ? ["撤退另损"] : []), "估计单价", "估计金币损失"], true);
     const body = table.createTBody();
     for (const unit of battle.data.losses[nation]) {
       const tr = body.insertRow(), label = tr.insertCell();
       label.append(unit.name, element("small", unit.commander ? "指挥官" : "士兵"));
       cells(tr, [unit.before, unit.after, unit.lost < 0 ? `增加 ${-unit.lost}` : unit.lost,
+        ...(extra ? [extra.types.find(x => x.type === unit.type && x.commander === unit.commander)?.count ?? 0] : []),
         unit.unit_gold === null ? "未计价" : number.format(unit.unit_gold),
         unit.lost <= 0 ? "—" : unit.gold_loss === null ? "未计价" : number.format(unit.gold_loss)]);
     }
     wrapper.append(table);
+    if (extra) {
+      const total = extra.reconciled
+        ? `合计损失 ${totals.lost_units + extra.units} 人, 其中指挥官 ${totals.lost_commanders + extra.commanders} 人`
+        : "逐人记录与战报尚未核对一致, 分列显示";
+      wrapper.append(element("p", `撤退另损 ${extra.units - extra.commanders} 兵、${extra.commanders} 将 · ${total}` +
+        (extra.mount_bodies ? ` · 另损坐骑 ${extra.mount_bodies}` : "")));
+    }
+    for (const god of battle.data.pretender_outcomes ?? battle.result.pretender_outcomes ?? []) {
+      if (god.nation === nation) wrapper.append(element("p", god.name + " · " + Metrics.godText(god, battle.result.winner)));
+    }
     const leaders = battle.result.participants?.[side];
     if (leaders?.length) wrapper.append(gearReport(leaders, battle.itemNames));
     container.append(wrapper);
@@ -1139,8 +1166,8 @@ async function showBattle(result, nations, index, itemNames, batch = "") {
   id("battle-title").textContent = `第 ${index} 场 · ${Metrics.winnerName(result, nations)} 胜 · ${Metrics.landLabel(result, nations)}`;
   const warnings = result.warnings || [];
   drawMessages(id("battle-source-notes"), "本场来源与估算说明", result.source_notes ?? []);
-  drawMessages(id("battle-warnings"), `回放警告 ${warnings.length} 条 · 本场已计入统计`, warnings);
-  id("battle-warnings").open = Boolean(warnings.length);
+  drawMessages(id("battle-warnings"), "本场有警告，已计入统计。查看原因", warnings);
+  id("battle-warnings").open = warnings.length === 1;
   id("download-log").hidden = result.available_log === false;
   id("download-log").href = battleLogURL(result, batch);
   id("loss-tables").replaceChildren(element("p", "正在读取战斗详情…"));
@@ -1213,7 +1240,8 @@ async function showUnitEvents(offset) {
   if (!unit) return;
   if (unit.death) {
     const death = unit.death;
-    const prefix = death.evidence_kind === "context" ? "推定" : "死亡记录";
+    const prefix = (death.phase === "battle_aftermath" ? "胜负判定后 · " : "") +
+      (death.evidence_kind === "context" ? "推定" : "死亡记录");
     outcome.append(element("p", `${prefix} · ${causeLabels[death.cause] ?? death.cause}` +
       (death.source ? ` · ${death.source}` : "") + ` · 日志第 ${death.line} 行`));
     if (death.evidence) {
@@ -1293,7 +1321,7 @@ async function run() {
         if (event.job) job = event.job;
         if (event.error || event.line) error = event.error || event.line;
         if (event.result) {
-          if (body.enemy.nation === 0) nations[event.result.enemy] = "独立军";
+          if (body.enemy.nation === 0) nations[event.result.enemy] = event.result.enemy === 0 ? "独立军" : "独立军 (占位国)";
           rows.push(event.result);
           if (event.retention) {
             // A later result can supersede a temporary candidate from any worker.
@@ -1313,6 +1341,7 @@ async function run() {
           const label = job.split(/[\\/]/).pop();
           const {player, enemy, third} = Metrics.outcomes(rows);
           status(body.mode === "prebattle" ? `战前存档已生成 · ${label}` :
+            mode === "auto" && rows.length === 1 ? Metrics.resultLabel(rows[0]) :
             `${rows.length} 场完成 · 我方胜 ${player} · 敌方胜 ${enemy} · 第三方胜 ${third} · ` +
             (event.excluded ? `共试跑 ${event.attempts} 次 · 已排除 ${event.excluded} 次 · ` : "") +
             `保留 ${rows.filter(row => row.retained).length} 个存档 · ${label}`);
@@ -1321,13 +1350,13 @@ async function run() {
         else if (event.exit) status(error || "生成失败");
       }
       if (next.events.some(event => event.result)) drawResults(rows, nations, itemNames);
-      if (mode === "batch" && summary?.average_losses) {
+      if (mode === "batch" && summary?.wins && rows.length) {
         drawBatchSummary(summary, { ...body, enemy: {nation: rows[0].enemy} }, nations, rows.length);
-        showChart(rows, nations);
+        if (rows.every(row => row.sides?.[row.player] && row.sides?.[row.enemy])) showChart(rows, nations);
       }
       if (!done) await new Promise(resolve => setTimeout(resolve, 500));
     }
-    if (mode === "auto" && rows.length === 1 && !Workbench.queued()) await showBattle(rows[0], nations, 1, itemNames);
+    if (mode === "auto" && rows.length === 1 && !Workbench.queued()) id("reports").scrollIntoView({block:"nearest"});
     return rows.length ? job.split(/[\\/]/).pop() : null;
   } finally {
     running = false;

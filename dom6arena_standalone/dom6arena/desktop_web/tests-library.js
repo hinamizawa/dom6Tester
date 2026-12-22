@@ -95,7 +95,8 @@ const testLibrary = (() => {
         evidence?.fallback === 8 ? "模拟默认" : "";
       const basis = origin ? `T${evidence.turn} · ${origin} · ` : "";
       lines.push([label, sideName(entry, side)], [label + "来源", sources.join("、")],
-        [label + "科研", basis + (levels.join(" ") || "测试局默认")]);
+        [label + "科研", side === "enemy" && entry.summary?.native_defenses ?
+          `原生独立军 ${entry.summary.native_defenses} 场, 由游戏决定` : basis + (levels.join(" ") || "测试局默认")]);
     }
     fields(id("test-fields"), lines);
     // Preserve the original case parameters, including less common settings and source hashes.
@@ -279,7 +280,7 @@ const testLibrary = (() => {
     id("chart-trial").value = 1;
     drawFailures(detail.failures || []);
     drawResults(rows, nations, itemNames, batch);
-    if (completed && summary?.wins && ["player", "enemy"].every(key => summary.average_losses?.[detail[key]])) {
+    if (completed && summary?.wins) {
       drawBatchSummary(summary, settings, nations, completed);
     }
     if (rows.length > 1 && rows.every(row => row.sides?.[row.player] && row.sides?.[row.enemy])) showChart(rows, nations);

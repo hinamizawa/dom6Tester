@@ -92,7 +92,16 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
 #status { overflow-wrap: anywhere; }
 #batch-failures { color: #913d25; overflow-wrap: anywhere; margin: 8px 0; }
 .replay-warnings { color: #75460a; background: #fff4d8; border-left: 3px solid #b87921; padding: 7px 10px; margin: 8px 0; overflow-wrap: anywhere; }
-#results td:nth-child(2) small { display: block; color: #75460a; }
+#results td:nth-child(2) small { display: block; color: #75460a; font-weight: 400; }
+#results td:nth-child(4) small, #results td:nth-child(5) small { display: block; }
+#reports .panel-heading { flex-wrap: wrap; gap: 8px; }
+#reports .panel-heading label { display: flex; align-items: center; gap: 5px; }
+#reports:not(.show-stats) #batch-summary tr > :nth-child(n+4),
+#reports:not(.show-stats) #batch-summary p,
+#reports:not(.show-stats) #loss-chart,
+#reports:not(.show-stats) #result-table tr > :nth-child(n+3):not(:last-child) { display: none; }
+#reports:not(.show-stats) #result-table { min-width: 0; }
+#results td:nth-child(2) { font-weight: 600; }
 #batch-failures summary, .replay-warnings summary { cursor: pointer; }
 #batch-failures ul, .replay-warnings ul { max-height: 10em; overflow: auto; margin: 6px 0; padding-left: 1.6em; }
 dialog { width: min(610px, calc(100% - 25px)); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
@@ -112,6 +121,7 @@ dialog label { display: grid; gap: 4px; margin: 12px 0; }
 #loss-tables { display: grid; gap: 12px; }
 .loss-table { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
 .loss-table caption { padding: 8px 12px; text-align: left; font-weight: 600; }
+.loss-table > p { margin: 8px 12px; }
 .loss-table table, .battle-timeline { min-width: 0; }
 .loss-table th:not(:first-child), .loss-table td:not(:first-child) { white-space: nowrap; }
 .loss-table td:first-child small { margin-left: 5px; }

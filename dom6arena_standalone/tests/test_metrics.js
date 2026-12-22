@@ -2,6 +2,27 @@
 const test=require("node:test"), assert=require("node:assert/strict");
 global.CombatMetrics=require("../dom6arena/desktop_web/combat-metrics.js");
 const M=require("../dom6arena/desktop_web/metrics.js");
+test("the main verdict uses the tactical winner and the two actual sides",()=>{
+  const row={player:79,enemy:0,control:"defender",province_owner:0,pretender_outcomes:[{state:"dead"}]};
+  assert.equal(M.resultLabel({...row,winner:79}),"我方胜");
+  assert.equal(M.resultLabel({...row,winner:0}),"敌方胜");
+  assert.equal(M.resultLabel({...row,winner:3}),"第三方胜");
+  assert.equal(M.resultLabel({...row,enemy:14,winner:0}),"第三方胜");
+  assert.equal(M.resultLabel({...row,mode:"prebattle"}),"战前存档");
+  assert.equal(M.resultLabel(row),"未知");
+});
+test("aftermath counts preserve uncertainty, mounted bodies and the winner",()=>{
+  assert.equal(M.aftermathText({}), "");
+  assert.equal(M.aftermathText({native_defenses:5}), "独立军撤退损失未核实");
+  const summary={native_defenses:5, native_retreat_losses:{reported:4,affected:3,units:25,commanders:2,mount_bodies:1},
+    attacking_pretenders:{battles:5,captured_alive:1,unresolved:1,deaths:3,victory_deaths:2}};
+  assert.match(M.aftermathText(summary),/23 兵、2 将、1 坐骑.*有记录 4\/5 场.*存活并占领 1\/4.*另有 1 场未核实.*获胜仍阵亡 2 场/);
+  const god={attacker:true,nation:79,state:"dead",death_phase:"battle_aftermath",captured_alive:false};
+  assert.equal(M.godText(god,79),"进攻神明获胜仍阵亡 (胜负判定后)");
+  assert.equal(M.godText(god,3),"进攻神明阵亡 (胜负判定后)");
+  assert.equal(M.godText({...god,death_phase:"strategic_turn"},3),"进攻神明阵亡 (战略回合中)");
+  assert.equal(M.godText({attacker:false,state:"unknown"},79),"防守神明生死未核实");
+});
 test("damage grouping, friendly fire, accuracy, scripts and a slave overload",()=>{
   const participants=[{uid:1,nation:14,name:"Iris",type:"Mage"},{uid:2,nation:14,name:"Bob",type:"Mage"},{uid:3,nation:12,name:"Joe",type:"Scout"}];
   const events=[{i:0,a:1,b:-1,cast:true,name:"Bolt",kind:"spell",aim:[3,2],impacts:[[3,2],[3,3]],resists:[{result:"fail"},{result:"reduce"}]},

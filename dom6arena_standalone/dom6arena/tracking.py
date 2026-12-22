@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 
 from . import arena_build, battlelog, participants, roster, test_library
@@ -129,6 +130,15 @@ def outcome(world, table, actor, row, province):
     offset = base + (actor["uid"] - 1) * stride
     kind, hp, place = struct.unpack_from("<Hhh", world, offset + 32)
     owner, = struct.unpack_from("<H", world, offset + 64)
+    if row.get("pretender"):
+        # Recallable dead gods may retain the original slot with signed negative HP.
+        uid, = struct.unpack_from("<I", world, offset)
+        if (uid, kind, owner) != (actor["uid"], actor["type_id"], actor["nation"]):
+            return "unknown"
+        if hp <= 0:
+            return "dead"
+        if arena_build._find_com(world, *table, actor["uid"]) is None:
+            return "unknown"
     if not kind and not hp and place in (0, -1):
         return "dead" if row["death"] else "lost"
     if (kind, owner) != (actor["type_id"], actor["nation"]):
@@ -140,7 +150,51 @@ def outcome(world, table, actor, row, province):
     return "alive" if place == province else "retreated"
 
 
-def observe(actors, detail, save, province, warn):
+def surviving_capture(winner, attacker, owner, alive):
+    """A confirmed defeat, death or loss of control rules out a surviving capture."""
+    if (alive is False or (battlelog.valid_nation(winner) and winner != attacker)
+            or (battlelog.valid_nation(owner) and owner != attacker)):
+        return False
+    return True if alive is True and winner == attacker and owner == attacker else None
+
+
+def pretender_result(row, state, attacker, winner, owner):
+    result = dict(nation=row["nation"], uid=row["uid"], name=row["name"], state=state,
+                  death_phase=(row.get("death") or {}).get("phase"), attacker=row["nation"] == attacker)
+    if result["attacker"]:
+        alive = {"alive": True, "retreated": True, "dead": False}.get(state)
+        result["captured_alive"] = surviving_capture(winner, attacker, owner, alive)
+    return result
+
+
+def bind_strategic_deaths(gods, log):
+    """Annotate an already verified dead god using explicit later death evidence."""
+    if not any(god['state'] == 'dead' and god.get('death_phase') is None for god in gods):
+        return
+    starts = list(battlelog.BATTLE_STARTED.finditer(log))
+    if not starts:
+        return
+    last = starts[-1].start()
+    lines = log[last:].splitlines()
+    first = log.count('\n', 0, last) + 1
+    winner = battlelog.winner_line_index(lines)
+    if winner is None:
+        return
+    cutoff = battlelog.combat_cutoff(lines, winner)
+    events = defaultdict(list)
+    pattern = re.compile(r'^(.+?) \(unr (\d+), hp (-?\d+), lnr -?\d+[^)]*\) died from (.+)$')
+    for index, line in enumerate(lines[cutoff:], cutoff):
+        match = pattern.match(line.strip())
+        if match and int(match[3]) <= 0:
+            events[int(match[2]), match[1]].append(dict(line=first + index, cause=match[4], evidence=line.strip()))
+    for god in gods:
+        matches = events.get((god['uid'], god['name']), [])
+        if god['state'] == 'dead' and god.get('death_phase') is None and len(matches) == 1:
+            god['death_phase'] = 'strategic_turn'
+            god['strategic_death'] = matches[0]
+
+
+def observe(actors, detail, save, province, warn, *, attacker, winner, owner):
     world = (save / "ftherlnd").read_bytes()
     table = arena_build._ftherlnd_unit_table(world)
     if table is None:
@@ -163,7 +217,14 @@ def observe(actors, detail, save, province, warn):
             actor.update(index=row["id"], state=outcome(world, table, actor, row, province))
     if missing:
         warn(f"有 {missing} 个出战单位无法关联开战记录, 个人结果未知")
-    detail["tracking"] = actors
+    if actors:
+        detail["tracking"] = actors
+    gods = []
+    for row in detail["participants"]:
+        if row.get("starting") and row.get("pretender"):
+            state = outcome(world, table, row, row, province)
+            gods.append(pretender_result(row, state, attacker, winner, owner))
+    return gods
 
 
 def matches_source(actor, settings):

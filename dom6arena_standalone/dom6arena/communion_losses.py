@@ -14,9 +14,12 @@ from . import arena_build, battlelog, gamedata, runner, trn_parse
 
 
 SLAVE_SPELLS = {"Communion Slave", "Sabbath Slave", "Chorus Slave"}
-VCR_SEED = re.compile(r"^\s*createvcr .*?\bseed(\d+)\b", re.M)
+NATIVE_RETREAT_KILL = "killing fleeing indep/merc unit: "
+RETREAT_KILL_PREFIXES = ("killing fleeing mindless unit: ", NATIVE_RETREAT_KILL)
+VCR_SEED = battlelog.VCR_SEED
 CAST = re.compile(r"castspell: cnr(\d+) spl\d+ \(([^)]+)\)")
 DEATH = re.compile(r"expirebattleenches (.+?) \(unr (\d+), hp (-?\d+), lnr -?\d+(?=[ ,)])")
+SEPARATED = re.compile(r"separated: (.+?) \(unr (\d+), hp (-?\d+), lnr -?\d+(?=[ ,)])")
 FATIGUE = re.compile(r"\s*(.+?) \(lvl \d+\) got (\d+) fat -> (\d+)\s*$")
 MELEE = re.compile(r"realbatmelee (?P<attacker>.+?) strikes (?P<target>.+?) with (?P<weapon>.+?) \(reach ")
 FOLLOW_UP = re.compile(r"ma: (.+?) nextw '([^']+)'")
@@ -47,21 +50,29 @@ def host_log(logs: Path, game: str) -> Path:
     raise FileNotFoundError(f"no host log for {game} in {logs}")
 
 
-def battle_lines(path: Path, seed: int) -> tuple[int, int, int, int, list[str]]:
+def battle_lines(path: Path, seed: int, *, province=None, sides=None) -> tuple[int, int, int, int, list[str]]:
     if path.suffix == ".gz":
         with gzip.open(path, "rt", encoding="utf-8", errors="replace") as log:
             text = log.read()
     else:
         text = path.read_text(encoding="utf-8", errors="replace")
 
-    starts = list(battlelog.BATTLE_STARTED.finditer(text))
-    for index, start in enumerate(starts):
-        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
-        block = text[start.start():end]
-        if seed in map(int, VCR_SEED.findall(block)) and battlelog.WINNER.search(block):
-            attacker, defender, province, _ = map(int, start.groups())
-            return attacker, defender, province, text.count("\n", 0, start.start()) + 1, block.splitlines()
-    raise ValueError(f"no completed host battle for seed {seed} in {path}")
+    selected = None
+    for start, block in battlelog.host_blocks(text):
+        attacker, defender, place, _ = map(int, start.groups())
+        if province is not None and place != province:
+            continue
+        if sides is not None and (attacker, defender) != sides:
+            continue
+        seeds = set(map(int, VCR_SEED.findall(block)))
+        if seed not in seeds:
+            continue
+        if selected is not None or seeds != {seed} or battlelog.winner_match(block) is None:
+            raise ValueError(f"ambiguous host battle for seed {seed} in {path}")
+        selected = attacker, defender, place, text.count("\n", 0, start.start()) + 1, block.splitlines()
+    if selected is None:
+        raise ValueError(f"no completed host battle for seed {seed} in {path}")
+    return selected
 
 
 def battle_commanders(save: Path, province: int, seed: int,
@@ -85,15 +96,42 @@ def battle_commanders(save: Path, province: int, seed: int,
     raise ValueError(f"no saved battle for seed {seed} in {save}")
 
 
+def retreat_marker(lines, index):
+    """Associate a cleanup kill with its own death or an explicitly separated partner."""
+    death = DEATH.match(lines[index].strip())
+    if not death or int(death[3]) > 0:
+        return None
+    separated = set()
+    for previous in range(index - 1, max(-1, index - 17), -1):
+        line = lines[previous].strip()
+        prefix = next((p for p in RETREAT_KILL_PREFIXES if line.startswith(p)), None)
+        if prefix:
+            target = DEATH.match("expirebattleenches " + line[len(prefix):])
+            if target is None:
+                return previous, False
+            same = (target[1], target[2]) == (death[1], death[2])
+            paired = (target[1], target[2]) in separated and (death[1], death[2]) in separated
+            return previous, same or paired
+        if match := SEPARATED.match(line):
+            separated.add((match[1], match[2]))
+        elif not (DEATH.match(line) or line.startswith(("important rider/mount died (", "Separate ", "separate violent:"))
+                  or line == "mount is brave"):
+            break
+    return None
+
+
 def death_cause(lines: list[str], index: int, first_line: int, name: str,
                 unit_type: str, aftermath: bool) -> Cause:
     def evidence(cause: str, source: str | None, line: int, kind: str = "explicit") -> Cause:
         return Cause(cause, source, first_line + line, lines[line].strip(), kind)
 
     if aftermath:
+        if marker := retreat_marker(lines, index):
+            line, matched = marker
+            return evidence("retreat_loss", None, line) if matched else Cause("unknown")
         for prev in range(index - 1, max(-1, index - 8), -1):
             if lines[prev].strip() == f"flee: {name} marked for killing":
-                return evidence("retreat_loss", None, prev)
+                return evidence("retreat_loss", None, prev, "context")
 
     # The engine logs death before the fatigue gain that caused it, including overkill.
     if index + 1 < len(lines):
@@ -127,13 +165,16 @@ def death_cause(lines: list[str], index: int, first_line: int, name: str,
 
 def analyze_battle(lines: list[str], first_line: int,
                    commanders: dict[int, Commander]) -> tuple[list[dict], list[dict]]:
+    winner_index = battlelog.winner_line_index(lines)
+    lines = lines[:battlelog.combat_cutoff(lines, winner_index)]
     by_unit = {com.unit_id: com for com in commanders.values()}
     active: dict[int, dict] = {}
     unresolved = []
     aftermath = False
     round_number = None
     for index, line in enumerate(lines):
-        if line.startswith("battle winner "):
+        line = line.strip()
+        if index == winner_index:
             aftermath = True
         if match := ROUND.match(line):
             round_number = int(match[1])
@@ -155,6 +196,7 @@ def analyze_battle(lines: list[str], first_line: int,
             if hp <= 0 and caster is not None and caster["death"] is None:
                 cause = death_cause(lines, index, first_line, name, by_unit[unit_id].unit_type, aftermath)
                 caster["death"] = {"name": name, "round": round_number, "hp": hp,
+                                   "phase": "battle_aftermath" if aftermath else "battle",
                                    "line": first_line + index, **asdict(cause)}
     return list(active.values()), unresolved
 
@@ -180,7 +222,12 @@ def analyze_batch(manifest: Path, logs: Path, nation: int | None) -> dict:
         for row in rows:
             game, seed = row["game"], row["seed"]
             path = host_log(logs, game)
-            attacker, defender, province, first, lines = battle_lines(path, seed)
+            side = data.get("settings", {}).get("attacker")
+            sides = None
+            if side in ("player", "enemy") and "player" in row and "enemy" in row:
+                sides = row[side], row["enemy" if side == "player" else "player"]
+            attacker, defender, province, first, lines = battle_lines(
+                path, seed, province=row.get("province"), sides=sides)
             save = manifest.parent / "savedgames" / game
             commanders = battle_commanders(save, province, seed, attacker, defender)
             casters, unresolved = analyze_battle(lines, first, commanders)
