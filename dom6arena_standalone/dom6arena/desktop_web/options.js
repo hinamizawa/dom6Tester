@@ -192,7 +192,7 @@ function setupBattleOptions() {
       reset();
     }
     if (panel.hidden) return;
-    const scouts = new Map(selections.enemy.filter(pick => pick.kind === "scout" &&
+    const scouts = new Map(selections.enemy.filter(pick => pick.kind === "scout" && !pick.formation &&
       pickInfo(pick)?.scout_counts?.[pick.province]?.length).map(pick => [pick.province, pick]));
     id("independent-leaders").hidden = nation !== "0" || ![...scouts.values()].some(
       p => p.units.length && p.units.every(u => u.uid == null && !u.commander));

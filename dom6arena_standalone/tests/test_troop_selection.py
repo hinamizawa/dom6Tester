@@ -268,6 +268,29 @@ class TroopSelectionTests(unittest.TestCase):
             self.assertEqual([struct.unpack_from("<H", world.read_bytes(), i * build.STRIDE + 36)[0]
                               for i in range(5)], [4, 4, 4, 3, 4])
 
+    def test_nested_passengers_follow_only_selected_links(self):
+        raw = bytearray(build.STRIDE * 6)
+        army = {}
+        for uid, parent in enumerate((2, 3, -2, 3, 6, 5), 1):
+            offset = (uid - 1) * build.STRIDE
+            struct.pack_into("<HHH", raw, offset + 32, 209, 10, 4)
+            struct.pack_into("<H", raw, offset + 64, 88)
+            struct.pack_into("<i", raw, offset + 81, parent)
+            army[uid] = (209, parent, False)
+        world = self.root / "ftherlnd"
+        with patch.object(build, "_ftherlnd_unit_table", return_value=(0, build.STRIDE, 6)), \
+             patch.object(build, "_find_com", return_value=None):
+            del army[4]  # One sibling is deliberately filtered out.
+            for roster, expected in [(None, {1, 2, 3, 4}), (army, {1, 2, 3}),
+                                     ({1: army[1], 3: army[3]}, {3})]:
+                world.write_bytes(raw)
+                warnings = []
+                moved, _, _ = backend.deploy(self.root, 88, 4, 3, None, army=roster, warn=warnings.append)
+                self.assertEqual(moved, expected)
+                self.assertTrue(warnings)
+                self.assertEqual([i + 1 for i in range(6)
+                                  if world.read_bytes()[i * build.STRIDE + 36] == 3], sorted(expected))
+
     def test_filtered_ordinary_pretender_leads_its_squad_after_renumbering(self):
         # Choosing a god's province and removing a soldier selects the god
         # through the ordinary roster, without an independent or gear edit.

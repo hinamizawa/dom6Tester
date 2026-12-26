@@ -2,6 +2,23 @@
 const test=require("node:test"), assert=require("node:assert/strict");
 global.CombatMetrics=require("../dom6arena/desktop_web/combat-metrics.js");
 const M=require("../dom6arena/desktop_web/metrics.js");
+test("Wilson intervals include extremes and undefined prices stay unknown",()=>{
+  assert.equal(M.interval(0,0),null);
+  assert.equal(M.interval(0,10)[0],0);
+  assert.equal(M.interval(10,10)[1],1);
+  assert.ok(Math.abs(M.interval(5,10)[0]-.23659)<.0001);
+  const row={player:88,enemy:0,sides:{88:{gold_loss:0},0:{gold_loss:20}}};
+  assert.deepEqual(M.economy([row]),{net:20,ratio:null});
+  assert.equal(M.economy([row,{}]),null);
+});
+test("compound tracking requires both events for the same individual",()=>{
+  const rows=[{game:"a",seed:42,winner:0,player:14,enemy:0,sides:{}}];
+  const actor=(state,spell)=>({trials:[{index:0,game:"a",seed:42,state,casts_known:true,casts:spell?[{name:"Fire"}]:[]}]});
+  const bins=actors=>M.conditional(rows,actors,"cast","fire","dead").map(row=>row[1]);
+  assert.deepEqual(bins([actor("alive",true),actor("dead",false)]),[0,1,0]);
+  assert.deepEqual(bins([actor("alive",true),{trials:[]}]),[0,0,1]);
+  assert.deepEqual(bins([actor("dead",true)]),[1,0,0]);
+});
 test("the main verdict uses the tactical winner and the two actual sides",()=>{
   const row={player:79,enemy:0,control:"defender",province_owner:0,pretender_outcomes:[{state:"dead"}]};
   assert.equal(M.resultLabel({...row,winner:79}),"我方胜");

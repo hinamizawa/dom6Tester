@@ -46,6 +46,7 @@ def sources(values, prepared, orders, moved, attacker, warn):
                 sources[path] = raw, hashlib.sha256(raw).hexdigest()
             raw, digest = sources[path]
             commands = orders if side == "player" and pick.get("file_index", 0) == 0 else None
+            commands = prepared.get("plan_orders", {}).get(side, commands)
             observed = roster.records(raw, pick, commands)
             by_squad = {s: (u["uid"], i) for u in observed if u.get("com")
                          for i, s in enumerate(u["com"]["slots"]) if s != 0xffffffff}
@@ -229,6 +230,11 @@ def observe(actors, detail, save, province, warn, *, attacker, winner, owner):
 
 def matches_source(actor, settings):
     side, index = actor["side"], actor["pick"]
+    if plan := settings.get("_arena_plan"):
+        world = plan["world"]
+        return (index == 0 and actor["digest"] == plan["turn_hashes"][side]
+                and actor["source_uid"] == actor["uid"] and actor["source_nation"] == world[side]
+                and actor["province"] == world["provinces"][side])
     army = settings[side]
     primary = 0 if side == "player" else 1
     if index == -1:
@@ -251,10 +257,29 @@ def matches_source(actor, settings):
     return actor["digest"] in settings.get("archives", {}).values()
 
 
+def loss_rows(trial, detail):
+    """One entry per army/type/role per battle. Missing prices stay unknown."""
+    rows = []
+    losses = detail.get("losses")
+    if not isinstance(losses, dict):
+        return []
+    for side in ("player", "enemy"):
+        for row in losses.get(str(trial[side]), ()):
+            if not isinstance(row, dict) or not all(type(row.get(key)) is int for key in ("before", "lost", "type")):
+                continue
+            if row["before"] <= 0 or not 0 <= row["lost"] <= row["before"] or type(row.get("commander")) is not bool:
+                continue
+            price = row.get("gold_loss")
+            rows.append(dict(side=side, kind=row["type"], name=row.get("name"), leader=row["commander"],
+                             before=row["before"], lost=row["lost"], gold=price if type(price) is int else None))
+    return rows
+
+
 def summarize(job):
     """Aggregate only this manifest's verified detail files. Never follow paths inside a report."""
     settings, data, _ = test_library._settings(job)
     groups, warnings, seeds = {}, [], set()
+    losses = {}
     trials = sorted(test_library._rows(job, settings, data), key=lambda row: row["attempt"])
     for trial in trials:
         if (type(trial.get("seed")) is not int or not battlelog.valid_nation(trial.get("winner"))
@@ -266,6 +291,17 @@ def summarize(job):
             path, _ = test_library.files(job, trial["game"])
             with gzip.open(path, "rt", encoding="utf-8") as stream:
                 detail = json.load(stream)
+            if matches_trial(detail, trial):
+                for row in loss_rows(trial, detail):
+                    key = row["side"], row["kind"], row["leader"]
+                    item = losses.setdefault(key, dict(side=key[0], kind=key[1], leader=key[2], name=row["name"],
+                                                       trials=0, start=0, lost=0, wiped=0, gold=0, unpriced=0))
+                    item["trials"] += 1
+                    item["start"] += row["before"]
+                    item["lost"] += row["lost"]
+                    item["wiped"] += int(row["before"] == row["lost"])
+                    item["gold"] += row["gold"] or 0
+                    item["unpriced"] += row["lost"] if row["gold"] is None else 0
             if not detail.get("tracking") or not matches_trial(detail, trial):
                 raise ValueError("缺少可核对的个人记录")
             comparison = detail.get("cast_check", {})
@@ -295,7 +331,7 @@ def summarize(job):
                 groups[key]["trials"].append(observation)
         except (OSError, EOFError, TypeError, ValueError, KeyError, IndexError, AttributeError) as exc:
             warnings.append(f"试验 {trial['attempt']} · {exc}")
-    return dict(actors=list(groups.values()), warnings=warnings, total=len(seeds))
+    return dict(actors=list(groups.values()), warnings=warnings, total=len(seeds), loss_groups=list(losses.values()))
 
 
 def matches_trial(detail, trial):

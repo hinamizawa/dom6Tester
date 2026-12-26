@@ -49,11 +49,20 @@
     return entry.nation == null ? "—" : `${entry.nation_name} #${entry.nation}`;
   }
 
+  const previewTurn = element("button", "以临时副本查看");
+  previewTurn.type = "button";
+  id("library-battles").after(previewTurn);
+  previewTurn.onclick = () => perform(async () => {
+    if (!globalThis.Studio?.viewTurn) throw new Error("临时查看工具未载入");
+    await Studio.viewTurn(focused.id);
+  });
+
   function detail(entry) {
     focused = entry;
     id("library-detail").hidden = !entry;
     if (!entry) return;
     id("library-heading").textContent = [entry.game, entry.nation_name, turnLabel(entry)].join(" · ");
+    previewTurn.disabled = entry.status !== "ready";
     id("library-battles").disabled = !loadable(entry);
     const fields = id("library-fields"), identity = id("library-identity");
     fields.replaceChildren();
@@ -80,6 +89,97 @@
   const list = id("turn-battles-list"), note = id("turn-battles-status");
   let reading = 0, history;
 
+  function gemText(values) {
+    return Object.entries(values ?? {}).filter(([,v]) => v).map(([k,v]) =>
+      (k === "B" ? "血奴" : k) + (v > 0 ? "+" : "") + v).join(" ") || "0";
+  }
+
+  function inventory(row) {
+    const box = element("details");
+    box.className = "battle-inventory";
+    box.append(element("summary", "本场资源 · 携带量与装备"));
+    box.addEventListener("toggle", () => {
+      if (!box.open || box.children.length > 1) return;
+      box.append(element("small", "只比较同一个体的净变化。不能据此确定施法消耗，装备按同型匹配。"));
+      for (const [role, label] of [["attacker","攻"], ["defender","守"]]) {
+        const side = row.ledger?.[role];
+        box.append(element("strong", label + " · #" + row[role]));
+        if (!side || (!row[role === "attacker" ? "attack" : "defense"] && !side.carriers.length)) {
+          box.append(element("p", "无法确认携带者"));
+          continue;
+        }
+        const units = element("details");
+        units.append(element("summary", "核对参战单位 ID · 不重复计算坐骑"));
+        const labels = {unknown:"后续不明", present:"本省", elsewhere:"其他省份", lost:"战损", next:"下次参战"};
+        for (const [state, ids] of Object.entries(side.members ?? {}))
+          units.append(element("div", labels[state] + " (" + ids.length + ") · " + ids.join(", ")));
+        if (units.children.length > 1) box.append(units);
+        const known = side.carriers.some(c => c.delta);
+        box.append(element("p", (known ? "已匹配净变化 " + gemText(side.net) : "无可比库存") +
+          (side.partial ? " · 记录不完整，未核实 " + side.unknown + " 人" : "")));
+        for (const c of side.carriers) {
+          const end = {lost:"战损，战前携带 ", next:"至下场战前 ", final:"至本国回合 ", unknown:"后续记录不明"}[c.state];
+          box.append(element("div", "#" + c.uid + " " + c.name + " · 兵种 " + c.kind + " · " +
+            end + (c.state === "unknown" ? "" : gemText(c.delta ?? c.carried))));
+        }
+        for (const item of side.items) {
+          const line = element("div"), link = element("button", "装备 #" + item.id);
+          link.type = "button";
+          link.onclick = () => globalThis.FieldGuide?.open("item", item.id);
+          line.append(link, " 减少 " + (item.lost.join(", ") || "—") + " · 获得 " + (item.gained.join(", ") || "—") +
+            " · 可能回收 " + item.matched);
+          box.append(line);
+        }
+      }
+    });
+    return box;
+  }
+
+  function transfer(row) {
+    const bar = element("div"), role = element("select"), phase = element("select");
+    bar.className = "bar battle-transfer";
+    role.setAttribute("aria-label", "战报一方");
+    phase.setAttribute("aria-label", "兵力时间");
+    options(role, [["attacker", "进攻方"], ["defender", "防守方"]]);
+    options(phase, [["before", "战前"], ["after", "战后"]]);
+    bar.append(role, phase);
+    for (const key of ["player", "enemy"]) {
+      const add = element("button", "加入" + armies[key].label);
+      add.type = "button";
+      add.onclick = async () => {
+        const libraryId = view.value, side = role.value, moment = phase.value;
+        bar.inert = true;
+        const progress = text => { note.textContent = text; };
+        try {
+          if (!turns[key]) {
+            const [source] = await inspectHistory([{libraryId}], progress);
+            if (!source || source.map_error) throw new Error(source?.map_error ?? "无法读取该回合");
+            if (key === "enemy") {
+              id("linked").checked = false;
+              id("enemy-row").hidden = false;
+            }
+            await replaceHistory(key, {libraryId}, source);
+          } else if (![turns[key],...historyTurns[key]].some(t => t.turn_hash === libraryId)) {
+            await appendHistory(key, [{libraryId}], progress);
+          }
+          const source = [turns[key],...historyTurns[key]].find(t => t.turn_hash === libraryId);
+          const matches = source?.reports[row.province]?.filter(r => r.copy === side && r.seq === row.seq &&
+            r.seed === row.seed && r.attacker === row.attacker && r.defender === row.defender);
+          if (matches?.length !== 1 || !battles.open || libraryId !== view.value)
+            throw new Error("未找到该视角下相符的可复制记录。");
+          const candidate = {...matches[0], title:"档案战报 " + (row.seq+1) + " · " + source.filename +
+            " · " + libraryId.slice(0, 8)};
+          await addPick(key, candidate, source, moment);
+          battles.close();
+          dialog.close();
+        } catch (error) { progress(error.message); }
+        finally { bar.inert = false; }
+      };
+      bar.append(add);
+    }
+    return bar;
+  }
+
   function drawBattles() {
     if (!history) return;
     list.replaceChildren();
@@ -93,6 +193,7 @@
         element("small", `指挥官 ${totals.commanders_before} → ${totals.commanders_after}`));
       return column;
     }
+    const totals = new Map(), provincial = new Map();
     for (const row of history.reports) {
       const block = element("article"), title = element("div");
       title.append(element("strong", `省 ${row.province} · ${row.assassination ? "暗杀" : "战斗"}`),
@@ -101,10 +202,42 @@
       if (![title.textContent, attacker, defender].some(s => s.toLowerCase().includes(query))) continue;
       block.append(title, force("攻 · " + attacker, row.attack), force("守 · " + defender, row.defense),
         force("省防", row.pd));
+      block.append(inventory(row));
+      if (!row.assassination && row.seq != null) block.append(transfer(row));
+      for (const [role, side] of Object.entries(row.ledger ?? {})) {
+        const nation = row[role];
+        if (!totals.has(nation)) totals.set(nation, {net:{}, matched:0, partial:false});
+        if (!provincial.has(row.province)) provincial.set(row.province, new Map());
+        const local = provincial.get(row.province);
+        if (!local.has(nation)) local.set(nation, {net:{}, matched:0, partial:false});
+        for (const all of [totals.get(nation), local.get(nation)]) {
+          all.matched += side.carriers.filter(c => c.delta).length;
+          all.partial ||= side.partial;
+          for (const [path,n] of Object.entries(side.net)) all.net[path] = (all.net[path] ?? 0) + n;
+        }
+      }
       list.append(block);
     }
     list.scrollTop = 0;
     note.textContent = history.reports.length ? `${list.childElementCount} / ${history.reports.length} 场战报` : "该视角没有可读战报";
+    if (totals.size) {
+      const summary = element("details");
+      summary.className = "battle-inventory";
+      summary.append(element("summary", query ? "筛选战报资源合计" : "本回合资源合计"));
+      function addTotals(target, data) {
+        for (const [nation, all] of data) target.append(element("div", name(nation) + " · " +
+          (all.matched ? "已匹配 " + all.matched + " 人次 · 净变化 " + gemText(all.net) : "无可比库存") +
+          (all.partial ? " · 部分不明" : "")));
+      }
+      addTotals(summary, totals);
+      for (const [num, local] of provincial) {
+        const collapse = element("details");
+        collapse.append(element("summary", "省 " + num + " 合计"));
+        addTotals(collapse, local);
+        summary.append(collapse);
+      }
+      list.prepend(summary);
+    }
     if (history.skipped) note.textContent += ` · ${history.skipped} 条记录不完整或格式未知, 已跳过`;
   }
 

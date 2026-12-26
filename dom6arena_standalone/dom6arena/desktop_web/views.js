@@ -105,7 +105,9 @@ async function openFormation() {
     const pretender = armies[side].pretender.request();
     if (pretender) pretenders[side] = pretender;
   }
-  const payload = { ...sourceIds(), attacker, player: selectedPicks("player"), enemy: selectedPicks("enemy"), pretenders };
+  const payload = { ...sourceIds(), attacker, player: Workbench.previewPicks("player"), enemy: Workbench.previewPicks("enemy"), pretenders };
+  id("formation-list").replaceChildren();
+  id("formation-apply").disabled = true;
   const names = order.map(side => {
     const nation = armies[side].nation.value;
     return (turns[side].nations[nation] ?? armies[side].label) + " · T" + turns[side].turn;
@@ -143,6 +145,8 @@ async function openFormation() {
     id("formation-status").textContent = "按源存档的指挥官和小队中心绘制。战场地形、单位体型和引擎避让会影响实际落点。";
     id("formation-view").hidden = false;
     showFormationLocations();
+    Workbench.formationList(locations);
+    id("formation-apply").disabled = running;
   } catch (error) {
     if (version === formationVersion) id("formation-status").textContent = error.message;
   }
@@ -197,6 +201,7 @@ function paintFormation(updateDetails = true) {
     const troops = Object.entries(m.units).map(([name,n])=>name+" × "+n).join("，");
     const row = element("li","省 "+m.province+" · "+title+m.name+"　"+troops);
     if (m.kind === "commander") row.append(battleScript(m.script, m.turn));
+    if (m.type_id && window.FieldGuide) row.append(FieldGuide.link("unit",m.type_id,"查看兵种"));
     Workbench.editMark(row, m);
     return row;
   }));

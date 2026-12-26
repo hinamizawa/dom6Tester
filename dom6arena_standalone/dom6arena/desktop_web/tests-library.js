@@ -143,6 +143,7 @@ const testLibrary = (() => {
     ].filter(Boolean).join(" ");
     id("test-reports").disabled = running || isRunning || !entry.rows.length;
     id("test-reuse").disabled = running || isRunning;
+    id("test-reuse").textContent = entry.plan ? "从战前方案重新配置" : "复制配置";
     id("test-name").value = entry.name;
     id("test-note").value = entry.note;
     id("test-settings").open = false;
@@ -273,6 +274,7 @@ const testLibrary = (() => {
   function showReports() {
     if (running || !detail) return;
     const {batch, name, game, rows, settings, nations, summary, completed, count} = detail;
+    SessionLog.history(batch);
     const itemNames = new Map(Object.entries(detail.item_names ?? {}).map(([key, label]) => [Number(key), label]));
     id("run-settings").textContent = [name || game, batch, sideName(detail, "player") + " 对 " + sideName(detail, "enemy"),
       states[detail.status], `${completed} / ${count} 场`].join(" · ");
@@ -302,8 +304,8 @@ const testLibrary = (() => {
   id("test-reports").onclick = () => perform(showReports);
   id("test-reuse").onclick = () => perform(async () => {
     if (running || !detail) return;
-    report("正在核对双方历史回合与部队…");
-    if (await reuseBatch(detail.batch)) {
+    report(detail.plan ? "正在核对战前方案版本…" : "正在核对双方历史回合与部队…");
+    if (await (detail.plan ? Studio.restoreHistory(detail.plan) : reuseBatch(detail.batch))) {
       dialog.close();
       id("workspace").scrollIntoView();
     }

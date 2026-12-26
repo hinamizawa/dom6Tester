@@ -47,7 +47,10 @@ def _source_reference(side, read_turn, primary, orders):
             direct = {u["uid"] for u in current if struct.unpack_from("<i", raw, u["pos"] + 85)[0] <= 0}
             if direct != known:
                 notice(f"省 {pick['province']} 侦察中可识别单位与当前表不同, 请核对来源.")
-            if known:
+            if "formation" in pick:
+                source_note(f"省 {pick['province']} 的独立军方案包括 {len(known)} 名已知单位和 "
+                            f"{len(observed) - len(known)} 名推测单位 (筛选前).")
+            elif known:
                 source_note(f"省 {pick['province']} 侦察仅可独立核对 {len(known)} 名已知单位, 估计部分以实际参战为准.")
             else:
                 total = trn_parse.scout_report(raw, pick["province"]).total
@@ -172,13 +175,25 @@ def _difference(nation, province, before, after):
             f"新增或改变 {_describe(added) or '无'}, 缺少或替换 {_describe(missing) or '无'}")
 
 
-def preparation_error(raw, scenario, expected):
+def preparation_change(raw, scenario, expected):
+    """Return a diagnostic and whether the only change is an unsolicited addition.
+
+    The expected roster already includes the player's reinforcements. Check
+    both sides before calling a change additive, including riders and mounts.
+    """
     current = standing(raw, scenario)
+    additions = current != expected and all(
+        army.items() <= current[nation].items() for nation, army in expected.items())
     for side in ("player", "enemy"):
         nation = scenario[f"{side}_nation"]
         error = _difference(nation, scenario[f"{side}_province"], expected[nation], current[nation])
         if error:
-            return "准备回合" + error
+            return "准备回合" + error, additions
+    return None, False
+
+
+def preparation_error(raw, scenario, expected):
+    return preparation_change(raw, scenario, expected)[0]
 
 
 def reserve_recruits(save, before, scenario, settings):

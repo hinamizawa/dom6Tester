@@ -241,14 +241,18 @@ class HistoryTests(unittest.TestCase):
             self.start()
             other=SimpleNamespace(directory=self.output/"Arena261215_aabbccdd",done=False)
             self.server.job=other
+            viewer = SimpleNamespace(poll=lambda: None)
             with patch.object(desktop_web,"engine_file",return_value=Path("trusted.exe")), \
-                 patch.object(desktop_web.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as child:
+                 patch.object(desktop_backend,"open_save",return_value=viewer) as child:
                 self.request("open",dict(batch=self.job.name,game=self.game))
-            self.assertEqual(child.call_args.args[0][-1],"trusted.exe")
+            child.assert_called_once_with(self.job, self.game, Path("trusted.exe"))
             self.assertIs(self.server.job,other)
             self.server.job=SimpleNamespace(directory=self.job,done=False)
             self.reject("test-note",dict(batch=self.job.name,name="",note="",favorite=True))
             self.server.job=None
+            self.assertTrue(self.server.busy())
+            viewer.poll = lambda: 0
+            self.assertFalse(self.server.busy())
 
     def test_preview_bound_to_session_and_target_and_no_deletion(self):
         self.settings.update(mode="prebattle",count=1)

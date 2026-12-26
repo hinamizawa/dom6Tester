@@ -11,7 +11,7 @@ import stat
 import tempfile
 from threading import Lock
 
-from . import battlelog, config, desktop_backup, gamedata, research, roster, turn_archive
+from . import battlelog, config, desktop_backup, gamedata, generated, research, roster, turn_archive
 
 _BATCH = re.compile(r"Arena[0-9]{6}_[a-z0-9_]{8}")
 _HASH = re.compile("[0-9a-f]{64}")
@@ -140,18 +140,26 @@ def _availability(job, row, settings):
     if row.get("retained") is False:
         return False, ""
     game = row["game"]
+    if _path(job, "trimmed", game + ".json").is_file():
+        return False, ""
+    if row.get("pack_sha256"):
+        packed = _path(job, "replays", game + ".zip")
+        if not packed.is_file() or desktop_backup._digest(packed) != row["pack_sha256"]:
+            return False, "压缩回放缺失或内容改变"
+        return True, ""
     folder = _path(job, "savedgames", game)
     world = _path(folder, "ftherlnd")
     if not world.is_file():
         return False, "缺少测试存档"
-    token = bytes(ch ^ 79 for ch in game.encode("ascii") + b"\0")
+    embedded = desktop_backup.arena_name(row)
+    token = bytes(ch ^ 79 for ch in embedded.encode("ascii") + b"\0")
     header = world.read_bytes()
     if (not header.startswith(research.TURN_MAGIC) or not header.startswith(token, 38)
             or int.from_bytes(header[14:18], "little") != row.get("turn")):
         return False, "世界文件与试验记录不一致"
     maps = _path(job, "maps", game)
-    names = {p.stem for p in maps.glob(game + "_plane*") if p.suffix.lower() in (".map", ".d6m")}
-    for stem in names | desktop_backup.required_maps(header, game):
+    names = {p.stem for p in maps.glob(embedded + "_plane*") if p.suffix.lower() in (".map", ".d6m")}
+    for stem in names | desktop_backup.required_maps(header, embedded):
         if not all(_path(maps, stem + ext).is_file() for ext in (".map", ".d6m")):
             return False, "缺少测试地图"
     mods = settings.get("mods")
@@ -238,6 +246,13 @@ def describe(job, *, active=False, details=True):
                  player=player, enemy=enemy, nations={n: names[n].name if n in names else str(n) for n in (player, enemy)},
                  mode=settings["mode"], count=count, completed=len(rows), wins=sum(r.get("winner") == player for r in rows),
                  retained=sum(r["retained"] for r in rows), time=timestamp, size=_bytes(job), status=status, **notes)
+    if settings.get("series_key"):
+        entry["series"] = settings["series_key"]
+    if isinstance(settings.get("_arena_plan"), dict):
+        entry["plan"] = {k: settings["_arena_plan"][k] for k in ("id", "version", "sha256")}
+    if any(r.get("deployment") for r in rows) or (
+            (entry.get("plan") or any(r.get("opening") for r in rows)) and _path(job, "opening.zip").is_file()):
+        entry["can_recover"] = True
     if settings["enemy"].get("source_nation") == 0:
         entry["nations"][enemy] = "独立军 (占位国)"
         if any("staging_nation" in row for row in rows):
@@ -312,7 +327,7 @@ def source_files(job, settings, library, engine, saves):
              ("enemy_source" if second != primary else "source", second, settings.get("enemy_turn_hash"))]
     specs.extend((f"turn_{i}", extra["path"], extra["hash"])
                  for i, extra in enumerate(settings.get("additional_sources", []), 2))
-    paths = []
+    paths, fingerprints = [], []
     warnings = []
     if settings.get("orders_hash"):
         warnings.append("原试验使用了当时的命令。只载入已归档的回合，无法还原当时的待提交命令。请复核编队、脚本和装备。")
@@ -324,14 +339,25 @@ def source_files(job, settings, library, engine, saves):
         if (hashes.get(original, key) != key or archives.get(original, key) != key
                 or (primary_hash is not None and primary_hash != key)):
             raise ValueError("原始回合的校验记录发生冲突")
+        fingerprints.append(key)
+        old = PureWindowsPath(original)
+        name = old.name or settings["turn_name"]
+        staged = _path(job, folder, name)
+        synthetic = settings.get("synthetic_sources", {}).get(folder)
+        if synthetic or _path(job, folder, generated.MARKER).is_file():
+            if (synthetic != key or staged.suffix.lower() != ".trn" or not turn_archive.is_generated(staged)
+                    or desktop_backup._digest(staged) != key):
+                raise ValueError("战前方案的取兵副本已变化，请从方案重新配置")
+            paths.append(staged)
+            continue
         try:
             path = turn_archive.resolve(library, key)
         except FileNotFoundError:
+            if desktop_backup._TRIAL.fullmatch(old.parent.name) and not archives.get(original):
+                raise ValueError("旧批次未保存完整的战前方案来源，请从方案重新配置")
             # Prefer a complete match in the player's configured saves. Old
             # batches may have kept just .map files without their .d6m images.
-            old = PureWindowsPath(original)
-            name = old.name or settings["turn_name"]
-            candidates = [_path(job, folder, name)]
+            candidates = [staged]
             if old.parent.name:
                 candidates.insert(0, _path(saves, old.parent.name, name))
             match = next((p for p in candidates if p.is_file() and p.suffix.lower() == ".trn"
@@ -347,5 +373,5 @@ def source_files(job, settings, library, engine, saves):
             if type(index) is not int or not 0 <= index < len(paths):
                 raise ValueError("战报中的取兵回合编号无效")
             orders = settings.get("orders_hash") if side == "player" and paths[index] == paths[0] else None
-            roster.fingerprint(pick, paths[index].parent.name, orders)
+            roster.fingerprint(pick, fingerprints[index], orders)
     return paths, warnings

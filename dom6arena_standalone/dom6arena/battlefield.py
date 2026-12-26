@@ -25,14 +25,16 @@ def arena_anchor(save, province):
         return None
 
 
-def _current_records(raw, province, spans, anchor):
+def _current_records(raw, province, spans, anchor, originals=None):
     """Filter false province IDs, including printable prefixes of another record."""
-    for body, name, _ in _records(raw, province, spans):
+    for body, name, original in _records(raw, province, spans):
         decoded = bytes(i ^ 79 for i in name).decode("utf-8", "surrogateescape")
         if not decoded.isprintable():
             continue
         offset = _terrain_offset(raw, body, anchor)
         if anchor is None or offset is not None:
+            if originals is not None:
+                originals[body] = bytes(i ^ 79 for i in original).decode("utf-8", "replace")
             yield body, decoded, offset
 
 
@@ -177,16 +179,44 @@ def _terrain(raw, body, anchor):
     return None
 
 
-def current_land(raw, province, spans, anchor=None):
-    """The current view, including capitals whose two names differ."""
-    records = {}
-    for body, name, offset in _current_records(raw, province, spans, anchor):
-        owner = struct.unpack_from("<H", raw, body + 34)[0]
+def current_land(raw, province, spans, anchor=None, *, locations=None):
+    """Use one uniquely anchored observation. Do not enrich ambiguous records."""
+    records, originals = {}, {}
+    for body, name, offset in _current_records(raw, province, spans, anchor, originals):
+        owner, = struct.unpack_from("<H", raw, body + 34)
         if owner in (0, 65535) or owner in gamedata.nations():
-            terrain = desktop_map.terrain_key(struct.unpack_from("<Q", raw, offset)[0]) if offset is not None else None
-            records[body] = dict(name=name, owner=owner if owner not in (0, 65535) else None,
-                                 field=_source(raw, body), terrain=terrain)
-    return next(iter(records.values())) if len(records) == 1 else None
+            records[body] = (name, owner, offset)
+    if len(records) != 1:
+        return None
+    body, (name, owner, offset) = next(iter(records.items()))
+    if offset is not None:
+        mask, = struct.unpack_from("<Q", raw, offset)
+        if (anchor.mask | mask) & (desktop_map.UNKNOWN | desktop_map.CAVE_WALL):
+            return dict(hidden=True, owner=None, terrain=None, field=None)
+    record = dict(name=name, owner=owner if owner not in (0, 65535) else None,
+                  field=_source(raw, body), terrain=None)
+    if offset is not None:
+        if locations is not None:
+            points = raw[offset - 8] & 7
+            claimant = (struct.unpack_from("<H", raw, offset + 183)[0]
+                        if points and offset + 185 <= len(raw) else None)
+            locations[province] = (name, originals[body], struct.unpack_from("<12H", raw, body),
+                                   points, claimant)
+        record.update(terrain=desktop_map.terrain_key(mask), terrain_bits=hex(mask))
+        # The population word is in tens. Zero is also used when the
+        # observer has no local population information.
+        residents, = struct.unpack_from("<H", raw, offset - 12)
+        if 0 < residents <= 32767:
+            record["population"] = residents * 10
+        # Only the observer's live province record can place a fort.
+        # Do not infer one from PD, a capital name or a battle replay.
+        fort = raw[body + 43]
+        if fort in desktop_map.FORTS and not (mask | anchor.mask) & desktop_map.CAVE_WALL:
+            frame, label = desktop_map.FORTS[fort]
+            holder, = struct.unpack_from("<H", raw, body + 36)
+            record["fort"] = dict(id=fort, frame=frame, name=label,
+                                  owner=holder if holder and holder in gamedata.nations() else None)
+    return record
 
 
 def reported_land(raw, vcr, province, anchor):

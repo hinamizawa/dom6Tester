@@ -85,6 +85,7 @@ const Analysis = (() => {
       return true;
     });
     const {player, enemy, third, control} = Metrics.outcomes(scored);
+    const band = Metrics.interval(player,scored.length), cost=Metrics.economy(scored);
     const warnings = scored.filter(row => row.warnings?.length);
     const pair = key => ["player", "enemy"].map(side => typical(scored, side, key)).join(" / ");
     const fields = {
@@ -93,6 +94,9 @@ const Analysis = (() => {
       "计分 / 目标": entry.mode === "prebattle" ? "战前存档" : scored.length + " / " + entry.count,
       "我方胜 / 敌方胜 / 第三方胜": scored.length ? [player, enemy, third].join(" / ") : "—",
       "我方战斗胜率": scored.length ? percent.format(player / scored.length) : "—",
+      "我方胜率 · Wilson 95%": band ? band.map(n=>percent.format(n)).join(" – ") : "—",
+      "场均已计金币差 · 敌损减我损": cost ? cost.net.toFixed(2) : "—",
+      "已计金币交换比 · 敌损 / 我损": cost?.ratio != null ? cost.ratio.toFixed(2) : "—",
       "敌方战斗胜率": scored.length ? percent.format(enemy / scored.length) : "—",
       "第三方战斗胜率": scored.length ? percent.format(third / scored.length) : "—",
       "战后省份控制": scored.length ? Metrics.controlText(control, scored.length) : "—",
@@ -134,16 +138,41 @@ const Analysis = (() => {
     return fields;
   }
 
+  async function groupComparison(entries, panel) {
+    const groups = await api("groups",null,{});
+    if (!groups.length) { panel.textContent="先在关键单位中保存追踪组。"; return; }
+    const choice=selector("追踪组",groups.map((g,i)=>[i,g.name])), output=element("div");
+    panel.replaceChildren(tools(choice),note("每场按同一来源身份匹配。部分成员缺失时，未观察到目标事件的场次归入未知。"),output);
+    const datasets=await Promise.allSettled(entries.map(e=>api("tracking",{batch:e.batch})));
+    function draw() {
+      const g=groups[Number(choice.value)], keys=new Set(g.members);
+      const table = entries.map((entry,i)=>{
+        const data=datasets[i].value, name=entry.name||entry.batch;
+        if (!data) return [name,"无可用记录"];
+        const selected=data.actors.filter(a=>keys.has(Metrics.actorKey(a)));
+        const matched=new Set(selected.map(Metrics.actorKey)).size;
+        if (matched<keys.size) selected.push({trials:[]});
+        const [yes,no,unknown]=Metrics.conditional(entry.rows,selected,g.spell?"cast":"fought",(g.spell||"").toLowerCase());
+        return [name,matched+" / "+keys.size,yes[1],yes[2],no[1],no[2],unknown[1]];
+      });
+      output.replaceChildren(note(g.spell ? "任一成员施放 "+g.spell : "任一成员参战"),
+        grid(["批次","匹配成员","发生","胜率","未发生","胜率","未知"],table));
+    }
+    choice.onchange=draw;
+    draw();
+  }
+
   async function compare(batches) {
     const ticket = open("比较战斗配置");
     const results = await Promise.allSettled(batches.map(batch => api("test-batch", {batch})));
     if (ticket !== revision || !dialog.open) return;
     content.replaceChildren(note("每列单独统计. 损失和金币按我方 / 敌方排列, 总损失含指挥官, 省防另计. 黄色表示各列不同. 有警告的有效战果计入胜率."));
-    const values = [], headings = ["配置"];
+    const values = [], headings = ["配置"], entries=[];
     for (const [i, result] of results.entries()) {
       try {
         if (result.status !== "fulfilled") throw result.reason;
         values.push(config(result.value));
+        entries.push(result.value);
         headings.push(result.value.name || batches[i]);
       } catch (error) { content.append(note(batches[i] + " · " + error.message, true)); }
     }
@@ -160,7 +189,9 @@ const Analysis = (() => {
     differences.onchange = () => {
       for (const row of body.rows) row.hidden = differences.checked && !row.classList.contains("variant");
     };
-    content.append(label, frame, note("科研顺序为 " + Object.values(schools).join(" / ") +
+    const panel=element("div");
+    content.append(tools(label,button("跨批比较追踪组",()=>groupComparison(entries,panel).catch(e=>{panel.textContent=e.message;}))),
+      panel, frame, note("科研顺序为 " + Object.values(schools).join(" / ") +
       ". 请核对来源、阵营、警告和完成场数. 旧批次中未记录的值显示 —. 同时改变多个条件时不能把结果差异归因于其中一项."));
   }
 
@@ -193,6 +224,14 @@ const Analysis = (() => {
     if (data.warnings.length) content.append(note(`${data.warnings.length} 场缺少可用追踪. ${data.warnings[0]}`, true));
     const groups = Metrics.groups({actors, rows, chosen, draw, pin, filter, side, search});
     content.append(tools(search, filter, side, label), groups.panel, body, details);
+    if (data.loss_groups?.length) {
+      const losses=element("details");
+      losses.append(element("summary","按兵种和身份汇总战损"),
+        grid(["阵营","兵种","身份","有记录场次","开战总数","损失","全损场次","已计金币","未计价损失"],
+          data.loss_groups.map(g=>[sideName[g.side],(g.name||"")+" #"+g.kind,g.leader?"指挥官":"士兵",
+            g.trials,g.start,g.lost,g.wiped,g.gold,g.unpriced])));
+      content.insertBefore(losses,body);
+    }
     function show(actor) {
       const trials = actor.trials.map(t => {
         const pair = byGame.get(t.game);
@@ -234,7 +273,8 @@ const Analysis = (() => {
         const scripted = fought.filter(t => t.matches);
         const matches = scripted.reduce((n,t) => n + t.matches.matched, 0);
         const orders = scripted.reduce((n,t) => n + t.matches.ordered, 0);
-        return [box, button(a.name + " #" + a.source_uid, () => show(a)), sideName[a.side], a.type_id,
+        return [box, button(a.name + " #" + a.source_uid, () => show(a)), sideName[a.side],
+          window.FieldGuide?.link("unit",a.type_id,"#"+a.type_id) ?? a.type_id,
           fought.length, count("held"), alive, back, dead, fought.length - known, count("unmatched"), data.total - a.trials.length,
           known ? percent.format((alive + back) / known) : "—", casts, orders ? matches + "/" + orders : "—"];
       });

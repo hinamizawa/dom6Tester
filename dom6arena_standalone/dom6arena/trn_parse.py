@@ -187,7 +187,7 @@ def _intel_at(raw: bytes, meta: int) -> bool:
         return False
     if raw[meta + 38:meta + 40] != b"\xff\xff":
         return False
-    if not 1 <= struct.unpack_from("<I", raw, meta + 4)[0] <= _province_max:
+    if not 1 <= struct.unpack_from("<I", raw, meta + 4)[0] <= _source_limit(raw):
         return False
     type_a, zero, count_a, count_b, type_b = struct.unpack_from(
         "<IIIII", raw, meta + 16)
@@ -636,15 +636,22 @@ def _summary_counts(raw, pos, limit):
     return None
 
 
-def archived_battles(raw):
+def _battle_windows(raw):
+    """VCR, BCD (or -1) and exclusive bound for each embedded engagement."""
+    start = raw.find(VCR_MAGIC)
+    while start >= 0:
+        head = start + len(VCR_MAGIC)
+        following = raw.find(VCR_MAGIC, head)
+        limit = following if following >= 0 else len(raw)
+        yield start, raw.find(BCD_HEAD, head, limit), limit
+        start = following
+
+
+def archived_battles(raw, *, offsets=False):
     """Read map-independent summaries only. Never use these totals to build an army."""
     reports, skipped = [], 0
-    position = raw.find(VCR_MAGIC)
-    while position >= 0:
-        start = position + len(VCR_MAGIC)
-        position = raw.find(VCR_MAGIC, start)
-        limit = position if position >= 0 else len(raw)
-        bcd = raw.find(BCD_HEAD, start, limit)
+    for vcr, bcd, limit in _battle_windows(raw):
+        start = vcr + len(VCR_MAGIC)
         if bcd < start + 36:
             skipped += 1
             continue
@@ -660,11 +667,13 @@ def archived_battles(raw):
         reports.append(dict(province=province, seed=seed, assassination=bool(special),
                             attacker=attacker, defender=defender, attack=counts[0],
                             defense=counts[1], pd=counts[2]))
+        if offsets:
+            reports[-1]["vcr"] = vcr
     return reports, skipped
 
 
-def battle_reports(raw: bytes, province: int) -> list[dict]:
-    """Every battle report at ``province``, in file order (= resolution order).
+def battle_reports(raw: bytes, province: int | None, *, warn=None) -> list[dict]:
+    """Detailed reports in file order. None selects every province in one pass.
 
     Each entry: ``{'defender': nation, 'attacker': nation,
     'cstlmode': int, 'seed': int,
@@ -674,23 +683,18 @@ def battle_reports(raw: bytes, province: int) -> list[dict]:
     BCD block, casualties absent).
     """
     out: list[dict] = []
-    pos = 0
-    while True:
-        v = raw.find(VCR_MAGIC, pos)
-        if v < 0:
-            break
-        pos = v + 1
+    for v, b, limit in _battle_windows(raw):
+        if b < v + 43:
+            if warn:
+                warn("战报头或统计区不完整, 已跳过该条记录.")
+            continue
         ver, prov_field, nat_a, nat_b = struct.unpack_from('<IIII', raw, v + 7)
         # Follow-up VCR records belonging to the same battle sequence store 0
         # in the primary province field; +39 still carries the real province.
         prov = prov_field or struct.unpack_from('<I', raw, v + 39)[0]
-        if prov != province:
+        if province is not None and prov != province:
             continue
         cstl, seed = struct.unpack_from('<II', raw, v + 23)
-        nxt = raw.find(VCR_MAGIC, v + 7)
-        b = raw.find(BCD_HEAD, v + 7)
-        if b < 0 or (0 <= nxt < b):
-            continue
         start: dict[int, dict[int, int]] = {nat_a: {}, nat_b: {}}
         start_cmdrs: dict[int, dict[int, int]] = {nat_a: {}, nat_b: {}}
         end: dict[int, dict[int, int]] = {nat_a: {}, nat_b: {}}
@@ -699,7 +703,6 @@ def battle_reports(raw: bytes, province: int) -> list[dict]:
         pd_end = {'troops': {}, 'commanders': {}}
         i = b + len(BCD_HEAD)
         last_side = -1
-        limit = nxt if nxt >= 0 else len(raw)
         while i + 8 <= limit and raw[i:i + 2] != b'\xff\x2c':
             side = raw[i]
             entry = _bcd_entry(raw, i, limit) if last_side <= side <= 5 else None
@@ -729,7 +732,7 @@ def battle_reports(raw: bytes, province: int) -> list[dict]:
                 last_side = side
             else:
                 i += 1
-        out.append({'defender': nat_a, 'attacker': nat_b,
+        out.append({'province': prov, 'defender': nat_a, 'attacker': nat_b,
                     'cstlmode': cstl, 'seed': seed, 'start': start,
                     'start_commanders': start_cmdrs, 'end': end,
                     'end_commanders': end_cmdrs,
@@ -757,8 +760,8 @@ TRN_STRIDE = 173
 # army stands at province 556, which a fixed 1..300 guess rejected outright,
 # while dropping the bound lets the byte-step scan accept garbage (measured on
 # that save: 747 records at provinces the map does not have, 511 with absurd
-# hp).  build() calls set_map_provinces() with the save's map before reading
-# any .trn; the default covers every official map for other callers.
+# hp). The builder binds each input to its own map. Other callers can
+# supply a single map or rely on the default for official maps.
 DEFAULT_PROVINCE_MAX = 2048
 _province_max = DEFAULT_PROVINCE_MAX
 
@@ -801,6 +804,25 @@ def map_provinces(save_dir) -> set[int]:
     return ids
 
 
+_source_bounds = {}
+
+
+def bind_source(raw, provinces):
+    # Two game files can be byte-identical without sharing a map.
+    if raw is not None:
+        bound = max(provinces, default=DEFAULT_PROVINCE_MAX)
+        previous = _source_bounds.get(id(raw))
+        if previous and previous[0] is raw and previous[1] == bound:
+            return
+        _source_bounds[id(raw)] = (raw, bound)
+        _INTEL_CACHE.pop(id(raw), None)
+
+
+def _source_limit(raw):
+    entry = _source_bounds.get(id(raw))
+    return entry[1] if entry and entry[0] is raw else _province_max
+
+
 def set_map_provinces(provinces) -> None:
     """Bound unit record scans by the provinces the save's map really has.
 
@@ -808,12 +830,13 @@ def set_map_provinces(provinces) -> None:
     the fallback bound (a save with no .map staged next to it).
     """
     global _province_max
-    _province_max = max(provinces) if provinces else DEFAULT_PROVINCE_MAX
+    _source_bounds.clear()
+    _INTEL_CACHE.clear()
+    _province_max = max(provinces, default=DEFAULT_PROVINCE_MAX) if provinces else DEFAULT_PROVINCE_MAX
 
 
-def province_max() -> int:
-    """Highest province id the current scan accepts."""
-    return _province_max
+def province_max(raw=None) -> int:
+    return _source_limit(raw)
 
 
 def _looks_like_record(raw: bytes, pos: int, *, paired=False) -> bool:
@@ -824,8 +847,8 @@ def _looks_like_record(raw: bytes, pos: int, *, paired=False) -> bool:
     # A paired order must match a current UID, nation and type below. Its
     # origin is metadata, just as in the bounded current unit table.
     return (typ in VALID_UNITS and hp > 0
-            and 1 <= here <= _province_max
-            and (paired or 1 <= origin <= _province_max or origin == 0xfffe))
+            and 1 <= here <= _source_limit(raw)
+            and (paired or 1 <= origin <= _source_limit(raw) or origin == 0xfffe))
 
 
 def vcr_ranges(raw: bytes) -> list[tuple[int, int]]:
@@ -837,18 +860,7 @@ def vcr_ranges(raw: bytes) -> list[tuple[int, int]]:
     .trn unit record, so a plain unit scan reads them as units standing in
     the province now -- dead units included.
     """
-    out: list[tuple[int, int]] = []
-    pos = 0
-    while True:
-        v = raw.find(VCR_MAGIC, pos)
-        if v < 0:
-            break
-        b = raw.find(BCD_HEAD, v + len(VCR_MAGIC))
-        if b < 0:
-            break
-        out.append((v, b))
-        pos = b
-    return out
+    return [(v, b) for v, b, _ in _battle_windows(raw) if b >= 0]
 
 
 def current_unit_records(raw: bytes) -> list[dict]:
@@ -865,7 +877,7 @@ def current_unit_records(raw: bytes) -> list[dict]:
             kind, hp, province, origin, xp = struct.unpack_from('<5H', raw, off + 32)
             nation, = struct.unpack_from('<H', raw, off + 64)
             # Origin is metadata. A hired company can have origin -2.
-            if kind in VALID_UNITS and hp and 1 <= province <= _province_max and nation < 500:
+            if kind in VALID_UNITS and hp and 1 <= province <= _source_limit(raw) and nation < 500:
                 rows.append(dict(pos=off - 4, uid=uid, type=kind, hp=hp, province=province,
                                  origin=origin, xp=xp, nation=nation))
         return rows

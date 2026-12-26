@@ -1,0 +1,86 @@
+"""Timing log without order details and voluntary tab shutdown."""
+import re
+import time
+from threading import Lock
+
+
+def description(event):
+    """Export selected numbers and known events, never raw command lines."""
+    row = event.get("result")
+    if row:
+        timing = row.get("seconds")
+        duration = (f"  准备 {timing['prepare']}s  结算 {timing['host']}s  复核 {timing['verify']}s"
+                    if timing else "")
+        return (f"试跑 {row['attempt']}  核对完成  种子 {row.get('seed','—')}  "
+                f"提示 {len(row.get('warnings') or [])} 条{duration}")
+    failure = event.get("failure")
+    if failure:
+        category = str(failure.get("category", ""))
+        code = category if re.fullmatch("[a-z_]{1,40}", category) else "unknown"
+        return f"试跑 {failure['attempt']}  {code}  " + ("补跑" if failure.get("retry") else "停止补跑")
+    if event.get("cancelled"):
+        return "已取消"
+    if event.get("done"):
+        return f"完成  共试跑 {event.get('attempts')} 次  排除 {event.get('excluded')} 次"
+    if event.get("job"):
+        return "正在准备输入快照"
+    if event.get("ignored_orders"):
+        return "命令未匹配，使用回合初记录"
+    if event.get("stage") == "snapshot":
+        return "输入快照完成"
+    if event.get("stage") == "trial":
+        return f"安排试跑 {event['attempt']}"
+    if event.get("error") or event.get("exit"):
+        return "任务失败，请查看本机错误提示"
+    return ""
+
+
+class RunLog:
+    def __init__(self):
+        self.start = time.monotonic()
+        self.lines = ["0.00s  开始核对输入"]
+        self.path = None
+
+    def record(self, event, directory):
+        try:
+            note = description(event)
+            if not note:
+                return
+            self.lines.append(f"{time.monotonic()-self.start:.2f}s  {note}")
+            if directory is None:
+                return
+            if self.path is None:
+                path = directory / "run.log"
+                with path.open("x", encoding="utf8") as stream:
+                    stream.write("\n".join(self.lines) + "\n")
+                self.path = path
+            elif not self.path.is_symlink():
+                with self.path.open("a", encoding="utf8") as stream:
+                    stream.write(self.lines[-1] + "\n")
+        except (OSError, KeyError, TypeError, AttributeError):
+            pass  # An optional diagnostic cannot stop the process reader.
+
+
+class Tabs:
+    """An explicit pagehide starts the grace period, so background tabs are safe."""
+    def __init__(self):
+        self.open = set()
+        self.since = None
+        self.requests = 0
+        self.lock = Lock()
+
+    def update(self, token, closed):
+        if not isinstance(token, str) or not re.fullmatch("[0-9a-f-]{36}", token):
+            raise ValueError("无效页面")
+        with self.lock:
+            if not closed:
+                self.open.add(token)
+                self.since = None
+            elif token in self.open:
+                self.open.remove(token)
+                if not self.open:
+                    self.since = time.monotonic()
+
+    def ready(self):
+        with self.lock:
+            return not self.requests and self.since is not None and time.monotonic() - self.since >= 10

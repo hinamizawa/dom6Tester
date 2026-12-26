@@ -40,6 +40,7 @@ def placements(records, unknown, province, attacking):
                                count=sum(troops.values()), units=dict(troops)))
         if not com.get("separate_mark"):
             marks.append(dict(kind="commander", key=com.get("roster_key"), name=com["name"], province=province,
+                              type_id=kind,
                               script=battle_scripts.describe(com, com.get("state")),
                               x=x, y=y, count=1, held=False, units={unit_name(kind): 1}))
         marks.extend(groups)

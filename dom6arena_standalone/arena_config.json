@@ -5,6 +5,8 @@
   "_gear_hp说明": "默认 false, 手动换装保留当前生命值. 设为 true 可按已知装备的直接生命值差额增减当前值, 不模拟完整休整.",
   "web_defaults": {
     "battlefield": "auto",
+    "keep_opening": false,
+    "compress_replays": false,
     "retention": "reports_only",
     "journal": false,
     "player": {"xp": true, "health": true, "hero": true, "gear_hp": false},

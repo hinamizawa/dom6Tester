@@ -67,7 +67,7 @@ def _scouts(raw, pick, changes, *, infer=False, model=None, merge=False):
     for row in rows:
         if row.get('key') in excluded and not merge:
             continue
-        if row.get('uid') is not None:
+        if row.get('uid') is not None or 'formation' in pick:
             kept.append(row)
             continue
         unit = gamedata.units()[row['id']]
@@ -82,7 +82,7 @@ def _scouts(raw, pick, changes, *, infer=False, model=None, merge=False):
             row['deploy_troop'] = row['key'] in forced
     # Infer leaders only among retained estimates. A current soldier may
     # already belong to a commander outside this view.
-    if infer and not any(r['commander'] or r.get('uid') is not None for r in rows):
+    if infer and 'formation' not in pick and not any(r['commander'] or r.get('uid') is not None for r in rows):
         anonymous = [row for row in kept if row['key'] not in excluded]
         if anonymous:
             leaders = _estimate_commanders(anonymous)
@@ -237,7 +237,7 @@ def prepare(side, primary, orders=None, model=None, *, read_turn=None, allow_emp
                 pairs = ", ".join(f"#{k}={v}" for k,v in spec["unresolved"])
                 notice(f"来源单位 {spec.get('src_uid', row.get('uid'))} 有未确认的效果 {pairs}, 未按个人效果移植.")
         unit_state.inherit(row, side.get('inherit', {}))
-        if row.get('com') and row['com'].get('synthetic'):
+        if row.get('com') and row['com'].get('synthetic') and not row['com'].get('planned'):
             notice('存在仅确认身份类别的指挥官, 按重建的指挥官随军出战, 未还原个人命令.')
     return _normalize(rows), stats
 

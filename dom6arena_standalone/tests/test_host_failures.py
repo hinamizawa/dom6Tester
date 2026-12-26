@@ -29,7 +29,7 @@ class HostFailureTests(unittest.TestCase):
         self.assertEqual(runner.host_failure('put turn data\n'), 'missing hostack 1')
         self.assertIsNone(runner.host_failure("name: getfather: bad 4485\n" + ACCEPTED))
 
-    def run_preparation(self, logs, *, staged=False, reinforce=None):
+    def run_preparation(self, logs, *, staged=False, reinforce=None, persistent=False):
         with tempfile.TemporaryDirectory() as folder:
             save = Path(folder)
             path = save / 'arena.json'
@@ -56,7 +56,7 @@ class HostFailureTests(unittest.TestCase):
                 return result
 
             def host(*args, **kwargs):
-                if reinforce and len(builds) == 1:
+                if reinforce and (persistent or len(builds) == 1):
                     world(reinforce)
                 log = logs[len(builds) - 1]
                 if log.endswith(ACCEPTED):
@@ -125,6 +125,30 @@ class HostFailureTests(unittest.TestCase):
                 self.assertIn('Militia × 50', warning)
                 self.assertEqual(len(result['battle_rosters'][12]), 250)
                 self.assertFalse(result['battle_rosters'][14])
+
+    def test_unplanned_additions_rebuild_once_then_score_with_warning(self):
+        for nation in (12, 14):
+            for persistent in (False, True):
+                with self.subTest(nation=nation, persistent=persistent):
+                    result, _ = self.run_preparation([ACCEPTED]*3, staged=True, reinforce=nation,
+                                                     persistent=persistent)
+                    retry, = result['preparation_retries']
+                    self.assertIn('High Priest × 1', retry['error'])
+                    self.assertIn('Militia × 50', retry['error'])
+                    self.assertEqual(any('High Priest' in w for w in result['warnings']), persistent)
+
+    def test_additions_must_preserve_both_original_armies(self):
+        from dom6arena import battle_roster
+        scenario = dict(player_nation=14, enemy_nation=12, player_province=1, enemy_province=2)
+        before = {14: {1: (30, 0, False)}, 12: {2: (241, 0, True)}}
+        for other in ({}, {2: (241, 0, False)}, {2: (30, 0, True)}, {2: (241, 3, False)}, {5: (241, 0, True)}):
+            after = {14: {**before[14], 3: (30, 0, False)}, 12: other}
+            with patch.object(battle_roster, "standing", return_value=after):
+                message, added = battle_roster.preparation_change(b"", scenario, before)
+                self.assertTrue(message)
+                self.assertFalse(added)
+        with patch.object(battle_roster, "standing", return_value=before):
+            self.assertEqual(battle_roster.preparation_change(b"", scenario, before), (None, False))
 
     def test_clean_preparation_keeps_original_result_shape(self):
         result, _ = self.run_preparation([ACCEPTED])

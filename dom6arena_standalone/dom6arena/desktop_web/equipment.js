@@ -13,7 +13,8 @@ function battleScript(script, turn) {
   for (const slot of script.slots) {
     const row = element("li");
     if (slot.id != null) {
-      row.append(element("span", slot.name || "未知法术"), element("span", "#" + slot.id));
+      row.append(window.FieldGuide?.link("spell",slot.id,slot.name || "未知法术") ?? element("span",slot.name || "未知法术"),
+        element("span", "#" + slot.id));
     } else {
       row.className = "no-spell";
       row.textContent = slot.marker === 65535 ? "空" : "未指定法术";
@@ -200,7 +201,12 @@ function editGear(side, unit, source, initial, pretender, apply) {
         label.className = "changed";
         label.append(element("small", "原有 · " + (old ? catalog.get(old)?.name || "#" + old : "空")));
       }
-      list.append(label);
+      if (current && window.FieldGuide) {
+        const holder = element("div");
+        holder.className = "guide-gear";
+        holder.append(label, FieldGuide.link("item", current, catalog.get(current)?.name || "#" + current, true));
+        list.append(holder);
+      } else list.append(label);
     }
     if (readOnly) notices.push(gear.reason || "该单位没有可用的装备位置。");
     else {

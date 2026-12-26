@@ -1,0 +1,53 @@
+#map-layers div { max-height: min(470px, 65vh); overflow: auto; width: 220px; }
+.turn-shelf label { display: flex; gap: 4px; align-items: center; font-size: 13px; }
+.turn-shelf input[type=checkbox] { min-height: 16px; accent-color: var(--accent); }
+.province-intel { padding: 8px 14px; border-block: 1px solid var(--line); background: #f9f7ec; font-size: 13px; }
+.province-intel summary, .battle-inventory summary { cursor: pointer; color: var(--accent); font-weight: 650; }
+.province-intel > div { max-height: 260px; overflow: auto; line-height: 1.65; }
+.province-intel blockquote { margin: 8px 0; border-left: 3px solid #c7b783; padding-left: 10px; white-space: pre-wrap; }
+.province-intel button, .battle-inventory button { min-height: 23px; margin: 2px; padding: 1px 4px; font-size: 13px; }
+.province-intel img { max-height: 34px; max-width: 58px; vertical-align: middle; }
+.intel-badge { order: 3; flex-basis: 100%; overflow-wrap: anywhere; color: var(--accent); }
+.intel-badge:not([hidden]), .province-intel small, .intel-finder small { display: block; }
+.intel-finder { width: min(700px, 92vw); }
+.intel-finder h2 { margin-top: 0; }
+.intel-finder input { width: calc(100% - 88px); margin-right: 8px; }
+.intel-finder > div { margin-top: 12px; max-height: 60vh; overflow: auto; }
+.intel-finder > div > button { width: 100%; padding: 8px; margin: 2px 0; white-space: normal; text-align: left; }
+#research-dialog #research-table { min-width: 740px; }
+#research-table th:first-child { width: 24%; }
+#research-table th:last-child { width: 25%; }
+#research-dialog #research-table td.research-queue { white-space: normal; text-align: left; padding: 3px 6px; }
+.research-queue small, #difficulty-source { display: block; color: var(--accent); }
+.battle-inventory, .battle-transfer { grid-column: 1 / -1; font-size: 13px; line-height: 1.65; }
+.battle-inventory { padding-block: 6px; }
+.battle-inventory p { margin: 3px 0; }
+#turn-battles-list article > details:last-child { display: block; }
+.intel-badge button { margin-left: 5px; font-size: 12px; min-height: 22px; padding: 2px 6px; }
+.order-comparison { max-height: 75vh; max-width: min(950px, 90vw); overflow: auto; }
+.order-comparison td { overflow-wrap: anywhere; }
+.guide-dark .province-intel { background: #223433; color: #e4ddc8; }
+#viewport canvas { cursor: grab; }
+#viewport canvas:active { cursor: grabbing; }
+#viewport canvas:focus-visible { outline: 2px solid #ffdc91; outline-offset: -3px; }
+.map-navigation { position: absolute; right: 12px; bottom: 14px; display: grid; gap: 2px;
+  padding: 3px; border: 1px solid #ffe7b080; background: #13231ede; border-radius: 6px; box-shadow: 0 2px 6px #16262055; }
+.map-navigation[hidden], #terrain-status[hidden] { display: none; }
+.map-navigation button { width: 32px; height: 32px; padding: 0; background: transparent;
+  border: 0; color: #fff1ca; font-size: 21px; line-height: 1; }
+.map-navigation button:hover, .map-navigation button:focus-visible { background: #636b4f; }
+#terrain-status { position: absolute; bottom: 12px; left: 12px; background: #172a26de; color: #ffecbf;
+  padding: 5px 9px; border-radius: 4px; pointer-events: none; }
+.map-area.expanded { position: fixed; inset: 0; z-index: 6; overflow: auto; overscroll-behavior: contain; }
+.map-area.expanded #viewport { height: max(310px, calc(100dvh - 240px)); }
+body:has(.map-area.expanded) { overflow: hidden; }
+.map-swatch[data-terrain] { width: 22px; height: 15px; background-size: cover; }
+.map-swatch[data-terrain=plains] { background-image: linear-gradient(#b1b76d,#a6b471); }
+.map-swatch[data-terrain=waste] { background-image: linear-gradient(30deg,#d99559 45%,#f0bb77 46%,#ad6136 55%,#d99559 67%); }
+.map-swatch[data-terrain=highland] { background-color: #bd9166 !important; }
+.map-swatch[data-terrain=forest] { background: radial-gradient(ellipse at 50% 60%, #91ae59 20%, #2a5134 26%, transparent 49%) 0 0 / 8px 10px; }
+.map-swatch[data-terrain=farm] { background: repeating-linear-gradient(29deg,#d6af55 0 3px,#967640 4px,#e8ca79 5px); }
+.map-swatch[data-terrain=highland], .map-swatch[data-terrain=mountains] {
+  background: conic-gradient(from 145deg at 48% 20%,#796454 0deg 35deg,#f3dbaf 36deg 81deg,transparent 82deg) 0 0 / 13px 14px; }
+.map-swatch[data-terrain=swamp], .map-swatch[data-terrain=sea], .map-swatch[data-terrain=deep] {
+  background-image: radial-gradient(ellipse at 55% 35%, #d9eeb885 12%, transparent 37%); background-size: 11px 6px; }

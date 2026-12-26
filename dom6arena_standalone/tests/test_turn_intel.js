@@ -1,0 +1,93 @@
+"use strict";
+
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const fs = require("node:fs");
+const path = require("node:path");
+const script = name => fs.readFileSync(path.join(__dirname, "../dom6arena/desktop_web", name), "utf8");
+
+function harness() {
+  const inputs = [];
+  function element(tag) {
+    const node = {append(){}, after(){}, setAttribute(){}, insertBefore(){}, querySelector(){ return node; }};
+    if (tag === "input") inputs.push(node);
+    node.parentNode = node;
+    return node;
+  }
+  const context = {id:element, element, layerMenu:element(), on(){}, updateLayers(){},
+    document:{body:element()}, refreshProvince(){}, inputs};
+  vm.runInNewContext(script("turn-intel.js"), context);
+  return context;
+}
+
+test("An empty latest battle leaves old leads dated and rehosts separate", () => {
+  const {TurnIntel} = harness();
+  const src = {turn:8, turn_hash:"active", provinces:{3:{sites:[99]}}};
+  const index = TurnIntel.siteIndex(src, {reports:[
+    {turn:6, turn_hash:"past", province:3, sites:[6,6,99]},
+    {turn:7, turn_hash:"empty", province:3, sites:[]},
+    {turn:8, turn_hash:"rehost", province:3, sites:[8]},
+    {turn:9, turn_hash:"future", province:3, sites:[9]}
+  ]});
+  assert.deepEqual(Array.from(index.get(3), o => o.site), [99,6,6]);
+  assert.match(index.get(3)[0].label, /本回合/);
+  assert.match(index.get(3)[1].label, /T6 仅旧战报/);
+});
+
+test("Merged picker uses the exact observer and turn without changing map intelligence", () => {
+  const c = harness();
+  const src = {id:"first", turn_hash:"abcde", turn:3, signature:{campaign:"world"}, provinces:{1:{own_units:4}},
+    filename:"a.trn", nations:{7:"X",8:"Y"}, reports:{}, nation:7};
+  const other = {...src, id:"other", turn_hash:"fghij", nation:8, filename:"b.trn",
+    reports:{1:[{seq:4, copy:"defender", nation:8, counts:[30,20]}]}};
+  c.info = src;
+  c.province = 1;
+  c.loadedTurns = () => [src,other,{...other,id:"same"},{...other,turn_hash:"xyz",turn:4}];
+  const choices = [{title:"view",kind:"own"}];
+  c.TurnIntel.merge(choices);
+  assert.equal(choices.length,1);
+  c.inputs.find(node => node.type === "checkbox" && !node.id).checked = true;
+  c.TurnIntel.merge(choices);
+  assert.deepEqual(choices.map(o => o.viewId), ["first","other","other"]);
+  assert.equal(choices[2].seq,4);
+  assert.match(choices[2].title,/b\.trn/);
+  assert.equal(src.provinces[1].own_units,4);
+});
+
+test("Fort and flags occupy separate slots even with an unidentified besieger", () => {
+  const c = harness(), drawn = [];
+  c.layers = {flags:true, banners:true};
+  c.view = {scale:1};
+  c.nationFlag = country => ({country, naturalWidth:28});
+  c.Path2D = class {};
+  c.context = {
+    save(){}, restore(){}, stroke(){}, fill(){}, fillRect(){},
+    drawImage(image, left, y, width){ drawn.push([image.country, left + width/2]); },
+    translate(x){ drawn.push(["fort", x]); }
+  };
+  function markers(p) {
+    drawn.length = 0;
+    c.info = {provinces:{201:p}};
+    c.TurnIntel.marker(100, 100, 201, true);
+    return drawn;
+  }
+  const fort = {owner:105};
+  assert.deepEqual(markers({fort}), [[105,85],["fort",115]]);
+  assert.deepEqual(markers({fort, owner:105}), [[105,85],["fort",115]]);
+  assert.deepEqual(markers({fort, owner:67, besieged:true}), [[67,70],[105,100],["fort",130]]);
+  assert.deepEqual(markers({fort:{}}), [["fort",100]]);
+  assert.deepEqual(markers({besieged:true}), []);
+});
+
+test("Queue renderer displays repeated school targets and preserves zero, unknown, conflict", () => {
+  const src = script("research.js");
+  const c = {schools:{conj:"C", alt:"A"}};
+  vm.runInNewContext(src.slice(src.indexOf("function queueText("), src.indexOf("function researchQueue(")), c);
+  const profile = {levels:{conj:2, alt:4}, queue:["conj","conj","alt"]};
+  assert.equal(c.queueText(profile),"C3 → C4 → A5");
+  assert.equal(c.queueText(profile,[]),"空队列");
+  assert.equal(c.queueText(profile,null),"未知");
+  assert.equal(c.queueText({...profile,queue_conflict:true}),"记录冲突");
+  assert.equal(profile.levels.conj,2);
+});

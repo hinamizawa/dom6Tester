@@ -22,11 +22,22 @@
   <script defer src="reuse.js"></script>
   <script defer src="tests-library.js"></script>
   <script defer src="map-tools.js"></script>
+  <script defer src="cartography.js"></script>
   <script defer src="views.js"></script>
 <script defer src="analysis.js"></script>
 <script defer src="workbench.js"></script>
 <script defer src="combat-metrics.js"></script>
 <script defer src="metrics.js"></script>
+  <link rel="stylesheet" href="field-guide.css">
+  <link rel="stylesheet" href="turn-intel.css">
+  <link rel="stylesheet" href="studio.css">
+  <script defer src="independent_rules.js"></script>
+  <script defer src="independent_scout.js"></script>
+  <script defer src="field-guide.js"></script>
+  <script defer src="muster.js"></script>
+  <script defer src="turn-intel.js"></script>
+  <script defer src="studio.js"></script>
+  <script defer src="session.js"></script>
 </head>
 <body>
 <header class="masthead"><div class="heading-lockup">
@@ -294,8 +305,8 @@
     </div>
     <div class="bar map-toolbar">
       <select id="planes" aria-label="地图位面" disabled></select>
-      <label class="map-view">着色
-        <select id="map-view" disabled><option value="owners">国家归属</option><option value="terrain">地形</option></select>
+      <label class="map-view">地图
+        <select id="map-view" disabled><option value="terrain">自然地形</option><option value="owners">国家归属</option></select>
       </label>
       <button id="fit" type="button" disabled>适合窗口</button>
       <form id="province-search" class="bar"><label class="sr-only" for="province-id">省份编号</label>
@@ -313,7 +324,13 @@
       <button type="button" id="drop-turn" title="仅从当前配置移除此来源，保留原件和备份" hidden>移出本次配置</button>
     </div>
     <div id="viewport">
-      <canvas id="map" aria-label="可点击的省份地图"></canvas>
+      <canvas id="map" tabindex="0" aria-label="省份地图, 方向键平移, 加减键缩放, 0 键适合窗口"></canvas>
+      <div class="map-navigation" hidden>
+        <button type="button" id="zoom-in" title="放大 (+)" aria-label="放大">+</button>
+        <button type="button" id="zoom-out" title="缩小 (−)" aria-label="缩小">−</button>
+        <button type="button" id="map-wide" title="展开地图" aria-label="展开地图" aria-pressed="false">⛶</button>
+      </div>
+      <small id="terrain-status" role="status" hidden></small>
       <div id="map-tip" hidden></div>
       <p id="empty">正在扫描 Dominions 6 存档…</p>
     </div>
@@ -327,6 +344,7 @@
         <li data-layer="own"><span class="map-force"></span>当前军队</li>
         <li data-layer="scout"><span class="map-force scout"></span>侦察估计</li>
         <li data-layer="report"><span class="map-report"></span>战报</li>
+        <li data-layer="landmarks">★ 首都 · ♛ 王座</li>
         <li data-layer="selected"><span class="map-swatch player-mark"></span>我方已选</li>
         <li data-layer="selected"><span class="map-swatch enemy-mark"></span>敌方已选</li>
       </ul>
@@ -386,7 +404,9 @@
       <details class="experiment" open>
         <summary>战场来源与天平</summary>
         <div class="bar"><select id="field-source" aria-label="战场来源"><option value="auto">自动匹配</option><option value="manual">手动设置</option></select>
-        <button type="button" id="field-apply">重新读取</button><button type="button" id="designs">各国神明与祝福</button></div>
+        <button type="button" id="field-apply">重置全部并重读</button>
+        <button type="button" id="neutral-scales">中性天平</button><button type="button" id="designs">各国神明与祝福</button></div>
+        <div class="bar" id="field-overrides" aria-label="点击取消单项手动值" hidden></div>
         <small id="field-note" role="status"></small>
         <div class="field-grid" id="scales"></div>
         <div class="bar"><label>神域国家 <select id="field-nation"><option value="">使用下方归属</option></select></label>
@@ -447,6 +467,12 @@
     <button id="track-units" type="button" aria-haspopup="dialog" disabled>关键单位</button>
     <button id="open-tests" type="button" aria-haspopup="dialog">历史测试</button>
   </div>
+  <details id="run-log">
+    <summary>运行日志</summary>
+    <div class="bar"><button type="button" id="download-log">导出日志</button>
+    <small>时间从启动测试起算。导出不含存档路径、命令和战斗详情。</small></div>
+    <pre id="run-times" style="max-height:13em;overflow:auto;white-space:pre-wrap"></pre>
+  </details>
   <details id="batch-failures" hidden>
     <summary></summary>
     <ul></ul>
@@ -502,6 +528,9 @@
       <option value="idle">无行动指挥官</option>
       <option value="conditions">有伤病或诅咒</option>
       <option value="gems">携带宝石或血奴</option>
+      <option value="mercenary">雇佣兵</option>
+      <option value="equipment">携带装备</option>
+      <option value="supplies">携带装备、宝石或血奴</option>
       <option value="loose">未编队士兵</option>
       <option value="commander">指挥官</option>
       <option value="edited">已调整装备</option>
@@ -521,6 +550,8 @@
     <button type="button" id="roster-only" title="本来源只保留当前筛选匹配的所有页">只选匹配项</button>
     <button type="button" id="roster-formed" title="仅保留本来源里原有编队的指挥官及其部队，作用于所有页">只选编队</button>
     <button type="button" id="roster-restore">全部恢复</button>
+    <button type="button" id="roster-idle" title="仅取消本来源中确认没有脚本和战斗指令的指挥官, 不改变士兵选择">取消无脚本</button>
+    <button type="button" id="roster-compact" aria-pressed="false">紧凑显示</button>
   </div>
   <small id="roster-scope"></small>
   <small id="roster-circles" hidden></small>
@@ -562,7 +593,9 @@
   </div>
 </dialog>
 <dialog id="formation-dialog" aria-labelledby="formation-title">
-  <header class="bar battle-header"><h2 id="formation-title">战前布阵</h2><button id="close-formation" type="button">关闭</button></header>
+  <header class="bar battle-header"><h2 id="formation-title">战前布阵</h2><button id="close-formation" type="button">取消</button>
+    <button type="button" id="formation-apply" class="primary">应用选择</button></header>
+  <div id="formation-list"></div>
   <p id="formation-status" role="status"></p>
   <div id="formation-view" hidden>
     <div class="field-head"><strong id="left-army"></strong><strong id="right-army"></strong></div>
@@ -654,6 +687,7 @@
   </div>
   <small>请与原存档和测试输出分开放置。更改目录会切换档案库并重载来源，原有备份仍在原处。</small>
   <p id="path-status" class="hint" role="status" hidden></p>
+  <label><input type="checkbox" id="close-tabs"> 关闭最后一个标签页 10 秒后退出，等待活动任务完成</label>
   <div class="bar path-actions">
     <button id="default-root" type="button">使用默认存档目录</button>
     <button id="apply-paths" type="button" class="primary">应用</button>

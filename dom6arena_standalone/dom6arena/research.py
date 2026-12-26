@@ -31,6 +31,29 @@ VECTOR_END = b"\xff\xff\xff\xff"
 REPLAY_TABLE_START = VECTOR_END + struct.pack("<I", 0)
 
 
+# Adapted from TerwalEast/dom6tester 7c7ebab. Queue is display only.
+QUEUE = struct.Struct("<20h")
+QUEUE_OFFSET = 48
+
+
+def settings_offset(raw):
+    """The two strings after the campaign name have variable length."""
+    end = raw.find(b"O", 38, 166)
+    if end <= 38:
+        return None
+    # Fixed settings header in the supported build. Unknown layouts are
+    # intentionally left for the difficulty selector in the comparison view.
+    start = raw.find(b"\x00\x02\x31\x00\x00\x02\x01\x00", end+1, end+128)
+    if start < 0 or start+13 >= len(raw) or raw[start+12] > 4:
+        return None
+    return start
+
+
+def difficulty(raw):
+    start = settings_offset(raw)
+    return raw[start+12] if start is not None else None
+
+
 @dataclass(frozen=True)
 class ResearchRecord:
     start: int
@@ -39,6 +62,49 @@ class ResearchRecord:
     levels: tuple[int, ...]
     spells: tuple[int, ...]
     points: tuple[int, ...]
+    queue: tuple[str, ...] | None = None
+
+
+def _read_queue(raw, offset, levels):
+    """Format 641 uses one school ID per level. Slots after -1 are unused."""
+    targets = list(levels)
+    schools = tuple(ALIASES)
+    queue = []
+    for school in QUEUE.unpack_from(raw, offset):
+        if school == -1:
+            break
+        if not 0 <= school < len(schools) or targets[school] >= 9:
+            return None
+        targets[school] += 1
+        queue.append(schools[school])
+    return tuple(queue)
+
+
+def pending_queue(path, digest):
+    """Explicit current-player lookup. Never read neighbouring national orders."""
+    from . import orders, turn_archive
+    if turn_archive.is_archived(path):
+        raise ValueError("历史回合不读取命令")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("回合文件已变更，请重新载入")
+    record = find_turn_research(raw)
+    data, stale = orders.paired_orders(path, raw)
+    if not data:
+        return dict(stale=stale)
+    start = record.levels_start + QUEUE_OFFSET
+    prefix = raw[record.start + 4:start]
+    suffix = raw[start + QUEUE.size:record.end] + VECTOR_END
+    pos = data.find(prefix)
+    if pos < 0 or data.find(prefix, pos + 1) >= 0:
+        return dict(unknown=True)
+    offset = pos + len(prefix)
+    if not data.startswith(suffix, offset + QUEUE.size):
+        return dict(unknown=True)
+    queue = _read_queue(data, offset, record.levels)
+    if queue is None:
+        return dict(unknown=True)
+    return dict(queue=queue, turn_queue=record.queue, digest=hashlib.sha256(data).hexdigest())
 
 
 def parse_levels(assignments: str) -> dict[str, int]:
@@ -98,7 +164,8 @@ def _read_record(raw: bytes, start: int, limit: int) -> ResearchRecord | None:
     # The seven counters follow the padded eight-school vector. They describe
     # partial progress, not the total cost of the completed levels.
     points = struct.unpack_from("<7i", raw, cursor + 16)
-    return ResearchRecord(start, cursor, end, levels[:7], tuple(spells), points)
+    return ResearchRecord(start, cursor, end, levels[:7], tuple(spells), points,
+                          _read_queue(raw, cursor + QUEUE_OFFSET, levels[:7]))
 
 
 def find_turn_research(raw: bytes) -> ResearchRecord:
@@ -121,7 +188,7 @@ def find_turn_research(raw: bytes) -> ResearchRecord:
     return candidates[0]
 
 
-def _replay_table(raw: bytes, pos: int, limit: int) -> dict[int, tuple[tuple[int, ...], tuple[int, ...]]]:
+def _replay_table(raw: bytes, pos: int, limit: int) -> dict[int, tuple]:
     """A v4 replay carries a single ordered table, including special nations 0–4."""
     levels = {}
     previous = -1
@@ -135,7 +202,7 @@ def _replay_table(raw: bytes, pos: int, limit: int) -> dict[int, tuple[tuple[int
         if record is None:
             break
         if nation >= 5:
-            levels[nation] = (record.levels, record.points)
+            levels[nation] = (record.levels, record.points, record.queue)
         pos, previous = record.end, nation
     return {}
 
@@ -195,7 +262,7 @@ def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None, partial
                 return {}, set()
             continue
         evidence = {"file": source.name, "sha256": hashlib.sha256(data).hexdigest()}
-        profile = dict(evidence, source="turn", levels=dict(zip(ALIASES, record.levels)),
+        profile = dict(evidence, source="turn", queue=record.queue, levels=dict(zip(ALIASES, record.levels)),
                        points=dict(zip(ALIASES, record.points)))
         known = consensus.setdefault(nation, profile["levels"].copy())
         consensus[nation] = {k: v for k, v in known.items() if profile["levels"][k] == v}
@@ -203,6 +270,8 @@ def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None, partial
         # nation's conflicting copies by filename order after a rehost.
         first = profiles.setdefault(nation, profile)
         if first["file"] != turn.name:
+            if first["queue"] != record.queue:
+                first.update(queue=None, queue_conflict=True)
             if first["levels"] != profile["levels"]:
                 conflicts.add(nation)
             else:
@@ -218,19 +287,21 @@ def turn_profiles(turn: Path, raw: bytes, *, replays=False, backup=None, partial
     for nation, variants in snapshots.items():
         if nation in profiles:
             continue
-        if len({levels for levels, points in variants}) != 1:
+        if len({levels for levels, points, queue in variants}) != 1:
             conflicts.add(nation)
             if partial is not None:
                 levels = next(iter(variants))[0]
                 partial[nation] = dict(source="replay", levels={
-                    k: levels[i] for i, k in enumerate(ALIASES) if all(v[i] == levels[i] for v, _ in variants)})
+                    k: levels[i] for i, k in enumerate(ALIASES) if all(v[i] == levels[i] for v, _, _ in variants)})
             continue
         # Two battle snapshots may agree on the completed levels but differ
         # in partial progress. Only expose counters confirmed by every view.
-        (levels, points), evidence = next(iter(variants.items()))
+        (levels, points, queue), evidence = next(iter(variants.items()))
         known = {key: points[i] for i, key in enumerate(ALIASES)
-                 if all(other[i] == points[i] for _, other in variants)}
-        profiles[nation] = dict(evidence, source="replay", levels=dict(zip(ALIASES, levels)), points=known)
+                 if all(other[i] == points[i] for _, other, _ in variants)}
+        disputed = any(value != queue for _, _, value in variants)
+        profiles[nation] = dict(evidence, source="replay", queue=None if disputed else queue,
+                                queue_conflict=disputed, levels=dict(zip(ALIASES, levels)), points=known)
     for nation in conflicts:
         if partial is not None and nation in consensus:
             partial[nation] = dict(source="turn", levels=consensus[nation])

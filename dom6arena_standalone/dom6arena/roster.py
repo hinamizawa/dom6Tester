@@ -18,6 +18,8 @@ def fingerprint(pick, turn_hash, orders_hash=None):
     """
     identity = [pick.get(k) for k in ("kind", "province", "nation", "copy", "seq", "seed", "phase")]
     identity.extend([turn_hash, orders_hash if pick["kind"] == "own" else None])
+    if "formation" in pick:
+        identity.append(json.dumps(pick["formation"], sort_keys=True))
     digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     if pick.get("rosterHash", digest) != digest:
         raise ValueError(f"省 {pick['province']} 的部队或命令已变更，请移除该来源后重新加入")
@@ -46,7 +48,7 @@ def visible_count(visible):
 
 def is_visible_scout(raw, pick):
     """True for a complete known garrison. Partial observations are reconciled below."""
-    if pick["kind"] != "scout":
+    if pick["kind"] != "scout" or "formation" in pick:
         return False
     visible, _ = build._visible_enemy_units(raw, pick["province"], pick["nation"])
     total = trn_parse.scout_report(raw, pick["province"]).total
@@ -56,6 +58,9 @@ def is_visible_scout(raw, pick):
 def scouts(raw, pick, changes=None):
     """Keep actual bodies first. Only the residual of a sighting is estimated."""
     from . import assumptions
+    if "formation" in pick:
+        from . import muster
+        return muster.expand(pick, _current(raw, pick, None))
     province = pick["province"]
     report = trn_parse.scout_report(raw, province)
     if not getattr(report, "units", None):
@@ -283,12 +288,14 @@ def describe(raw, pick, orders=None, *, planes=()):
         public["spells"] = None
         state = row.get("spec", {}).get("state")
         if state is not None:
+            if state.special_origin == unit_state.MERCENARY_ORIGIN:
+                public["mercenary"] = True
             public["health"] = dict(hp=state.hp, xp=state.xp, conditions=unit_state.condition_labels(state))
             if row["commander"] and (kind := gamedata.units().get(row["id"])):
                 public["health"].update(stars=unit_state.experience_level(state.xp),
                                         leadership=unit_state.leadership(kind.leader, state.xp, kind.command))
         com = row.get("com")
-        if row.get("uid") is not None and com:
+        if com and (row.get("uid") is not None or "formation" in pick):
             tail = com["tail"]
             public["equipment"] = equipment.describe(row["id"], tail)
             public["gems"] = list(tail[141:150])
@@ -404,7 +411,7 @@ def attack_issue(army, rosters, *, ordered=()):
     for i, (pick, rows, skip) in enumerate(zip(picks, rosters, omitted, strict=True)):
         kept = [row for row in rows if row["key"] not in skip]
         if (army.get("nation") == 0 and pick["kind"] == "scout" and len(kept) > 1
-                and model.get("infer_commanders", True)
+                and "formation" not in pick and model.get("infer_commanders", True)
                 and all(r["uid"] is None and not r["commander"] for r in rows)):
             # Anonymous independents are assigned leaders during construction.
             return None

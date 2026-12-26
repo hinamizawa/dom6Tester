@@ -98,6 +98,8 @@ def source_mods(raw, roots):
 def turn_mods(turn, raw, engine):
     if turn_archive.is_archived(turn):
         return turn_archive.archived_assets(turn)[1]
+    if test_library._BATCH.fullmatch(turn.parent.parent.name) and turn_archive.is_generated(turn):
+        return source_mods(raw, (test_library._path(turn.parent.parent, "mods"),))
     return source_mods(raw, source_mod_roots(turn.parent.parent.parent, engine))
 
 
@@ -176,11 +178,11 @@ def map_assets(save, raw, engine=None):
     raise ValueError("找不到本回合引用的 .d6m 地图。请确认地图文件已下载到本机。")
 
 
-def land_info(raw, provinces, anchors=None):
+def land_info(raw, provinces, anchors=None, *, locations=None):
     from .battlefield import current_land
     spans = trn_parse.vcr_ranges(raw)
     return {str(number): record for number in provinces
-            if (record := current_land(raw, number, spans, (anchors or {}).get(number)))}
+            if (record := current_land(raw, number, spans, (anchors or {}).get(number), locations=locations))}
 
 
 def source_signature(raw, planes, installed):
@@ -224,7 +226,7 @@ def research_overview(turn, raw, own, *, replays=False, backup=None):
     except (ValueError, IndexError, struct.error):
         designs = []
     participants.update(d["nation"] for d in designs if d["nation"] >= 5 and d["god"].strip())
-    return {"research": profiles, "participants": sorted(participants),
+    return {"research": profiles, "participants": sorted(participants), "difficulty": research.difficulty(raw),
             "research_conflicts": sorted(conflicts), "partial_research": partial}
 
 
@@ -240,6 +242,7 @@ def save_nations(snapshot, provinces, reports):
     ids = {snapshot["nation"], *snapshot["participants"], *snapshot.get("designs", {})}
     for land in provinces.values():
         ids.add(land.get("owner"))
+        ids.add((land.get("fort") or {}).get("owner"))
         ids.update(map(int, land.get("observed", {})))
         ids.add((land.get("field") or {}).get("dominion_nation"))
     for battles in reports.values():
@@ -288,7 +291,8 @@ def inspect(turn, engine=None, *, backup=None, expected=None):
             anchors.update(desktop_map.terrain_anchors(plane["image"], plane["map"], plane["first"]))
         except (KeyError, OSError, ValueError, struct.error):
             continue
-    provinces = land_info(raw, sorted(ids), anchors)
+    locations = {}
+    provinces = land_info(raw, sorted(ids), anchors, locations=locations)
     try:
         snapshot["designs"] = pretender_info.read(raw, own, turn.name)
     except (ValueError, struct.error, IndexError, OverflowError) as exc:
@@ -301,16 +305,17 @@ def inspect(turn, engine=None, *, backup=None, expected=None):
             # Public companies can be present without a scout report. Keep
             # these individuals separate from estimates and from land ownership.
             land.setdefault("observed", {})[str(owner)] = amount
-    for province in trn_parse._intel_index(raw):
-        if province not in ids:
-            continue
-        estimate = trn_parse.scout_report(raw, province)
-        if estimate.units:
-            provinces.setdefault(str(province), {})["scout"] = estimate.total or True
-    reports = {}
-    for province in sorted(ids):
+    from . import turn_intel
+    turn_intel.annotate(snapshot, provinces, locations, anchors, ids, installed, raw, current)
+    reports, groups, warnings = {}, {}, []
+    for report in trn_parse.battle_reports(raw, None, warn=warnings.append):
+        if report["province"] in ids:
+            groups.setdefault(report["province"], []).append(report)
+    if warnings:
+        snapshot["report_warnings"] = warnings
+    for province, group in groups.items():
         picks = []
-        for seq, report in enumerate(trn_parse.battle_reports(raw, province)):
+        for seq, report in enumerate(group):
             if struct.unpack_from("<I", raw, report["vcr"] + 31)[0]:
                 continue
             field, terrain = reported_land(raw, report["vcr"], province, anchors.get(province))
@@ -346,12 +351,15 @@ def paired_orders(turn, raw):
 
 def stage_source(turn, target, *, use_orders=True, settings=None, engine=None):
     raw = turn.read_bytes()
+    synthetic = turn_archive.is_generated(turn)
     orders, ignored = paired_orders(turn, raw) if use_orders else (None, False)
     if ignored and settings is not None:
         settings.update(use_orders=False, ignored_orders=True)
     files = {turn}
     for plane in map_assets(turn.parent, raw, engine):
         files.add(Path(plane["map"]))
+        if synthetic:
+            files.add(Path(plane["image"]))
     target.mkdir()
     fingerprints = {}
     for path in sorted(files):
@@ -362,6 +370,10 @@ def stage_source(turn, target, *, use_orders=True, settings=None, engine=None):
         fingerprints[str(turn.with_suffix(".2h"))] = hashlib.sha256(orders).hexdigest()
     if any(hashlib.sha256(Path(p).read_bytes()).hexdigest() != h for p, h in fingerprints.items()):
         raise ValueError("复制期间源存档发生变化，请重新开始。")
+    if synthetic:
+        generated.mark(target)
+        if settings is not None:
+            settings.setdefault("synthetic_sources", {})[target.name] = fingerprints[str(turn)]
     return fingerprints
 
 
@@ -529,8 +541,19 @@ def deploy(save, nation, origin, destination, placeholder, volunteers=(), forced
     # Moving a body does not assign it to a squad. Only the rider can
     # bring a mount, even when the rider has no formation.
     moved = {uid for uid in selected if units[uid][1] <= 0}
-    mounts = {uid for uid in selected - moved if units[uid][1] in moved}
-    moved.update(mounts)
+    # A passenger can itself carry another passenger. Traverse from selected
+    # roots, never through a reserve or an unrelated body in the same province.
+    linked = {}
+    for uid in selected - moved:
+        linked.setdefault(units[uid][1], []).append(uid)
+    frontier = list(moved)
+    while frontier:
+        for uid in linked.get(frontier.pop(), ()):
+            if uid not in moved:
+                moved.add(uid)
+                frontier.append(uid)
+    if warn and selected - moved:
+        warn(f"有 {len(selected - moved)} 个随乘单位未能关联到已选主骑手，其余单位继续参战。")
     if not moved:
         raise ValueError("进攻方没有可出战的单位")
     for uid in moved:
@@ -779,6 +802,7 @@ def research_warnings(nation, side, actual, *, proxy_reason=None):
 
 
 def worker(job, attempt):
+    started_at = time.monotonic()
     from . import equipment
     request = json.loads(load(job / "request.json"))
     name = f"{job.name}_{attempt:03d}"
@@ -811,12 +835,17 @@ def worker(job, attempt):
     orders_hash = hashlib.sha256(orders).hexdigest() if orders is not None else None
     if orders_hash != request["orders_hash"]:
         raise ValueError("命令文件已更改。请重新读取存档并确认部队选择。")
-    values = arena_parameters(request, name, data / "savedgames" / "Source", request["mods"], job)
-    path = work / "arena.json"
-    dump(path, values)
     notes = {}
     with collect_notices(notes=notes) as notices:
-        prepared = arena_build.main(path, player_orders=orders, staged=True)
+        if request.get("_arena_plan"):
+            from . import plan_world
+            values, prepared = plan_world.prepare(job, data, request)
+            name = request["_arena_plan"]["world"]["game"]
+        else:
+            values = arena_parameters(request, name, data / "savedgames" / "Source", request["mods"], job)
+            path = work / "arena.json"
+            dump(path, values)
+            prepared = arena_build.main(path, player_orders=orders, staged=True)
     save = config.save_dir(name)
     warnings = [*notices, *prepared.get("warnings", [])]
     if request.get("turn_start_warning"):
@@ -828,6 +857,8 @@ def worker(job, attempt):
         warnings.append(f"无法读取战前科研 ({exc})")
     independent = request["enemy"].get("source_nation") == 0
     proxy_reason = independents.proxy_reason(request) if independent else None
+    if independent and prepared.get("independent_order_reason"):
+        proxy_reason = prepared["independent_order_reason"]
     for key in ("player", "enemy"):
         nation = prepared[f"{key}_nation"]
         if key != "enemy" or not independent or proxy_reason:
@@ -836,7 +867,7 @@ def worker(job, attempt):
         names = Counter(gamedata.units()[kind].name for kind in leaders)
         text = "、".join(f"{name} × {count}" for name, count in names.items())
         warnings.append(f"省 {province} 侦察未识别独立军指挥官，已从估计兵力中指定 {text} 领队，总人数不变。")
-    result = {"game": name, "research": levels, "mode": request["mode"],
+    result = {"game": work.name, "research": levels, "mode": request["mode"],
               "player": prepared["player_nation"], "enemy": prepared["enemy_nation"],
               "turn": struct.unpack_from("<I", (save / "ftherlnd").read_bytes(), 14)[0]}
     if prepared.get("restored_squad_members"):
@@ -863,6 +894,19 @@ def worker(job, attempt):
             warnings.append(f"未能核对双方的战前命令, 请在测试局核对 ({exc})")
     if "pd" in field:
         result["pd"] = {"level": field["pd"], "defender": field["defender"]}
+    if request.get("_arena_plan"):
+        result["arena_name"] = name
+    elif request["mode"] == "prebattle" or request.get("keep_opening") is True:
+        from . import arena_storage, plan_world
+        meta = plan_world.metadata(prepared, result, field)
+        if request["mode"] == "prebattle":
+            result["deployment"] = meta
+        elif not (job / "opening.zip").exists():
+            try:
+                digest = arena_storage.pack(data, meta, request, work / "opening.zip")
+                result["opening"] = dict(world=meta, sha256=digest)
+            except (ValueError, OSError) as exc:
+                warnings.append(f"无法保留战前方案, 继续测试 ({exc})")
     if request["mode"] != "prebattle":
         staging_nation = None
         if independent and not proxy_reason:
@@ -907,7 +951,9 @@ def worker(job, attempt):
                 journal = Journal(engine, name)
             except OSError as exc:
                 warnings.append(f"详细日志不可用, 继续普通结算 ({exc})")
+        prepared_at = time.monotonic()
         log, _ = runner.host_turn(name, mods=prepared["mods"], journal=journal)
+        hosted_at = time.monotonic()
         warnings.extend(runner.order_warnings(log, omitted_proxy=staging_nation))
         if failure := runner.host_failure(log):
             raise TrialError("host", f"游戏在战斗结算时出错 ({failure}), 本场未计入结果")
@@ -918,7 +964,7 @@ def worker(job, attempt):
                                   work / "battle.json.gz", staging_nation=staging_nation,
                                   pd=field.get("pd"), plans=plans, forced_troops=forced,
                                   actors=actors, journal=journal,
-                                  identity=dict(game=name, player=result["player"], enemy=result["enemy"]),
+                                  identity=dict(game=work.name, player=result["player"], enemy=result["enemy"]),
                                   dominion=field["dominion"], conditions=field.get("conditions"),
                                   terrain=request["terrain"],
                                   expected_units=prepared.get("expected_units"),
@@ -932,6 +978,9 @@ def worker(job, attempt):
         except ValueError as exc:
             warnings.append(f"无法核对战斗结算后的科研 ({exc})")
         result.update(turn=hosted_turn, held=held)
+        result["seconds"] = dict(prepare=round(prepared_at - started_at, 2),
+                                 host=round(hosted_at - prepared_at, 2),
+                                 verify=round(time.monotonic() - hosted_at, 2))
         (work / "host.log.gz").write_bytes(gzip.compress(log.encode(), compresslevel=5))
     if warnings:
         result["warnings"] = list(dict.fromkeys(warnings + result.get("warnings", [])))
@@ -939,6 +988,9 @@ def worker(job, attempt):
     result["merged"] = prepared.get("merged", {})
     (save / "lastnation").write_bytes(struct.pack("<I", prepared["player_nation"]))
     generated.mark(save)
+    if name != work.name:
+        for kind in ("savedgames", "maps"):
+            (data / kind / name).rename(data / kind / work.name)
     dump(work / "result.json", result)
 
 
@@ -989,6 +1041,9 @@ def publish(job, row):
     if detail.is_file():
         (job / "battle_details").mkdir(exist_ok=True)
         shutil.move(detail, job / "battle_details" / f"{game}.json.gz")
+    if row.get("opening"):
+        from . import arena_storage
+        arena_storage.publish_opening(job, work, row)
 
 
 def save_progress(job, results, number=None):
@@ -1007,6 +1062,7 @@ def stage_inputs(req, turn, enemy, job, engine):
 
     digests = {}
     req.pop("ignored_orders", None)
+    req.pop("synthetic_sources", None)
     army = req["player"]
     if not army.get("pretender") and not any(p["kind"] == "own" and p.get("file_index", 0) == 0
                                             for p in army.get("picks", ())):
@@ -1090,7 +1146,7 @@ def run(request_path, output):
     sources.extend((Path(extra["path"]), extra["hash"]) for extra in req.get("additional_sources", []))
     req["archives"] = {}
     req.pop("source_game", None)
-    for path, expected in dict.fromkeys(sources):
+    for path, expected in dict.fromkeys([] if req.get("_arena_plan") else sources):
         entry = turn_archive.capture(path, root=library, engine=engine, expected=expected)
         if entry:
             req["archives"][str(path)] = entry["sha256"]
@@ -1104,14 +1160,20 @@ def run(request_path, output):
     # Windows a concurrent mkdir can change the result of a non-strict resolve.
     (job / "work").mkdir()
     emit(job=str(job), message="正在固定存档快照")
-    digests = stage_inputs(req, turn, enemy, job, engine)
+    if req.get("_arena_plan"):
+        from . import plan_world
+        digests = plan_world.stage(job, req)
+    else:
+        digests = stage_inputs(req, turn, enemy, job, engine)
     if req.get("ignored_orders"):
         emit(ignored_orders=True, message="已忽略不匹配或无法核实的 .2h，使用 .trn 回合初命令")
     req["source_turn"] = str(turn)
     req["orders_hash"] = digests.get(str(turn.with_suffix(".2h")))
-    req["mods"] = stage_mods((job / "source" / turn.name).read_bytes(), turn.parent.parent.parent,
-                             job / "mods", engine, turn=turn)
+    if not req.get("_arena_plan"):
+        req["mods"] = stage_mods((job / "source" / turn.name).read_bytes(), turn.parent.parent.parent,
+                                 job / "mods", engine, turn=turn)
     dump(job / "request.json", req)
+    emit(stage="snapshot")
     rows = []
     failures = []
     seeds = set()
@@ -1157,6 +1219,7 @@ def run(request_path, output):
         while pending or (not stop and len(rows) < count):
             while not stop and len(pending) < min(limit, count - len(rows), budget.remaining):
                 attempt += 1
+                emit(stage="trial", attempt=attempt)
                 pending[pool.submit(trial, attempt)] = attempt
             done, _ = wait(pending, return_when=FIRST_COMPLETED)
             for work in sorted(done, key=pending.get):
@@ -1202,7 +1265,8 @@ def run(request_path, output):
                         entry["retained"] = bool(entry["retention_reasons"])
                     publish(job, row)
                     if row["retained"]:
-                        candidates[number] = retention.Candidate(job, number)
+                        candidates[number] = (retention.Candidate(job, number, arena_name=row["arena_name"])
+                                              if "arena_name" in row else retention.Candidate(job, number))
                     if final:
                         for kept in chosen:
                             candidates[kept].verify()
@@ -1220,6 +1284,9 @@ def run(request_path, output):
                         candidates.pop(stale).release()
                 note = f"，已排除 {len(failures)} 次" if failures else ""
                 emit(message=f"已通过 {len(rows)} / {count} 场{note}", result=row, summary=summary, **update)
+    if req["mode"] == "auto" and (req.get("record_inventory") is True or req.get("compress_replays") is True):
+        from . import arena_storage
+        arena_storage.finalize(job, rows, req.get("compress_replays") is True, checkpoint)
     if stop:
         raise BatchStopped(f"已通过 {len(rows)} / {count} 场，已排除 {len(failures)} 次。{stop}")
     emit(message="已完成", done=True, job=str(job), attempts=attempt, excluded=len(failures))
@@ -1230,15 +1297,25 @@ def open_save(job, name, engine=None):
     # A downloaded or moved job's request.json may point to an arbitrary program.
     engine = engine or config.game_executable()
     settings, row = test_library.find(job, name, playable=True)
-    files, mods = desktop_backup.viewer_files(job, row, settings)
     viewer = Path(tempfile.mkdtemp(prefix="viewer-", dir=job))
     run = viewer / "run"
     run.mkdir()
-    for filename, source in files.items():
-        kind = "maps" if source.parent.parent.name == "maps" else "savedgames"
-        target = viewer / kind / name / filename
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+    name = desktop_backup.arena_name(row)
+    if row.get("pack_sha256"):
+        from . import arena_storage
+        archive = test_library._path(job, "replays", row["game"] + ".zip")
+        files = arena_storage.unpack(archive, row["pack_sha256"], viewer, row, settings)
+        mods = desktop_backup._mod_files(job, settings["mods"], files["ftherlnd"])
+        if name != row["game"]:
+            for kind in ("savedgames", "maps"):
+                (viewer / kind / row["game"]).rename(viewer / kind / name)
+    else:
+        files, mods = desktop_backup.viewer_files(job, row, settings)
+        for filename, source in files.items():
+            kind = "maps" if source.parent.parent.name == "maps" else "savedgames"
+            target = viewer / kind / name / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
     for relative, source in mods.items():
         target = viewer / "mods" / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1256,7 +1333,7 @@ def open_save(job, name, engine=None):
             if process.poll() is not None:
                 raise ValueError(f"游戏启动失败，详见 {run}")
             if log_path.is_file() and f"playturn: {name}" in log_path.read_text(encoding="utf-8", errors="replace"):
-                return
+                return process
             time.sleep(.3)
         raise ValueError(f"游戏没有确认载入，详见 {run}")
     except (OSError, ValueError):

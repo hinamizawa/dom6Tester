@@ -1,0 +1,24 @@
+#studio { width: min(1120px, 96vw); max-height: 90vh; overflow: auto; }
+#studio[open] { display: flex; flex-direction: column; gap: .7rem; }
+#studio h2 { margin: 0 auto 0 0; }
+#studio h3 { margin: .6rem 0 .2rem; font-size: 1rem; }
+#studio .bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+#studio > p { margin: 0; color: var(--accent); max-height: 5rem; overflow: auto; }
+#studio small, #studio-storage small { display: block; color: var(--muted); }
+#studio select { max-width: 15rem; }
+#studio-count { width: 5.5em; }
+#studio article { border: 1px solid var(--line); border-inline-start: 4px solid var(--accent); border-radius: .3rem; padding: .7rem; margin-bottom: .4rem; }
+#studio article small { margin: .4rem 0 0; }
+#studio summary, #studio-storage summary { cursor: pointer; font-weight: bold; }
+#studio-storage .check { display: block; margin-block: .4rem; }
+#studio label { overflow-wrap: anywhere; }
+#studio .studio-tree { overflow: auto; min-height: 8rem; padding-inline-end: .45rem; }
+#studio .studio-tree > details { border-top: 1px solid var(--line); padding: .65rem; }
+#studio .studio-batch { padding: .35rem 0 .35rem .7rem; border-inline-start: 2px solid var(--line); }
+#studio .studio-batch small { margin-inline-start: auto; }
+#studio .studio-log { max-height: 8rem; overflow: auto; margin-block: 0; }
+#studio .studio-log:empty { display: none; }
+@media (max-height: 560px) {
+  #studio[open] { display: block; }
+  #studio .studio-tree { overflow: visible; }
+}

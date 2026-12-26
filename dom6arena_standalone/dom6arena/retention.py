@@ -103,8 +103,9 @@ class Candidate:
     current worker's generated pair of directories can enter this inventory.
     """
 
-    def __init__(self, job: Path, attempt: int):
+    def __init__(self, job: Path, attempt: int, *, arena_name=None):
         self.name = f"{job.name}_{attempt:03d}"
+        self.arena_name = arena_name or self.name
         self.save = job / "savedgames" / self.name
         self.maps = job / "maps" / self.name
         self.files = self._snapshot()
@@ -112,7 +113,7 @@ class Candidate:
     def _snapshot(self):
         files = {}
         turns = 0
-        expected = bytes(b ^ 79 for b in self.name.encode("ascii") + b"\0")
+        expected = bytes(b ^ 79 for b in self.arena_name.encode("ascii") + b"\0")
         for folder, kind in ((self.save, "save"), (self.maps, "map")):
             if folder.resolve(strict=True) != folder:
                 raise ValueError("候选存档路径不在本批目录内")
@@ -123,7 +124,7 @@ class Candidate:
                         raise ValueError(f"回合文件不属于当前测试局：{path}")
                     turns += 1
                 files[path] = hashlib.sha256(data).digest()
-        if turns != 2 or self.save / "ftherlnd" not in files or self.maps / f"{self.name}.map" not in files:
+        if turns != 2 or self.save / "ftherlnd" not in files or self.maps / f"{self.arena_name}.map" not in files:
             raise ValueError(f"候选存档不完整：{self.name}")
         return files
 
@@ -131,14 +132,18 @@ class Candidate:
         if self.files != self._snapshot():
             raise ValueError(f"候选存档有变化，已保留现场：{self.name}")
 
-    def release(self):
+    def release(self, approved=None):
         self.verify()
+        selected = self.files.keys() if approved is None else approved
+        if not selected <= self.files.keys():
+            raise ValueError("待清理的文件与清单不符")
         # No recursive deletion. An unexpected new file survives even if it
         # appeared after verification, and a nonempty directory fails closed.
-        for path in self.files:
+        for path in selected:
             path.unlink()
-        self.save.rmdir()
-        self.maps.rmdir()
+        for folder in (self.save, self.maps):
+            if approved is None or not any(folder.iterdir()):
+                folder.rmdir()
 
 
 def release_worker(job: Path, work: Path):

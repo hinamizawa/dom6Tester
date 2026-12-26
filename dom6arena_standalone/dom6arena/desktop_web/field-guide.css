@@ -1,0 +1,79 @@
+.guide-home { padding: 7px max(3vw, calc((100vw - 1530px)/2)); background: var(--paper); border-bottom: 1px solid var(--line); }
+.guide-nav strong { margin-right: auto; font: 600 16px var(--title); overflow-wrap: anywhere; }
+.guide-nav button, .guide-home .bar button { font-size: 13px; }
+.guide-browser { padding: 10px 0; }
+.guide-browser input { width: min(100%, 310px); }
+.guide-games { padding-top: 8px; }
+.guide-games button { text-align: left; border-left: 3px solid var(--gold); overflow-wrap: anywhere; }
+.guide-games small { display: block; }
+.guide-sky { display: flex; flex-wrap: wrap; gap: 18px; padding: 12px; align-items: center; justify-content: space-evenly;
+  margin-top: 10px; background: radial-gradient(ellipse at 25% 50%,#24435c,#15202d); color: #ecdfbc; border-radius: 6px; }
+.guide-sky canvas { max-width: 100%; }
+.guide-sky canvas:last-child { cursor: crosshair; }
+.guide-sky small { color: #c0ced3; }
+.guide-sky-tools { display: grid; gap: 10px; }
+.guide-sky button { color: #e3f0ee; border-color: #6d8591; background: #162937; }
+.guide-sky button:hover, .guide-sky button[aria-pressed=true] { background: #70582c; border-color: #dbc08b; }
+.guide-nav button[aria-pressed=true], .guide-results button[aria-pressed=true] { border-left: 4px solid var(--gold); color: var(--accent); font-weight: 600; }
+.guide-dialog { width: min(1080px, calc(100% - 24px)); max-height: 94vh; padding: 16px; color: var(--ink); background: var(--paper); }
+.guide-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
+.guide-dialog header button { margin-left: auto; }
+.guide-dialog header h2, .guide-sheet h3, .guide-dialog p { margin: 0; }
+.guide-dialog p { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.guide-dialog summary { cursor: pointer; color: var(--accent); }
+.guide-dialog > details[open] { max-height: 14vh; overflow: auto; flex: none; }
+.guide-dialog input[type=search] { min-width: 100px; width: min(245px,100%); flex: 1 1 175px; }
+.guide-dialog select { max-width: 200px; }
+.guide-dialog input[type=number] { width: 7em; }
+.guide-dialog [role=alert] { color: #974430; }
+.guide-dialog [role=alert]:empty { display: none; }
+.guide-filters label { display: inline-flex; flex-direction: column; font-size: 13px; min-width: 0; gap: 3px; margin: 0; }
+.guide-filters input[type=checkbox] { min-height: 24px; }
+.guide-columns { display: grid; grid-template-columns: minmax(260px, .82fr) minmax(310px, 1.18fr);
+  gap: 12px; min-height: 240px; height: 63vh; max-height: 690px; }
+.guide-results, .guide-sheet { min-width: 0; border: 1px solid var(--line); overflow: auto; overscroll-behavior: contain; }
+.guide-sheet { padding: 14px; background: var(--paper); display: flex; align-items: start; flex-direction: column; gap: 12px; }
+.guide-sheet > * { width: 100%; flex-shrink: 0; }
+.guide-sheet h3 { font-size: 21px; }
+.guide-results button { display: block; width: 100%; min-height: 50px; padding: 8px 12px; border: none; border-bottom: 1px solid var(--line);
+  border-radius: 0; text-align: left; overflow-wrap: anywhere; }
+.guide-results small, .guide-results strong { display: block; }
+.guide-results .guide-portrait { float: left; margin-right: 9px; }
+.guide-grid { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  gap: 6px 10px; padding: 10px 0; font-size: 14px; overflow-wrap: anywhere; }
+.guide-grid dt { color: var(--muted); }
+.guide-grid dt[title] { cursor: help; text-decoration: underline dotted; }
+.guide-grid dd { margin: 0; text-align: right; font-weight: bold; font-variant-numeric: tabular-nums; }
+.guide-sheet details .guide-grid { grid-template-columns: 1fr 1fr; }
+button.guide-link { display: inline-flex; align-items: center; justify-content: center; gap: 4px; color: var(--accent); padding: 2px 5px;
+  background: transparent; border: 1px solid transparent; font-size: 13px; flex: none; max-width: 100%; overflow-wrap: anywhere; }
+.guide-portrait { height: 33px; width: 36px; object-fit: contain; image-rendering: pixelated; vertical-align: middle; }
+.guide-sheet h3 .guide-portrait { width: 60px; height: 64px; }
+.guide-portrait:not([hidden]) + .guide-fallback { display: none; }
+.guide-peek { position: fixed; z-index: 800; background: #162c27; color: #fff4d2; padding: 10px 14px; border: 1px solid #b4a279;
+  border-radius: 5px; max-width: min(320px,calc(100vw - 12px)); white-space: pre-line; text-align: left; pointer-events: none; }
+.guide-group { padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--gold); }
+.guide-group .bar input { margin-left: auto; }
+.guide-group .bar:first-child .guide-link { font-weight: bold; }
+.guide-group label { display: flex; align-items: center; gap: 5px; }
+.guide-skipped .bar:not(:first-child) { opacity: .68; }
+#gear-slots .guide-gear { min-width: 0; display: flex; align-items: center; }
+#gear-slots .guide-gear label { flex: 1; }
+#roster-list.compact .guide-link { display: none; }
+body.guide-dark { --ink: #f2ebd5; --muted: #c1c7be; --line: #53675e; --page: #111e1b; --paper: #1d302b;
+  --accent: #8fd9c5; background: var(--page); color-scheme: dark; }
+.guide-dark :is(.top,.panel-heading,.map-info,fieldset,.army,.results,.loss-table,th,dialog,.configuration,.map-area,
+  #roster-list,#roster-list .roster-leader,#gear-slots,#batch-summary,#campaigns,.battle-script) {
+  color: var(--ink); background: var(--paper); border-color: var(--line); }
+.guide-dark :is(button,select,input:not([type=radio]),textarea) { color: var(--ink); background-color: #283d36; border-color: #5b7166; }
+.guide-dark :is(button:hover:not(:disabled),button.primary,#roster-list > div:hover) { background: #335b50; color: #fff9df; }
+.guide-dark :is(#add-player,#add-enemy,.guide-dialog [role=alert]) { color: #ffdf9d; }
+@media (max-width: 740px) {
+  .guide-dialog[open] { display: block; padding: 10px; }
+  .guide-dialog > * { margin-bottom: 8px; }
+  .guide-dialog > small { display: block; }
+  .guide-columns { grid-template-columns: 1fr; grid-template-rows: 24vh 48vh; height: auto; max-height: none; }
+  .guide-grid { grid-template-columns: 1fr auto; }
+  .guide-filters label { max-width: 150px; }
+  .guide-filters select { max-width: 100%; }
+}

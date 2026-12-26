@@ -99,11 +99,20 @@ def national_slots(row, settings):
     return {row["player"], slot}
 
 
+def arena_name(row):
+    """A reused world keeps its embedded map and game names across trials."""
+    game = row.get("arena_name", row["game"])
+    if (not isinstance(game, str) or not _TRIAL.fullmatch(game)
+            or not isinstance(row["game"], str) or not _TRIAL.fullmatch(row["game"])):
+        raise ValueError("测试世界编号无效")
+    return game
+
+
 def _save_files(job, row, settings):
-    game = row["game"]
-    source = job / "savedgames" / game
+    game = arena_name(row)
+    source = job / "savedgames" / row["game"]
     saves = _flat(source, "save")
-    maps = _flat(job / "maps" / game, "map")
+    maps = _flat(job / "maps" / row["game"], "map")
     world = (source / "ftherlnd").read_bytes()
     token = _encoded(game)
     if (not world.startswith(research.TURN_MAGIC) or not world.startswith(token, 38)

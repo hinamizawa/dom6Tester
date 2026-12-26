@@ -74,7 +74,13 @@ const reuseBatch = (() => {
     } else if (kind === "observed") {
       pick.title = "当前已知 · " + source.nations[nation] + " (可能不全)";
     } else if (kind === "scout") {
-      pick.title = "侦察估计 · " + source.nations[nation];
+      if (saved.formation) {
+        // Restore the complete draft before checking the roster fingerprint.
+        pick.formation = structuredClone(saved.formation);
+        pick.title = saved.title || "推测独立军 · " + saved.formation.base;
+      } else {
+        pick.title = "侦察估计 · " + source.nations[nation];
+      }
     }
     // Original order-based fingerprints were checked against the stored
     // hashes by the server. The archived turn gets a new, order-free roster.

@@ -2792,7 +2792,7 @@ def _vcr_unit_type(raw: bytes, uid: int, lo: int, hi: int,
         prov = struct.unpack_from('<H', raw, q + 36)[0]
         nat = struct.unpack_from('<H', raw, q + 64)[0]
         if (typ in gamedata.units()
-                and 1 <= prov <= trn_parse.province_max()
+                and 1 <= prov <= trn_parse.province_max(raw)
                 and (nations is None or nat in nations)
                 and raw[q + 28:q + 32] == b'\xff\xff\xff\xff'):
             return typ
@@ -4792,7 +4792,21 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     # Only the Web worker has already archived and frozen its inputs. A legacy
     # source_staged JSON flag must not suppress mandatory backups on the CLI.
     config.set_game_dir(cfg.get('game_dir'))
-    read_turn = cache(Path.read_bytes if staged else runner.read_turn)
+    source_read = Path.read_bytes if staged else runner.read_turn
+    # Bind the first read of every national view to its own map. This also
+    # covers explicit reports and additional, staged historical views.
+    maps = {}
+    trn_parse.set_map_provinces(())
+
+    @cache
+    def read_turn(path):
+        raw = source_read(path)
+        directory = Path(path).parent
+        if directory not in maps:
+            maps[directory] = trn_parse.map_provinces(directory)
+        trn_parse.bind_source(raw, maps[directory])
+        return raw
+
     sources = [] if staged else _archive_source_trns(cfg, read_turn)
     if not _apply_side_picks(cfg, read_turn):
         if not _apply_side_battles(cfg, read_turn):
@@ -4835,23 +4849,6 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         from . import equipment
         equipment.configure(path for mod in mods if not _arena_managed_mod(mod)
                             for path in installed.get(Path(mod).name, ()))
-    # Province ids are bounded by the source map, not by a guess: a 300
-    # province cut hides every unit of a big map (sanguosha.map, 841
-    # provinces, army at 556) while no bound at all lets the byte-step scan
-    # pick up garbage.  Must happen before any .trn/.2h is read.  A
-    # cross-save build reads two maps, so the bound is the union of both:
-    # every real id of either save stays below it, and the wider range only
-    # changes what the scan *accepts* -- every copied record is still
-    # filtered by the configured provinces and nation.
-    province_map = trn_parse.map_provinces(save_dir)
-    if enemy_dir is not None and enemy_dir != save_dir:
-        enemy_map = trn_parse.map_provinces(enemy_dir)
-        # A save with no .map staged next to it gives no ids at all; then the
-        # scan keeps its default bound instead of the other save's (possibly
-        # smaller) one.
-        province_map = (province_map | enemy_map
-                        if province_map and enemy_map else set())
-    trn_parse.set_map_provinces(province_map)
     # The source nation is player.nation (0 = autodetect from the save);
     # its id selects the nation's own files via file_name_base.
     explicit = int(player_cfg.get('nation') or arena.get('own_nation') or 0)
@@ -4898,6 +4895,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             notice('命令与当前回合不匹配, 已改用回合初记录.')
     else:
         h2_raw = _local_orders(trn_path, trn_raw)
+    trn_parse.bind_source(h2_raw, maps[trn_path.parent])
     src_raw = trn_raw
 
     # Battle reports are picked interactively ONCE per province, over the
@@ -6751,6 +6749,7 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
     from collections import Counter
     tries = attempts
     preparation_retries = []
+    retried_additions = False
     indepstr = 0
     last_count = -1
     for attempt in range(1, tries + 1):
@@ -6844,15 +6843,22 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         if not failure and staged:
             failure = _staging_battle(log, result)
             if not failure:
-                failure = battle_roster.preparation_error(
+                failure, added_only = battle_roster.preparation_change(
                     (save / 'ftherlnd').read_bytes(), result, result['battle_rosters'])
                 if failure:
                     corrections = battle_roster.reserve_recruits(save, raw, result, cfg)
                     if corrections:
                         result.setdefault('warnings', []).extend(corrections)
-                        failure = battle_roster.preparation_error(
+                        failure, added_only = battle_roster.preparation_change(
                             (save / 'ftherlnd').read_bytes(), result, result['battle_rosters'])
-                    if failure:
+                    if failure and added_only and not retried_additions and attempt < tries:
+                        # A random event may add a commander and an entire
+                        # squad. Never delete those linked records in place.
+                        # Rebuild once before battle, then accept a repeat
+                        # with a warning (some effects fire every month).
+                        retried_additions = True
+                        failure += '. 准备回合出现额外增援, 重新生成一次.'
+                    elif failure:
                         result.setdefault('warnings', []).append(f'{failure}. 按实际可用单位继续, 不覆盖身份改变的记录.')
                         failure = None
         if failure:

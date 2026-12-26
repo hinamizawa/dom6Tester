@@ -84,13 +84,31 @@ const Workbench = (() => {
     if (adjustments.length) pick.adjustments = adjustments;
     return reset;
   }
+  const overrides = new Set();
+  const fieldNames = {...scales, terrain:"地形", pd:"省防", poptype:"人口类型",
+    dominion:"神域", "field-nation":"神域国家"};
+  function drawOverrides() {
+    const box = id("field-overrides");
+    box.hidden = !overrides.size;
+    box.replaceChildren(element("small","手动值 · 点击恢复自动"));
+    for (const k of Object.keys(fieldNames)) {
+      const keys = k === "dominion" ? ["dominion-side","dominion-candles"] : [k];
+      for (const name of keys) id(name).classList.toggle("overridden",overrides.has(k));
+      if (overrides.has(k)) box.append(button(fieldNames[k]+" ×", () => {
+        overrides.delete(k);
+        drawOverrides();
+        reread();
+      }));
+    }
+  }
   function setField(settings) {
     const conditions = settings.conditions ?? {};
     terrainOption(settings.terrain);
-    id("terrain").value = settings.terrain || "plains";
-    for (const k of [...Object.keys(scales), "poptype"]) id(k).value = conditions[k] ?? "";
-    id("pd").value = settings.pd ?? 0;
-    setDominion(settings.dominion ?? 0);
+    if (!overrides.has("terrain")) id("terrain").value = settings.terrain || "plains";
+    for (const k of [...Object.keys(scales), "poptype"]) if (!overrides.has(k)) id(k).value = conditions[k] ?? "";
+    if (!overrides.has("pd")) id("pd").value = settings.pd ?? 0;
+    if (!overrides.has("dominion")) setDominion(settings.dominion ?? 0);
+    if (overrides.has("field-nation")) return;
     const nation = conditions.dominion_nation;
     if (nation && ![...id("field-nation").options].some(o => o.value === String(nation))) {
       id("field-nation").add(new Option("#"+nation, nation));
@@ -142,13 +160,18 @@ const Workbench = (() => {
     const names = Object.assign({}, ...loadedTurns().map(source => source.nations));
     options(id("field-nation"), [["","使用下方归属"], ...Object.entries(names)
       .filter(([n]) => Number(n) >= 5).map(([n,name]) => [n, name + " #" + n])]);
-    id("field-nation").value = names[home] ? home : "";
+    if (home && !names[home] && (mode === "manual" || overrides.has("field-nation"))) {
+      id("field-nation").add(new Option("#"+home,home));
+    }
+    id("field-nation").value = home;
     if (mode === "manual") return manual();
     const index = selected ? sources.findIndex(s => s.reference === selected) : -1;
     if (index >= 0) id("field-source").value = String(index);
     readField();
   }
   function restore(settings) {
+    overrides.clear();
+    drawOverrides();
     manual();
     setField(settings);
     fallback = Boolean(settings.orders_hash || settings.recheck_orders);
@@ -170,30 +193,96 @@ const Workbench = (() => {
     for (const s of sides) body[s].gear_hp = id(s+"-gear-hp").checked;
     if (fallback && turns.player.archive || orderPicks().some(p=>p.turnStartFallback)) body.turn_start_warning = true;
   }
-  for (const k of ["pd","terrain","dominion-side","dominion-candles","field-nation","poptype",...Object.keys(scales)]) {
-    id(k).addEventListener("input", manual);
+  function pin(k) {
+    if (id("field-source").value === "manual") return;
+    overrides.add(k);
+    drawOverrides();
   }
-  id("pd-presets").addEventListener("click", manual);
+  for (const k of ["pd","terrain","dominion-side","dominion-candles","field-nation","poptype",...Object.keys(scales)]) {
+    id(k).addEventListener("input", () => pin(k.startsWith("dominion-") ? "dominion" : k));
+  }
+  id("pd-presets").addEventListener("click", e => { if (e.target.closest("button")) pin("pd"); });
+  on(id("neutral-scales"),"click",()=>{
+    for (const k of Object.keys(scales)) { id(k).value=0; pin(k); }
+  });
   id("field-nation").addEventListener("change", () => {
-    if (id("field-nation").value && !battleOptions.dominion()) setDominion(1);
+    if (id("field-nation").value && !battleOptions.dominion()) { setDominion(1); pin("dominion"); }
   });
   for (const k of ["dominion-side","dominion-candles"]) id(k).addEventListener("change", () => {
-    if (k === "dominion-side") id("field-nation").value = "";
+    if (k === "dominion-side") { id("field-nation").value = ""; pin("field-nation"); }
   });
   function reread() { readField(); refreshArmies(); }
-  on(id("field-source"), "change", reread);
+  on(id("field-source"), "change", () => {
+    if (id("field-source").value === "manual") { overrides.clear(); drawOverrides(); }
+    reread();
+  });
   on(id("field-apply"), "click", () => {
+    overrides.clear();
+    drawOverrides();
     if (id("field-source").value === "manual") id("field-source").value = "auto";
     reread();
   });
 
-  function resetUndo() { undo.length = 0; id("formation-undo").disabled = true; }
+  let draft;
+  function resetUndo() {
+    undo.length = 0;
+    draft = structuredClone(selections);
+    id("formation-undo").disabled = true;
+  }
+  function previewPicks(side) { return selectedPicks(side,draft[side]); }
+  function formationList(locations) {
+    const node = id("formation-list"), select = element("select");
+    select.setAttribute("aria-label","定位指挥官");
+    options(select, locations.flatMap((g,i)=>g.marks.filter(m=>m.kind==="commander")
+      .map(m=>[i,g.label+" · "+m.name+" · 省 "+m.province])), "定位指挥官");
+    on(select,"change",()=>{ if (select.value!=="") { id("formation-choice").selectedIndex=Number(select.value); paintFormation(); } });
+    const loose = element("details"), label = element("summary");
+    loose.append(label);
+    let count = 0;
+    for (const side of sides) {
+      const picks = draft[side];
+      const known = rosterSelection(picks,picks[0]).known;
+      for (const [index,pick] of picks.entries()) {
+        const marks = locations.flatMap(g=>g.marks).filter(m=>m.side===side && m.pick===index);
+        const excluded = new Set(pick.excluded);
+        for (const unit of pick.units) {
+          const group = unit.uid != null && known.get(Strategy.identity(unit));
+          if (excluded.has(unit.key) || group && (group.winner!==pick || group.excluded)) continue;
+          if (marks.some(m=>unit.commander ? m.kind==="commander" && m.key===unit.key :
+            m.kind==="squad" && m.squad===unit.squad)) continue;
+          const row = element("div",armies[side].label+" · 省 "+pick.province+" · "+(unit.commander||unit.name)+" "+unit.key);
+          row.append(button("移除", () => {
+            const selection = rosterSelection(picks,pick);
+            undo.push([side,structuredClone(picks)]);
+            selection.rows.find(r=>r.unit===unit).group.excluded=true;
+            selection.apply();
+            id("formation-undo").disabled=false;
+            return openFormation();
+          }));
+          loose.append(row);
+          count++;
+        }
+      }
+    }
+    label.textContent = "无已知站位 · "+count+" 人 · 勾选仍参战";
+    loose.hidden=!count;
+    node.replaceChildren(select,loose);
+  }
+  on(id("formation-apply"), "click", () => {
+    if (!draft || running) return;
+    if (undo.length) {
+      for (const side of sides) selections[side] = draft[side];
+      refreshArmies();
+    }
+    id("formation-dialog").close();
+  });
+  id("formation-dialog").addEventListener("close", () => { draft = null; undo.length = 0; });
   function editMark(row, mark) {
-    const picks = selections[mark.side], pick = picks[mark.pick];
+    const picks = draft[mark.side], pick = picks[mark.pick];
     if (!pick) return;
     const selection = rosterSelection(picks, pick);
     const members = selection.rows.filter(({unit,group}) => group.winner === pick && !group.excluded &&
-      (mark.kind === "commander" ? unit.key === mark.key : !unit.commander && unit.squad === mark.squad));
+      (mark.kind !== "squad" ? unit.key === mark.key : !unit.commander && unit.squad === mark.squad));
     if (!members.length) return;
     async function remove(targets) {
       if (running || !picks.includes(pick)) return;
@@ -201,11 +290,20 @@ const Workbench = (() => {
       for (const t of targets) t.group.excluded = true;
       selection.apply();
       id("formation-undo").disabled = false;
-      refreshArmies();
       await openFormation();
     }
-    row.append(button(mark.kind === "commander" ? "移除指挥官" : "移除小队", () => remove(members)));
-    if (mark.kind !== "commander") {
+    if (mark.kind === "commander") {
+      const unit = members[0].unit;
+      const inventory = pick.adjustments?.find(a=>a.key===unit.key)?.items ?? unit.equipment?.items ?? [];
+      const catalog = pickInfo(pick)?.catalog ?? [];
+      const items = inventory.filter(Boolean).map(n=>catalog.find(it=>it.id===n)?.name || "#"+n);
+      const gems = (unit.gems||[]).flatMap((n,i)=>n ? ["FAWESDNGB"[i]+n] : []);
+      const paths = (unit.paths||[]).flatMap((n,i)=>n ? ["FAWESDNGBH"[i]+n] : []);
+      if (items.length || gems.length || paths.length) row.append(element("small",
+        [paths.join(" "),items.join("、"),gems.length ? "宝石与血奴 "+gems.join(" ") : ""].filter(Boolean).join(" · ")));
+    }
+    row.append(button(mark.kind === "commander" ? "移除指挥官" : mark.kind === "squad" ? "移除小队" : "移除士兵", () => remove(members)));
+    if (mark.kind === "squad") {
       const select = element("select");
       select.setAttribute("aria-label","选择士兵");
       options(select, members.map(({unit},i) => [i,unit.name+" · "+unit.key]));
@@ -215,9 +313,8 @@ const Workbench = (() => {
   on(id("formation-undo"),"click",async () => {
     if (!undo.length || running) return;
     const [side, picks] = undo.pop();
-    selections[side] = picks;
+    draft[side] = picks;
     id("formation-undo").disabled = !undo.length;
-    refreshArmies();
     await openFormation();
   });
 
@@ -310,7 +407,7 @@ const Workbench = (() => {
     id("design-dialog").showModal();
   }
   on(id("designs"),"click",designs);
-  return {refresh, apply, restore, terrainOption, preferred, sameReport, keepChanges, editMark, resetUndo,
+  return {refresh, apply, restore, terrainOption, preferred, sameReport, keepChanges, editMark, resetUndo, previewPicks, formationList,
     queued:()=>queue, stop:()=>{ cancelled = true; }};
 })();
 window.workbench = Workbench;

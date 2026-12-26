@@ -177,10 +177,95 @@ def battle_history(root, key):
         raise ValueError("查看战报需要校验通过的格式 641 国家回合")
     if any(header[k] != entry.get(k) for k in ("campaign", "turn", "nation")):
         raise ValueError("档案说明与回合不符，请核对原文件")
-    reports, skipped = trn_parse.archived_battles(raw)
+    reports, skipped = trn_parse.archived_battles(raw, offsets=True)
     sides = {r[side] for r in reports for side in ("attacker", "defender")}
     names = {n: nation.name for n, nation in gamedata.nations().items() if n in sides}
+    from . import resource_ledger
+    resource_ledger.annotate(raw, reports, header["nation"])
     return dict(reports=reports, skipped=skipped, nations=names)
+
+
+def _same_branch(first, second):
+    """A shared campaign name alone does not establish a shared world."""
+    if any(first.get(k) != second.get(k) for k in ("campaign", "version")):
+        return False
+    def dependencies(entry):
+        return ([(p["first"], p["last"], p["map"][0], p["image"][0]) for p in entry["planes"]],
+                [m["id"] for m in entry["mods"]])
+    return (first.get("status") == second.get("status") == "ready"
+            and first.get("planes") and dependencies(first) == dependencies(second))
+
+
+def _summary(raw):
+    from . import turn_intel
+    sites = turn_intel.observations(raw)
+    try:
+        record = research.find_turn_research(raw)
+    except ValueError:
+        return dict(sites=sites)
+    return dict(sites=sites, profile=dict(source="turn", levels=dict(zip(research.ALIASES, record.levels)),
+                                         queue=record.queue, points=dict(zip(research.ALIASES, record.points))))
+
+
+def intelligence(root, key):
+    """Research and replay leads up to the selected revision, never saved orders."""
+    from . import turn_intel
+    active, path = _record(root, key)
+    raw = _verified_bytes(path, key)
+    header = _header(raw, path, key)
+    if (header["version"] != 641 or header["status"] == "damaged"
+            or any(header[k] != active.get(k) for k in ("campaign", "turn", "nation"))):
+        raise ValueError("档案记录与视角不符")
+    with _index(root) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS intel_v1 (id TEXT PRIMARY KEY, data TEXT)")
+        rows = db.execute("SELECT turns.id, turns.data, intel_v1.data FROM turns "
+                          "LEFT JOIN intel_v1 ON turns.id=intel_v1.id").fetchall()
+    profiles, revisions, warnings, updates = [], {}, [], []
+    for digest, text, cached in rows:
+        try:
+            entry = json.loads(text)
+            if digest != key:
+                if (entry.get("campaign") != active["campaign"] or not entry.get("turn")
+                        or entry["turn"] >= active["turn"] or not _same_branch(active, entry)):
+                    continue
+                entry, older_path = _record(root, digest)
+                if not 0 < entry["turn"] < active["turn"] or not _same_branch(active, entry):
+                    continue
+                data = _verified_bytes(older_path, digest)
+                check = _header(data, older_path, digest)
+                if (check["status"] == "damaged" or any(check[k] != entry.get(k)
+                                                        for k in ("campaign", "turn", "nation"))):
+                    raise ValueError("档案说明与内容不符")
+            else:
+                data, entry = raw, active
+            if cached is None:
+                content = _summary(data)
+                updates.append((digest, json.dumps(content, ensure_ascii=False)))
+            else:
+                content = json.loads(cached)
+            if "profile" in content and digest != key:
+                profiles.append(dict(turn=entry["turn"], nation=entry["nation"], turn_hash=digest,
+                                     profile=dict(content["profile"], file=entry["filename"], sha256=digest)))
+            if entry["nation"] == active["nation"]:
+                revisions.setdefault(entry["turn"], []).append((digest, content["sites"]))
+        except (ValueError, OSError, KeyError, TypeError, IndexError, struct.error):
+            warnings.append(f"{digest[:8]} 历史记录无法验证")
+    if updates:
+        with _index(root) as db:
+            db.executemany("INSERT OR REPLACE INTO intel_v1 VALUES (?,?)", updates)
+    reports, ids = [], set()
+    for turn, branches in sorted(revisions.items()):
+        if len(branches) > 1:
+            warnings.append(f"T{turn} 同一视角有多个版本，地点历史未合并")
+            continue
+        digest, rows = branches[0]
+        for province, _, sites in rows:
+            reports.append(dict(turn=turn, province=province, turn_hash=digest, sites=sites))
+            ids.update(sites)
+    metadata = turn_intel.site_data()
+    return dict(profiles=profiles, reports=reports, warnings=warnings,
+                site_data={s: metadata[s] for s in ids if s in metadata})
+
 
 
 def _save(conn, root, entry):

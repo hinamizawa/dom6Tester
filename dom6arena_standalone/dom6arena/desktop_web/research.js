@@ -195,7 +195,7 @@ researchDialog.innerHTML = `
       <option value="2">标准 (首级 50)</option>
       <option value="3">困难 (首级 100)</option>
       <option value="4">极难 (首级 200)</option>
-    </select></label>
+    </select><small id="difficulty-source"></small></label>
     <input type="search" id="research-search" aria-label="搜索国家或编号" placeholder="搜索国家或编号" autocomplete="off">
     <div class="bar" id="research-shortcuts"></div>
   </div>
@@ -240,11 +240,56 @@ const researchOrder = {key: "nation", descending: false};
 const difficulty = id("research-difficulty");
 let researchSource, researchFocus, researchRows, schoolStats;
 
+const difficultyChoices = new WeakMap();
+let researchRequest = 0;
+function queueText(profile, queue = profile?.queue) {
+  if (!profile) return "—";
+  if (profile.queue_conflict) return "记录冲突";
+  if (!Array.isArray(queue)) return "未知";
+  if (!queue.length) return "空队列";
+  const levels = {...profile.levels};
+  return queue.map(key => schools[key] + (++levels[key])).join(" → ");
+}
+
+function researchQueue(row) {
+  const cell = element("td"), profile = row.profile;
+  cell.className = "research-queue";
+  const next = queueText(profile);
+  const pending = row.nation === researchSource.nation && researchSource === turns.player &&
+    !researchSource.archive ? researchSource.pendingQueue : null;
+  cell.append(element("div", (Array.isArray(pending?.queue) ? "回合初 · " : "") + next));
+  if (Array.isArray(pending?.queue)) {
+    const current = queueText(profile, pending.queue);
+    cell.append(element("small", current === next ? "命令未改变队列" : "命令 · " + current));
+    cell.title = "命令 " + pending.digest.slice(0, 10);
+  } else if (pending?.stale || pending?.unknown) cell.append(element("small", "命令无法核实"));
+  return cell;
+}
+
+async function researchExtras(source) {
+  const request = ++researchRequest;
+  delete source.pendingQueue;
+  const pending = source === turns.player && !source.archive && !libraryResearch.length ?
+    api("pending-queue", null, {id:source.id}).catch(() => ({unknown:true})) : null;
+  const [archive, queue] = await Promise.all([globalThis.TurnIntel?.history(source), pending]);
+  if (request !== researchRequest || source !== researchSource || !researchDialog.open) return;
+  source.pendingQueue = queue;
+  source.archiveProfiles = archive?.profiles ?? [];
+  if (archive?.warnings?.length) id("research-error").textContent = archive.warnings.join(" · ");
+  const top = id("research-scroll").scrollTop;
+  drawResearchRows(false);
+  id("research-scroll").scrollTop = top;
+  selectResearch(researchFocus);
+}
+
 function openResearch(nation, source = info) {
   const sources = researchSources();
   if (!sources.length) return;
   const next = sources.find(t => t.source.id === source?.id)?.source ?? sources[0].source;
-  if (!researchDialog.open || researchSource?.signature?.campaign !== next.signature?.campaign) difficulty.value = "";
+  const auto = Number.isInteger(next.difficulty);
+  difficulty.value = difficultyChoices.get(next) ?? (auto ? String(next.difficulty) : "");
+  id("difficulty-source").textContent = difficultyChoices.has(next) ? "手动选择" : auto ? "回合设置" : "未识别";
+  researchExtras(next);
   researchSource = next;
   options(id("research-turn"), sources.map(t => [t.source.id, t.label]));
   id("research-turn").value = researchSource.id;
@@ -291,6 +336,7 @@ function makeResearchColumns() {
     th.append(button);
     id("research-columns").append(th);
   }
+  id("research-columns").append(element("th", "科研队列 · 下一项在前"));
   const historyHead = id("research-history").querySelector("thead tr");
   for (const heading of ["来源", ...Object.values(schools), "等级和"]) historyHead.append(element("th", heading));
   historyHead.append(element("th", "七系新增"), element("th", "点 / 回合"));
@@ -333,7 +379,7 @@ function drawResearchRows(locate) {
       td.append(cell);
       tr.append(td);
     }
-    tr.append(element("td", row.sum ?? "—"));
+    tr.append(element("td", row.sum ?? "—"), researchQueue(row));
     rows.append(tr);
   }
   highlightResearch();
@@ -387,7 +433,15 @@ function selectResearch(nation, reset = false) {
   if (rival.selectedIndex < 0) rival.value = defaultChoice;
   if (rival.selectedIndex < 0) rival.selectedIndex = 0;
   drawComparison();
-  drawResearchHistory(entries, row);
+  const history = entries.slice(), seen = new Set(entries.map(t => t.source.turn_hash));
+  for (const old of researchSource.archiveProfiles ?? []) {
+    if (old.nation !== nation || old.turn >= researchSource.turn || seen.has(old.turn_hash)) continue;
+    seen.add(old.turn_hash);
+    history.push({label:"档案 · T" + old.turn + " · " + old.turn_hash.slice(0, 7),
+      source:{...old, research_conflicts:[], participants:[], nations:researchSource.nations,
+              research:{[nation]:old.profile}}});
+  }
+  drawResearchHistory(history, row);
 }
 
 function drawComparison() {
@@ -527,7 +581,11 @@ researchDialog.addEventListener("close", () => {
 });
 id("research-turn").onchange = event => openResearch(researchFocus, researchSources().find(t => t.source.id === event.target.value)?.source);
 id("research-rival").onchange = drawComparison;
-difficulty.onchange = () => selectResearch(researchFocus);
+difficulty.onchange = () => {
+  difficultyChoices.set(researchSource, difficulty.value);
+  id("difficulty-source").textContent = "手动选择";
+  selectResearch(researchFocus);
+};
 id("research-search").oninput = () => drawResearchRows(false);
 id("research-search").onkeydown = event => {
   if (event.key === "Enter") id("research-rows").querySelector("button")?.click();

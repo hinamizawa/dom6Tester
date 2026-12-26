@@ -61,8 +61,12 @@ updateLayers();
 on(layerMenu, "change", event => {
   updateLayers();
   if (!plane) return;
-  if (event.target.id === "layer-selected") paintPlane();
-  if (event.target.id === "layer-flags") refreshLegend();
+  if (["layer-relief", "layer-grain"].includes(event.target.id)) {
+    Atlas.prepare(plane);
+    paintPlane();
+    if (province != null) id("province").textContent = describeProvince(province);
+  }
+  if (["layer-flags", "layer-relief", "layer-grain"].includes(event.target.id)) refreshLegend();
   render();
 });
 document.addEventListener("pointerdown", event => {
@@ -90,7 +94,10 @@ function provinceAt(x, y) {
 
 function describeProvince(num) {
   const p = info.provinces[num] ?? {}, types = plane.anchors[num - plane.first][2];
-  const terrain = types.map(kind => plane.terrain[kind][0]).join("、");
+  const concealed = (p.hidden || !info.provinces[num]) && types[0] !== "wall";
+  const terrain = concealed && !layers.relief ? "未探索" :
+    ((concealed ? "原始地形 · " : "") + (concealed ? types : p.terrain?.split("+") ?? types)
+      .map(kind => plane.terrain[kind]?.[0] ?? kind).join("、"));
   const owner = p.owner != null ? nationLabel(p.owner) : unknownOwner[0];
   return `${num} ${p.name ?? ""} · ${terrain}` + (types[0] === "wall" ? "" : " · " + owner);
 }
@@ -107,6 +114,7 @@ function showIntel(x, y) {
     mapTip.dataset.province = num;
     const p = info.provinces[num] ?? {};
     mapTip.replaceChildren(element("strong", describeProvince(num)));
+    globalThis.TurnIntel?.tooltip(mapTip, p, num);
     if (p.own_units) mapTip.append(element("div", `${nationLabel(info.nation)} · 现有军队 ${p.own_units}`));
     for (const [owner, count] of Object.entries(p.observed ?? {})) {
       mapTip.append(element("div", `${nationLabel(Number(owner))} · 当前已知 ${count} (可能不全)`));

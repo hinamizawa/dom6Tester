@@ -198,9 +198,9 @@ function pruneMissingSources() {
 }
 
 // The backend reconstructs rosters from verified sources, so submit only the selection.
-function selectedPicks(key) {
+function selectedPicks(key, picks = selections[key]) {
   const god = armies[key].pretender.selected;
-  return selections[key].map(({units, ...pick}) => {
+  return picks.map(({units, ...pick}) => {
     // An independently selected god takes precedence over a source filter.
     // Keep the underlying filter intact if the user later unticks the god.
     if (god) {
@@ -354,14 +354,16 @@ async function readTurn(key, inspected = null) {
 }
 
 async function fetchPlane(turn, index) {
-  const bytes = await api("plane", {id: turn, index});
+  const bytes = await api("plane", {id: turn, index, relief: 1});
   const length = new DataView(bytes).getUint32(0, true);
   const metadata = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 4, length)));
   const source = new DataView(bytes, 4 + length);
   const pixels = new Uint16Array(metadata.width * metadata.height);
-  if (source.byteLength !== pixels.length * 2) throw new Error("地图像素数据不完整");
+  if (source.byteLength !== pixels.length * (metadata.relief ? 4 : 2)) throw new Error("地图像素数据不完整");
   for (let i = 0; i < pixels.length; i++) pixels[i] = source.getUint16(i * 2, true);
-  return {...metadata, pixels};
+  const heights = new Int16Array(pixels.length);
+  if (metadata.relief) for (let i = 0; i < pixels.length; i++) heights[i] = source.getInt16(pixels.byteLength + i * 2, true);
+  return {...metadata, pixels, heights};
 }
 
 async function readPlane({prepared} = {}) {
@@ -379,6 +381,7 @@ async function readPlane({prepared} = {}) {
   if (request !== planeLoad || info?.id !== turn) return;
   plane = map;
   plane.flags = flagAnchors(plane);
+  Atlas.prepare(plane);
   id("empty").hidden = true;
   id("fit").disabled = false;
   id("province-id").disabled = id("locate").disabled = false;
@@ -400,7 +403,8 @@ function countryColors(provinces) {
   const used = new Set([...countryPalette, unknownOwner[1], ...Object.values(selectionColors)]);
   let index = 0;
   return new Map(owners.map((owner, i) => {
-    let color = countryPalette[i];
+    const palette = info?.flag_colors?.[owner]?.color;
+    let color = palette ? "#" + palette.map(n => n.toString(16).padStart(2, "0")).join("") : countryPalette[i];
     if (!color) {
       do {
         const hue = Math.round(index * 137.508) % 360;
@@ -456,7 +460,12 @@ function flagAnchors(map) {
 function refreshLegend() {
   const legend = id("map-legend");
   legend.replaceChildren();
-  const terrainOnPlane = new Set(plane.anchors.map(([, , types]) => types[0]));
+  const terrainOnPlane = new Set(plane.anchors.map(([, , types], i) => {
+    const p = info.provinces[plane.first + i];
+    if (types[0] === "wall") return "wall";
+    if (!p || p.hidden) return layers.relief ? types[0] : "fog";
+    return p.terrain?.split("+") ?? types;
+  }).flat());
   let entries;
   if (paintByOwner()) {
     const owners = new Set();
@@ -469,12 +478,14 @@ function refreshLegend() {
     if (terrainOnPlane.has("wall")) entries.push(plane.terrain.wall);
   } else {
     entries = Object.entries(plane.terrain).filter(([kind]) => terrainOnPlane.has(kind))
-      .map(([, entry]) => entry);
+      .map(([kind, [label, color]]) => [label, color ?? "#538fa3", null, kind]);
   }
-  for (const [label, color, owner] of entries) {
+  if (terrainOnPlane.has("fog")) entries.push(["未探索", "#313e42"]);
+  for (const [label, color, owner, kind] of entries) {
     const item = element("li"), swatch = element("span");
     swatch.className = "map-swatch";
     swatch.style.backgroundColor = color;
+    if (kind && layers.grain) swatch.dataset.terrain = kind;
     item.append(swatch);
     const flag = layers.flags && nationFlag(owner);
     if (flag) item.append(flag);
@@ -508,38 +519,7 @@ function paintPlane() {
   if (!plane) return;
   image.width = plane.width;
   image.height = plane.height;
-  const paint = imageContext.createImageData(plane.width, plane.height);
-  const selected = selectedProvinces();
-  const byOwner = paintByOwner();
-  const colors = [rgb("#26343b")], walls = [false], outlines = [null];
-  for (const [index, [, , types]] of plane.anchors.entries()) {
-    const global = plane.first + index;
-    const kind = types[0], wall = kind === "wall";
-    walls.push(wall);
-    colors.push(rgb(byOwner && !wall ? ownerColors.get(ownerAt(global)) ?? unknownOwner[1] :
-      plane.terrain[kind][1]));
-    outlines.push(selected.get(global)?.map(side => rgb(selectionColors[side])));
-  }
-  const pixels = plane.pixels, width = plane.width, bytes = paint.data;
-  const border = rgb("#48555b");
-  for (let i = 0; i < pixels.length; i++) {
-    const p = pixels[i], x = i % width;
-    // At a seam, compare the opposite edge of the same plane.
-    const left = pixels[x >= 2 ? i - 2 : i + width - 2];
-    const above = pixels[i >= width * 2 ? i - width * 2 : i + pixels.length - width * 2];
-    const edge = p && ((left !== p && !(walls[p] && walls[left])) ||
-      (above !== p && !(walls[p] && walls[above])));
-    const outline = outlines[p];
-    const selectedEdge = outline && (edge || pixels[x + 2 < width ? i + 2 : i + 2 - width] !== p ||
-      pixels[(i + width * 2) % pixels.length] !== p);
-    const color = selectedEdge ? outline[Math.floor((x + Math.floor(i / width)) / 8) % outline.length] :
-      edge ? border : (colors[p] ?? colors[0]);
-    bytes[4 * i] = color[0];
-    bytes[4 * i + 1] = color[1];
-    bytes[4 * i + 2] = color[2];
-    bytes[4 * i + 3] = 255;
-  }
-  imageContext.putImageData(paint, 0, 0);
+  Atlas.paint(plane, imageContext, paintByOwner());
   plane.pattern = context.createPattern(image, "repeat");
 }
 
@@ -554,6 +534,7 @@ function fit() {
 
 function render() {
   mapTip.hidden = true;
+  Atlas.visible(Boolean(plane));
   const w = canvas.clientWidth, h = canvas.clientHeight, ratio = window.devicePixelRatio || 1;
   canvas.width = Math.round(w * ratio);
   canvas.height = Math.round(h * ratio);
@@ -568,6 +549,8 @@ function render() {
   context.scale(view.scale, view.scale);
   context.fillStyle = plane.pattern;
   context.fillRect(-view.x / view.scale, -view.y / view.scale, w / view.scale, h / view.scale);
+  const markers = selectedProvinces();
+  Atlas.highlight(markers,w,h);
   context.restore();
   const stepX = plane.width * view.scale, stepY = plane.height * view.scale;
   function copies(ax, ay, draw) {
@@ -577,7 +560,7 @@ function render() {
       for (let x = startX; x < w + 32; x += stepX) draw(x, y);
     }
   }
-  if (paintByOwner() && layers.flags) {
+  if (paintByOwner() && layers.flags && !layers.banners) {
     const drawn = [];
     for (const [nation, [ax, ay]] of plane.flags) {
       const icon = nationFlag(nation);
@@ -597,20 +580,38 @@ function render() {
   context.font = "600 12px system-ui";
   context.textAlign = "center";
   context.textBaseline = "middle";
-  const markers = selectedProvinces();
   for (let i = 0; i < plane.anchors.length; i++) {
     const global = plane.first + i;
     const anchor = plane.anchors[i];
     const sides = markers.get(global);
-    const wall = anchor[2][0] === "wall";
-    const numbered = global === province || sides || (layers.ids && view.scale >= .47 && !wall);
+    const wall = plane.land[i].types[0] === "wall";
+    const numbered = global === province || sides || (layers.ids && view.scale >= .43 && !wall);
     copies(anchor[0] + .5, anchor[1] + .5, (x, y) => {
-      if (!wall) drawForces(x, y + (numbered ? 18 : 0), global);
+      if (!wall) {
+        drawForces(x, y + (numbered ? 18 : 0), global);
+        globalThis.TurnIntel?.marker(x, y, global, numbered);
+      }
       if (!numbered) return;
       const label = String(global);
+      if (!sides && global !== province) {
+        context.lineJoin="round";
+        context.lineWidth=3;
+        context.strokeStyle="#16211ed9";
+        context.strokeText(label,x,y);
+        context.fillStyle="#fff7dc";
+        context.fillText(label,x,y);
+        return;
+      }
       const width = context.measureText(label).width + 8;
-      context.fillStyle = "#172429";
-      context.fillRect(x - width / 2, y - 8, width, 16);
+      context.fillStyle = global===province ? "#62381a" : "#172429";
+      context.beginPath();
+      context.roundRect(x-width/2,y-9,width,18,5);
+      context.fill();
+      if (global===province) {
+        context.lineWidth=1.6;
+        context.strokeStyle="#ffe19c";
+        context.stroke();
+      }
       if (sides) {
         for (const [index, side] of sides.entries()) {
           context.fillStyle = selectionColors[side];
@@ -634,6 +635,7 @@ function side() {
 
 function refreshProvince() {
   choices = [];
+  globalThis.TurnIntel?.refresh();
   if (province === null || !info || !plane) {
     id("province").textContent = "点选地图上的省份";
     options(id("pick"), [], "请先点选省份");
@@ -668,6 +670,7 @@ function refreshProvince() {
         choices.push({ kind: "scout", province, nation, copy: "scout", title: `侦察估计 · ${count} · ${assumed}` });
       }
     }
+    globalThis.TurnIntel?.merge(choices);
     options(id("pick"), choices.map((pick, i) => [i, pick.title]), choices.length ? undefined : "没有可用部队记录");
   }
   id("pick").disabled = !choices.length;
@@ -678,6 +681,7 @@ let addingPick = false;
 function refreshPhase() {
   const choice = choices[Number(id("pick").value)];
   id("phase").disabled = choice?.kind !== "battle";
+  globalThis.TurnIntel?.sourceBadge(choice);
   for (const key of ["player", "enemy"]) {
     const button = id("add-" + key);
     const independent = key === "player" && choice?.nation === 0;
@@ -787,20 +791,26 @@ function refreshArmies() {
   id("refresh-orders").disabled = refreshingOrders || running || !turns.player || turns.player.archive ||
     turns.player.map_error != null || (!orderPicks().length && !armies.player.pretender.selected);
   id("start").disabled = running || refreshingOrders || !ready || !battleOptions.hasForce("player") || !battleOptions.hasForce("enemy");
-  if (plane) paintPlane();
   render();
 }
 
-async function addPick(key) {
-  let source = info, picks = selections[key];
-  let choice = choices[Number(id("pick").value)];
-  if (!choice || addingPick || id("add-" + key).disabled) return;
+async function addPick(key, candidate = null, source = info, phase = id("phase").value) {
+  const picks = selections[key];
+  let choice = candidate ?? choices[Number(id("pick").value)];
+  if (!choice || addingPick || (!candidate && id("add-" + key).disabled)) return;
+  const explicit = Boolean(candidate || choice.viewId);
+  if (choice.viewId) {
+    source = loadedTurns().find(t => t.id === choice.viewId);
+    choice = {...choice};
+    delete choice.viewId;
+  }
+  if (!source || !turns[key] || turns[key].map_error) throw new Error("请先载入该方主回合和地图。");
+  if (key === "player" && choice.nation === 0) throw new Error("独立军可加入敌方");
   if (armies[key].pretender.selected && Number(armies[key].nation.value) !== choice.nation) {
     throw new Error("所选部队与已加入的神明不属于同一国家，请先取消神明参战");
   }
   if (selections[key].some(p => p.nation !== choice.nation)) throw new Error("同一方的部队须来自同一国家");
-  const phase = id("phase").value;
-  if (choice.kind === "battle") {
+  if (!explicit && choice.kind === "battle") {
     addingPick = true;
     try { ({source, choice} = await Workbench.preferred(source, choice, key)); }
     finally { addingPick = false; }
@@ -810,8 +820,8 @@ async function addPick(key) {
     Workbench.sameReport(p, choice) && p.turn === source.turn && p.phase === phase :
     p.province === choice.province && p.kind === choice.kind &&
     (choice.kind === "scout" || p.sourceId === source.id));
-  if (previous && (previous.sourceId === source.id || choice.kind === "own" ||
-      (choice.kind === "battle" && source.nation !== choice.nation))) {
+  if (previous && !choice.formation && (previous.sourceId === source.id || choice.kind === "own" ||
+      (!explicit && choice.kind === "battle" && source.nation !== choice.nation))) {
     status("已合并同一来源, 现有筛选保持不变。");
     return;
   }
@@ -836,7 +846,8 @@ async function addPick(key) {
     pick.excluded = units.filter(u => u.uid != null && excluded.has(Strategy.identity(u))).map(u => u.key);
     let reset = 0;
     if (previous) {
-      reset = Workbench.keepChanges(previous, pick);
+      const preserve = choice.formation ? {...previous, units:previous.units.filter(u => u.uid != null)} : previous;
+      reset = Workbench.keepChanges(preserve, pick);
       picks.splice(picks.indexOf(previous), 1, pick);
     } else picks.push(pick);
     status((previous ? "同一来源只计一次, 已切换视角或日期, 请复核筛选。 " : "") +
@@ -877,7 +888,7 @@ canvas.addEventListener("pointermove", event => {
 canvas.addEventListener("pointerup", event => {
   if (pointer && !pointer.moved && plane) {
     const target = provinceAt(event.offsetX, event.offsetY);
-    if (target) {
+    if (target && plane.anchors[target-plane.first][2][0] !== "wall") {
       province = target;
       refreshProvince();
       render();
@@ -889,12 +900,7 @@ canvas.addEventListener("pointercancel", () => { pointer = null; });
 canvas.addEventListener("wheel", event => {
   if (!plane) return;
   event.preventDefault();
-  const target = Math.max(.05, Math.min(4, view.scale * (event.deltaY > 0 ? .86 : 1.16)));
-  const ratio = target / view.scale;
-  view.x = event.offsetX - (event.offsetX - view.x) * ratio;
-  view.y = event.offsetY - (event.offsetY - view.y) * ratio;
-  view.scale = target;
-  render();
+  Atlas.zoom(event.deltaY > 0 ? .86 : 1.16, event.offsetX, event.offsetY);
 }, { passive: false });
 
 function request() {
@@ -932,6 +938,7 @@ function request() {
   body.dominion = battleOptions.dominion();
   body.enemy.assumptions = assumptions;
   Workbench.apply(body);
+  globalThis.Studio?.options(body);
   return body;
 }
 
@@ -978,7 +985,7 @@ function drawResults(rows, nations, itemNames, batch = "") {
       tr.cells[result.enemy === 0 ? 4 : 3].append(element("small",
         `撤退另损 ${extra.units} / ${extra.commanders}` + (extra.mount_bodies ? ` · 坐骑 ${extra.mount_bodies}` : "")));
     }
-    const hasDetails = result.sides && result.available_detail !== false;
+    const hasDetails = result.sides && (result.available_detail !== false || result.retained);
     if (result.warnings?.length) {
       tr.cells[1].append(element("small", "有警告"));
       warned++;
@@ -997,7 +1004,7 @@ function drawResults(rows, nations, itemNames, batch = "") {
     const actions = element("div");
     actions.className = "result-actions";
     if (hasDetails) {
-      const details = element("button", "战斗详情");
+      const details = element("button", result.available_detail === false ? "从回放读取详情" : "战斗详情");
       on(details, "click", () => showBattle(result, nations, index + 1, itemNames, batch));
       actions.append(details);
     } else if (result.available_log) {
@@ -1295,7 +1302,10 @@ async function run() {
   try {
     status(body.mode === "auto" ? "正在核对进攻方编队…" : "正在启动测试…");
     const submission = { ...sourceIds(), request: body, output: paths.output };
-    await api("run", null, submission);
+    SessionLog.begin();
+    try { await api("run", null, submission); }
+    catch (error) { SessionLog.failed(); throw error; }
+    SessionLog.started();
     id("run-settings").textContent = settings;
     id("cancel").disabled = false;
     id("batch-summary").hidden = true;
@@ -1305,6 +1315,7 @@ async function run() {
     drawResults([], nations, itemNames);
     while (!done) {
       const next = await api("progress", { offset });
+      if (next.events.length || next.done) SessionLog.refresh();
       offset = next.offset;
       done = next.done;
       let summary;
@@ -1517,9 +1528,10 @@ id("province-search").addEventListener("submit", async event => {
       await readPlane();
     }
     if (info?.id !== turn || !plane || Number(id("planes").value) !== index) return;
-    const [x, y] = plane.anchors[target - plane.first];
+    const [x, y, terrain] = plane.anchors[target - plane.first];
+    if (terrain[0] === "wall") return status("该编号对应地下岩壁, 无可选省份。");
     province = target;
-    view.scale = Math.max(view.scale, .55);
+    view.scale = Math.max(view.scale, .8);
     view.x = canvas.clientWidth / 2 - (x + .5) * view.scale;
     view.y = canvas.clientHeight / 2 - (y + .5) * view.scale;
     refreshProvince();
@@ -1621,7 +1633,8 @@ on(id("apply-paths"), "click", async () => {
   pathStatus("");
   try {
     const previousGame = id("game").value;
-    const saved = await api("settings", null, { ...next, preferred: pickedGame || previousGame });
+    const saved = await api("settings", null, { ...next, preferred: pickedGame || previousGame,
+      close_tabs: id("close-tabs").checked ? "on" : "off" });
     const selected = Object.fromEntries(pathKeys.map(key => [key, saved[key]]));
     if (selected.root !== paths.root || selected.engine !== paths.engine || selected.library !== paths.library ||
         saved.preferred !== previousGame) {
@@ -1643,15 +1656,19 @@ on(id("quit"), "click", async () => {
 });
 
 document.addEventListener("DOMContentLoaded", () => api("settings").then(settings => {
+  id("close-tabs").checked = settings.close_tabs === "on";
   const defaults = settings.web_defaults ?? {};
   if (defaults.retention) id("retention").value = defaults.retention;
   id("capture-journal").checked = defaults.journal === true;
+  id("keep-opening").checked = defaults.keep_opening === true;
+  id("compress-replays").checked = defaults.compress_replays === true;
+  Studio.applyDefaults(defaults);
   id("field-source").value = defaults.battlefield ?? "auto";
   for (const s of ["player","enemy"]) for (const k of ["xp","health","hero"])
     id(s+"-"+k).checked = defaults[s]?.[k] !== false;
   for (const s of ["player","enemy"]) id(s+"-gear-hp").checked = defaults[s]?.gear_hp === true;
   retentionHint();
-  new ResizeObserver(() => plane ? fit() : render()).observe(id("viewport"));
+  new ResizeObserver(Atlas.resize).observe(id("viewport"));
   document.documentElement.classList.toggle("local-forest", Boolean(settings.forest));
   flagNations = new Set(settings.flags);
   paths = Object.fromEntries(pathKeys.map(key => [key, settings[key]]));

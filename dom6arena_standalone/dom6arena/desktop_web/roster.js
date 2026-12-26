@@ -144,6 +144,7 @@ function editRoster(side, pick) {
   }
   function stats(unit) {
     const parts = [], health = unit.health;
+    if (unit.mercenary) parts.push("雇佣兵");
     if (health) parts.push(`HP ${health.hp}`, `XP ${health.xp}`, ...health.conditions);
     if (health?.stars != null) parts.push(`${health.stars} 星 · 普通统率估计 ${health.leadership}`);
     if (unit.paths) {
@@ -249,6 +250,7 @@ function editRoster(side, pick) {
         battleScript(unit.script, pick.turn));
       line.append(identity);
     } else line.append(choice);
+    if (window.FieldGuide) line.prepend(FieldGuide.link("unit", unit.id, unit.name, true));
     if (locked) line.append(element("strong", "已单独加入神明"));
     else if (group.records > 1) {
       const owner = group.winner;
@@ -267,6 +269,7 @@ function editRoster(side, pick) {
       });
       line.append(button);
     }
+    if (unit.uid != null && group.winner === pick) line.append(Metrics.star(side,pick,unit));
     if (!locked && unit.commander && group.winner === pick) {
       if (unit.equipment && unit.uid != null) {
         const edit = element("button");
@@ -285,6 +288,9 @@ function editRoster(side, pick) {
           filter(page, list.scrollTop);
         });
         line.append(edit);
+      } else if (pick.formation && unit.equipment) {
+        const fixed = carried(unit);
+        line.append(element("small", fixed.length ? "固定装备 · " + fixed.join(" / ") : "无固定装备"));
       } else line.append(element("small", "装备未知"));
     }
     return line;
@@ -303,6 +309,7 @@ function editRoster(side, pick) {
     label.append(element("small", `${scope} · 兵种 ${unit.id}`));
     choice.append(checkbox, label);
     line.append(choice);
+    if (window.FieldGuide) line.prepend(FieldGuide.link("unit", unit.id, unit.name, true));
     const duplicates = members.filter(row => row.group.records > 1).length;
     if (duplicates) line.append(element("strong", group.winner === pick ?
       `重复 ${duplicates} · 采用此处` : "采用其他来源"));
@@ -363,6 +370,9 @@ function editRoster(side, pick) {
       if (role.value === "idle" && (!unit.idle || independent(row) || group.winner !== pick)) return false;
       if (role.value === "conditions" && !unit.health?.conditions.length) return false;
       if (role.value === "gems" && !unit.gems?.some(Boolean)) return false;
+      if (role.value === "mercenary" && !unit.mercenary) return false;
+      if (role.value === "equipment" && !carried(unit).length) return false;
+      if (role.value === "supplies" && !carried(unit).length && !unit.gems?.some(Boolean)) return false;
       if (role.value === "loose" && !unassigned(row)) return false;
       if (role.value === "edited" && !adjustments.has(unit.key)) return false;
       if ((role.value === "commander" && !unit.commander) || (role.value === "troop" && unit.commander)) return false;
@@ -401,6 +411,17 @@ function editRoster(side, pick) {
   bind(id("roster-next"), "click", () => { page++; showPage(); });
   bind(id("roster-include"), "click", () => change(matches, false));
   bind(id("roster-exclude"), "click", () => change(matches, true));
+  const idle = rows.filter(row => row.unit.idle && row.unit.commander && row.group.winner === pick && !independent(row));
+  id("roster-idle").disabled = !idle.length;
+  bind(id("roster-idle"), "click", () => {
+    for (const row of idle) row.group.excluded = true;
+    refilter();
+  });
+  bind(id("roster-compact"), "click", event => {
+    const compact = list.classList.toggle("compact");
+    event.currentTarget.setAttribute("aria-pressed", compact);
+    event.currentTarget.textContent = compact ? "详细显示" : "紧凑显示";
+  });
   bind(id("roster-only"), "click", () => {
     const kept = new Set(matches);
     for (const row of rows) if (!independent(row)) row.group.excluded = !kept.has(row);

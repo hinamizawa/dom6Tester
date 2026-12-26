@@ -64,7 +64,10 @@ def groups(library, data):
             raise ValueError("需要组名以及已核对的来源身份")
         folder.mkdir(exist_ok=True)
         with (folder / (secrets.token_hex(12) + ".json")).open("x", encoding="utf8") as handle:
-            json.dump(dict(name=name, members=members), handle, ensure_ascii=False)
+            group = dict(name=name, members=members)
+            if isinstance(data.get("spell"), str) and data["spell"].strip():
+                group["spell"] = data["spell"].strip()[:160]
+            json.dump(group, handle, ensure_ascii=False)
     items = []
     for path in folder.glob("*.json"):
         if not path.is_symlink() and re.fullmatch("[a-f0-9]{24}", path.stem):

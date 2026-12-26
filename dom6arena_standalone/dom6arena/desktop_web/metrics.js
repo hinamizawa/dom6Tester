@@ -267,13 +267,37 @@ const Metrics = (() => {
     const found = t.casts?.some(c=>!spell || c.name.toLowerCase().includes(spell));
     return found ? true : t.casts_known ? false : null;
   }
-  function conditional(rows,chosen,event,spell) {
+  function interval(wins,n) {
+    if (!n || wins<0 || wins>n) return null;
+    const z = 1.95996398454, p=wins/n, d=1+z*z/n;
+    const c=(p+z*z/(2*n))/d, h=z*Math.sqrt(p*(1-p)/n+z*z/(4*n*n))/d;
+    return [wins===0 ? 0 : c-h, wins===n ? 1 : c+h];
+  }
+  function economy(rows) {
+    if (!rows.length) return null;
+    let left=0,right=0;
+    for (const row of rows) {
+      const a=row.sides?.[row.player]?.gold_loss,b=row.sides?.[row.enemy]?.gold_loss;
+      if (![a,b].every(Number.isFinite)) return null;
+      left+=a; right+=b;
+    }
+    return {net:(right-left)/rows.length,ratio:left ? right/left : null};
+  }
+  function both(a,b) {
+    if (a===false || b===false) return false;
+    return a===true && b===true ? true : null;
+  }
+  function conditional(rows,chosen,event,spell,second="") {
     const bins=[[],[],[]], seen=new Set();
     const observations = [...chosen].map(a=>new Map(a.trials.map(t=>[t.game,t])));
     for (const row of rows) {
       if (!row.sides || !validNation(row.winner) || !Number.isInteger(row.seed) || seen.has(row.seed)) continue;
       seen.add(row.seed);
-      const flags=observations.map(map=>map.get(row.game)).map(t=>t?.seed===row.seed?happened(t,event,spell):null);
+      const flags=observations.map(map=>map.get(row.game)).map(t=>{
+        if (t?.seed!==row.seed) return null;
+        const first=happened(t,event,spell);
+        return second ? both(first,happened(t,second,spell)) : first;
+      });
       bins[flags.includes(true)?0:flags.length && flags.every(x=>x===false)?1:2].push(row);
     }
     return bins.map((entries,i)=>{
@@ -286,20 +310,76 @@ const Metrics = (() => {
         ...["player","enemy"].flatMap(s=>["lost_units","lost_commanders","gold_loss","unpriced_losses"].map(k=>average(s,k)))];
     });
   }
+  const stars = new Set();
+  function star(side,pick,unit) {
+    const key=actorKey({side,digest:pickInfo(pick).turn_hash,source_nation:pick.nation,
+      source_uid:unit.uid,type_id:unit.id,commander:Boolean(unit.commander)});
+    const b=button("",()=>{ if (stars.has(key)) stars.delete(key); else stars.add(key); paint(); });
+    function paint() {
+      b.textContent=stars.has(key)?"★":"☆";
+      b.setAttribute("aria-pressed",stars.has(key));
+      b.setAttribute("aria-label","追踪 "+unit.name+" #"+unit.uid);
+      b.title="本页自动选中相同回合、阵营和身份的关键单位";
+    }
+    paint();
+    return b;
+  }
+  function curve(output,rows,chosen) {
+    const counts=new Map();
+    for (const a of chosen) for (const t of a.trials) {
+      if (t.index==null || !["alive","retreated","dead"].includes(t.state)) continue;
+      const key=t.game+"/"+t.seed, v=counts.get(key)||[0,0];
+      v[0]+=Number(t.state!=="dead"); v[1]++;
+      counts.set(key,v);
+    }
+    const series=[...rows].filter(r=>validNation(r.winner)&&Number.isInteger(r.seed)).sort((a,b)=>a.attempt-b.attempt);
+    const seen=new Set(), points=[];
+    let alive=0, known=0;
+    for (const r of series) {
+      if (seen.has(r.seed)) continue;
+      seen.add(r.seed);
+      const [a,n]=counts.get(r.game+"/"+r.seed)||[0,0];
+      alive+=a; known+=n;
+      if (known) points.push([seen.size,alive/known]);
+    }
+    if (!known) return;
+    const canvas=element("canvas");
+    canvas.width=720; canvas.height=108;
+    canvas.style.cssText="display:block;width:100%;max-width:720px;background:#16342f;border-radius:5px";
+    const label="累计生还率 (含撤退) · "+pct(alive,known)+" · 已核对 "+known+" 人次 · "+seen.size+" 场";
+    canvas.setAttribute("aria-label",label);
+    const ctx=canvas.getContext("2d");
+    ctx.fillStyle="#f5edcd";ctx.font="12px sans-serif";
+    for (const n of [0,.5,1]) {
+      ctx.fillText(n*100+"%",4,100-92*n);
+      ctx.fillRect(42,97-89*n,664,0.5);
+    }
+    ctx.lineWidth=2;ctx.strokeStyle=ctx.fillStyle="#edc976";
+    ctx.beginPath();
+    for (const [x,y] of points) {
+      const px=42+663*x/seen.size, py=97-89*y;
+      ctx.lineTo(px,py);ctx.fillRect(px-1,py-1,3,3);
+    }
+    ctx.stroke();
+    output.append(element("small",label),canvas);
+  }
   function groups({actors,rows,chosen,draw,pin,filter,side,search}) {
+    for (const actor of actors) if (stars.has(actorKey(actor))) chosen.add(actor);
     const panel=element("div"), bar=control("div"), actions=control("div"), output=element("div");
     const title=element("input"), saved=select("已存追踪组",[]), spell=element("input");
     title.placeholder="追踪组名称"; spell.placeholder="法术名 (留空为任意)";
     let library=[], visible=[];
     const event=select("条件事件",[["dead","阵亡"],["fought","参战"],["cast","施法"],["script","完整脚本"],["retreated","撤退"]]);
+    const second=select("附加条件",[["","无附加条件"],["dead","且阵亡"],["fought","且参战"],["cast","且施法"],["script","且完整脚本"],["retreated","且撤退"]]);
     const update = list=>{
       visible = list;
       output.replaceChildren();
-      spell.hidden = event.value!=="cast";
+      spell.hidden = event.value!=="cast" && second.value!=="cast";
       if (!chosen.size) return;
       table(output,"任一选中单位 · "+chosen.size+" 人 · 条件分组 (平均损失, 非因果效应)",
         ["事件","场次","我方胜率",...["我方","敌方"].flatMap(s=>["总损失","指挥官","已计金币","未计价"].map(k=>s+k))],
-        conditional(rows,chosen,event.value,spell.value.trim().toLowerCase()));
+        conditional(rows,chosen,event.value,spell.value.trim().toLowerCase(),second.value));
+      curve(output,rows,chosen);
     };
     function install(items) {
       library = items;
@@ -317,23 +397,25 @@ const Metrics = (() => {
         (a===m || (m.commander ? a.source_leader===m.source_uid :
           m.source_leader!=null && a.source_leader===m.source_leader && a.source_slot===m.source_slot)))));
     }
-    bar.append(title,button("保存追踪组",async()=>install(await api("groups",null,{name:title.value,members:[...chosen].map(actorKey)}))),saved,
+    bar.append(title,button("保存追踪组",async()=>install(await api("groups",null,{name:title.value,members:[...chosen].map(actorKey),spell:spell.value}))),saved,
       button("载入组",()=>{
         const g=library[saved.value];
         if (!g) return;
+        spell.value=g.spell||"";
+        if (spell.value) event.value="cast";
         const keys = new Set(g.members);
         choose(actors.filter(a=>keys.has(actorKey(a))));
         if (chosen.size!==keys.size) output.prepend(element("p","本批仅匹配 "+chosen.size+" / "+keys.size+" 人。"));
       }));
     actions.append(button("选中筛选结果",()=>choose(visible)),button("扩展为所属小队或所率部队",expand),
-      button("清空",()=>{chosen.clear(); pin.checked=false; draw();}),event,spell,
+      button("清空",()=>{chosen.clear(); pin.checked=false; draw();}),event,second,spell,
       button("追踪 TSV",()=>exportRows("追踪",["来源","名字","试验","种子","结果","施法"],visible.flatMap(a=>
         a.trials.map(t=>[actorKey(a),a.name,t.attempt,t.seed,t.state,t.casts?.map(c=>c.name).join(", ")])))));
-    spell.oninput=event.onchange=()=>update(visible);
+    spell.oninput=event.onchange=second.onchange=()=>update(visible);
     api("groups",null,{}).then(install).catch(e=>status(e.message));
     panel.append(bar,actions,output);
     return {panel,update};
   }
-  return {validNation,resultLabel,winnerName,landLabel,outcomes,controlText,aftermathText,godText,advanced,show,damage,index,tsv,happened,conditional,groups,download,logExport};
+  return {interval,economy,actorKey,star,validNation,resultLabel,winnerName,landLabel,outcomes,controlText,aftermathText,godText,advanced,show,damage,index,tsv,happened,conditional,groups,download,logExport};
 })();
 if (typeof module !== "undefined") module.exports = Metrics;

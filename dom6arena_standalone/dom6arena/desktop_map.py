@@ -11,6 +11,7 @@ import sys
 HEADER = struct.Struct("<4I14xI")
 ANCHOR = struct.Struct("<2H2I")
 CAVE_WALL = 1 << 36
+UNKNOWN = 1 << 32
 TERRAIN = {
     "wall": (CAVE_WALL, "岩壁", "#3b424b"),
     "deep": (4 | 2048, "深海", "#31597c"),
@@ -24,6 +25,23 @@ TERRAIN = {
     "cave": (4096, "洞穴", "#8b725e"),
     "plains": (0, "平原", "#c5cfac"),
     "freshwater": (8, "淡水", None),
+}
+
+
+# Fort type -> (map frame in misc.trs, display name). Dom6's fort table
+# uses a separate illustration for the detail screen. The four map frames
+# are not upgrade levels, e.g. Wooden Fort and Palisades share frame 14.
+FORTS = {
+    1: (14, "木栅堡"), 2: (15, "堡垒"), 3: (16, "城堡"), 4: (17, "城塞"),
+    5: (14, "岩墙堡"), 6: (15, "海底堡垒"), 7: (16, "海底城堡"),
+    8: (17, "青铜与水晶城堡"), 9: (16, "海藻与珊瑚堡"), 10: (15, "荆棘堡"),
+    11: (14, "木栅城"), 12: (15, "城墙都市"), 13: (16, "设防都市"),
+    14: (17, "巨型城墙都市"), 15: (14, "巨人木栅堡"), 16: (15, "巨人堡垒"),
+    17: (16, "巨人城堡"), 18: (17, "巨人城塞"), 19: (17, "大城塞"),
+    20: (14, "冰墙堡"), 21: (15, "冰雪堡垒"), 22: (16, "冰雪城堡"),
+    23: (17, "冰雪城塞"), 24: (16, "巫师塔"), 25: (17, "力量城塞"),
+    26: (14, "半融冰堡"), 27: (14, "设防村落"), 28: (14, "木堡"),
+    29: (16, "水晶城塞"), 30: (16, "海藻堡"), 31: (16, "黄铜之城"),
 }
 
 
@@ -66,6 +84,25 @@ def battle_mask(key):
 class TerrainAnchor:
     coordinates: bytes
     mask: int
+    population: int | None = None
+
+
+def _overrides(text):
+    return {int(i): int(value) for i, value in re.findall(
+        r"^\s*#terrain[ \t]+(\d+)[ \t]+(\d+)\b", text, re.M)}
+
+
+def _populations(text):
+    """Explicit opening populations, keyed by the map plane's local numbers."""
+    populations = {}
+    current = None
+    for cmd, value in re.findall(
+            r"^[ \t]*#(setland|land|population)[ \t]+(\d{1,9})\b", text, re.I | re.M):
+        if cmd.lower() != "population":
+            current = int(value)
+        elif current and int(value) <= 327670:
+            populations[current] = int(value) // 10 * 10
+    return populations
 
 
 def terrain_anchors(image, map_path, first):
@@ -81,10 +118,11 @@ def terrain_anchors(image, map_path, first):
     if len(records) != count * ANCHOR.size:
         return {}
     # Arena copies share .d6m geometry but change #terrain in the text map.
-    overrides = {int(i): int(value) for i, value in re.findall(
-        r"^\s*#terrain[ \t]+(\d+)[ \t]+(\d+)\b", Path(map_path).read_text(encoding="latin1"), re.M)}
-    return {first + i - 1: TerrainAnchor(struct.pack("<HH", x, y), overrides.get(i, mask))
-            for i, (x, y, mask, _) in enumerate(ANCHOR.iter_unpack(records), 1)}
+    text = Path(map_path).read_text(encoding="latin1")
+    overrides, populations = _overrides(text), _populations(text)
+    return {first + i - 1: TerrainAnchor(struct.pack("<HH", x, y), overrides.get(i, lo | hi << 32),
+                                         populations.get(i))
+            for i, (x, y, lo, hi) in enumerate(ANCHOR.iter_unpack(records), 1)}
 
 
 @dataclass
@@ -94,9 +132,10 @@ class Plane:
     anchors: list
     pixels: array
     first: int
+    heights: array | None = None
 
     @classmethod
-    def read(cls, path, first, map_path=None):
+    def read(cls, path, first, map_path=None, *, relief=False):
         raw = Path(path).read_bytes()
         if len(raw) < HEADER.size:
             raise ValueError(f"{path}: 地图文件不完整")
@@ -107,28 +146,37 @@ class Plane:
             raise ValueError(f"{path}: 不支持的 .d6m 格式")
         if len(raw) != offset + size * 4 + 4 or count > 65535:
             raise ValueError(f"{path}: 地图尺寸与文件长度不一致")
-        source = memoryview(raw)[offset + size * 2:offset + size * 4]
         stride = width * 2
-        pixels = array("H")
-        # The file starts at the bottom edge. Store rows and anchors top-down.
-        for end in range(len(source), 0, -stride):
-            pixels.frombytes(source[end - stride:end])
-        if sys.byteorder != "little":
-            pixels.byteswap()
-        wall_ids = set()
-        if map_path is not None:
-            map_text = Path(map_path).read_text(encoding="latin1")
-            wall_ids = {int(local) for local, mask in
-                        re.findall(r"^\s*#terrain[ \t]+(\d+)[ \t]+(\d+)\b", map_text, re.MULTILINE)
-                        if int(mask) & CAVE_WALL}
+
+        def raster(start, kind):
+            # Both v3 rasters start at the bottom. The first is signed relief,
+            # the second is the local province number used for hit testing.
+            layer = array(kind)
+            data = memoryview(raw)[start:start + size * 2]
+            for end in range(len(data), 0, -stride):
+                layer.frombytes(data[end - stride:end])
+            if sys.byteorder != "little":
+                layer.byteswap()
+            return layer
+
+        pixels = raster(offset + size * 2, "H")
+        heights = raster(offset, "h") if relief else None
+        changes = _overrides(Path(map_path).read_text(encoding="latin1")) if map_path is not None else {}
         anchors = []
+        present = None
         records = ANCHOR.iter_unpack(memoryview(raw)[HEADER.size:offset])
-        for local, (x, file_y, terrain, _) in enumerate(records, 1):
+        for local, (x, file_y, lo, hi) in enumerate(records, 1):
             y = height - 1 - file_y
-            if local in wall_ids:
-                terrain |= CAVE_WALL
+            terrain = changes.get(local, lo | (hi << 32))
             anchors.append((x, y, terrain))
-        for local, (x, y, _) in enumerate(anchors, 1):
+        for local, (x, y, terrain) in enumerate(anchors, 1):
             if x >= width or y < 0 or pixels[y * width + x] != local:
+                # A collapsed cave wall still occupies a slot in the world's
+                # numbering. Never select a neighbour in its place.
+                if terrain & CAVE_WALL:
+                    if present is None:
+                        present = set(pixels)
+                    if local not in present:
+                        continue
                 raise ValueError(f"{path}: 省份 {local} 的锚点与 ID 图层不一致")
-        return cls(width, height, anchors, pixels, first)
+        return cls(width, height, anchors, pixels, first, heights)

@@ -13,6 +13,7 @@ from pathlib import Path
 import plistlib
 import secrets
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ import webbrowser
 from . import config, desktop_backup, roster, test_library, turn_archive
 from .desktop_backend import checked_output, compatible_sources, load
 from .desktop_process import command, start_backend
+from .session import RunLog, Tabs
 
 PROJECT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).with_name("desktop_web")
@@ -57,6 +59,11 @@ ASSETS = {
     "app.css": ("app.css", "text/css; charset=utf-8"),
 }
 PATH_FIELDS = ("root", "engine", "output")
+for filename in ("turn-intel.js", "turn-intel.css", "terrain.js", "cartography.js", "studio.js", "studio.css",
+                 "field-guide.css", "independent_rules.js", "independent_scout.js",
+                 "independent.json", "field-guide.js", "muster.js", "session.js"):
+    mime = {".css": "text/css", ".js": "text/javascript", ".json": "application/json"}
+    ASSETS[filename] = (filename, mime[Path(filename).suffix] + "; charset=utf-8")
 
 
 def entered_path(value):
@@ -150,6 +157,8 @@ def web_defaults():
     if settings.get("battlefield") in ("manual", "auto"):
         result["battlefield"] = settings["battlefield"]
     result["journal"] = settings.get("journal") is True
+    for option in ("keep_opening", "compress_replays"):
+        result[option] = settings.get(option) is True
     return result
 
 
@@ -204,6 +213,7 @@ def read_battle_log(path, stamp, expected=None):
 class Job:
     def __init__(self, request, output):
         self.events = deque()
+        self.log = RunLog()
         self.lock = Lock()
         self.directory = None
         self.done = False
@@ -233,6 +243,7 @@ class Job:
                     if event.get("job"):
                         self.directory = Path(event["job"])
                     self.events.append(event)
+                    self.log.record(event, self.directory)
         code = self.process.wait()
         try:
             self.path.unlink(missing_ok=True)
@@ -242,6 +253,7 @@ class Job:
                     self.group.close()
                 self.done = True
                 self.events.append({"exit": code, "cancelled": self.cancelled})
+                self.log.record(self.events[-1], self.directory)
 
     def snapshot(self, offset):
         with self.lock:
@@ -270,6 +282,8 @@ class DesktopServer(ThreadingHTTPServer):
         self.export_preview = None
         self.default_data = config.appdata_dir().absolute()
         self.job = None
+        self.tabs = Tabs()
+        self.viewers = []
         self.state_lock = Lock()
         self.picker_lock = Lock()
         self.settings_path = settings_path
@@ -278,7 +292,7 @@ class DesktopServer(ThreadingHTTPServer):
         output_root = (WORKSPACE / "build" / "Dom6Tester"
                        if "maxParallelBattleInstances" in local else PROJECT)
         defaults = {"root": self.default_root, "engine": default_engine(local),
-                    "library": str(turn_archive.default_root()),
+                    "library": str(turn_archive.default_root()), "close_tabs": "off",
                     "output": os.getenv("DOM6_DESKTOP_OUTPUT", str(output_root / "arena_runs")), "preferred": ""}
         try:
             stored = json.loads(load(settings_path))
@@ -287,6 +301,16 @@ class DesktopServer(ThreadingHTTPServer):
         self.paths = {key: stored[key] if isinstance(stored, dict) and isinstance(stored.get(key), str) else value
                       for key, value in defaults.items()}
         super().__init__(("127.0.0.1", 0), Handler)
+
+    def busy(self):
+        from . import studio
+        with self.state_lock:
+            self.viewers = [process for process in self.viewers if process.poll() is None]
+            return bool(self.viewers or (self.job and not self.job.done) or self.picker_lock.locked() or studio.busy(self))
+
+    def service_actions(self):
+        if self.paths.get("close_tabs") == "on" and self.tabs.ready() and not self.busy():
+            Thread(target=self.shutdown, daemon=True).start()
 
     @property
     def origin(self):
@@ -309,7 +333,7 @@ class DesktopServer(ThreadingHTTPServer):
             raise ValueError("请选择回合档案目录，原始回合必须归档")
         library = turn_archive.validate_root(entered_path(archive), saves=root, output=output, engine=engine)
         result = {"root": str(root), "engine": engine, "output": str(output), "preferred": preferred,
-                  "library": str(library)}
+                  "library": str(library), "close_tabs": "on" if values.get("close_tabs") == "on" else "off"}
         with self.state_lock:
             pending = None
             try:
@@ -367,6 +391,16 @@ def checked_picks(info, picks):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def handle(self):
+        tabs = self.server.tabs
+        with tabs.lock:
+            tabs.requests += 1
+        try:
+            super().handle()
+        finally:
+            with tabs.lock:
+                tabs.requests -= 1
+
     def load_turn(self, path, archive=False, keep=None):
         if path.suffix.lower() != ".trn" or not path.is_file():
             raise ValueError("请选择已有的 .trn 回合文件")
@@ -621,10 +655,23 @@ class Handler(BaseHTTPRequestHandler):
         if action == "battle-log":
             self.reply(logs.read_bytes(), "application/gzip", attachment=logs.name)
             return
-        detail = read_battle_detail(details, details.stat().st_mtime_ns)
+        detail = read_battle_detail(details, details.stat().st_mtime_ns) if details.is_file() else {}
         from . import combat_review, tracking
         if detail.get("battle") and not tracking.matches_trial(detail, trial):
             raise ValueError("战斗详情与本场不一致")
+        if trial.get("retained") is not False and (not detail.get("participants") or any(
+                p.get("commander") and p.get("starting") and p.get("script") is None
+                for p in detail["participants"])):
+            from . import report_recovery
+            try:
+                log = ("\n".join(read_battle_log(logs, logs.stat().st_mtime_ns, detail.get("log_sha256")))
+                       if logs.is_file() else "")
+                detail = report_recovery.recover(directory, trial, settings, detail, log)
+            except (ValueError, KeyError, IndexError, TypeError, OSError, EOFError, struct.error) as exc:
+                if not detail:
+                    raise ValueError(f"缺少战斗详情，无法从回放恢复 ({exc})") from exc
+        if not detail:
+            raise ValueError("没有可恢复的战斗详情")
         if action == "battle-journal":
             journal = combat_review.checked_journal(detail, trial)
             uid = int(args["uid"][0]) if "uid" in args else None
@@ -724,6 +771,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(test_library.describe(directory, active=directory == active))
             elif action == "library":
                 self.reply(turn_archive.catalog(self.server.library()))
+            elif action == "turn-intelligence":
+                self.reply(turn_archive.intelligence(self.server.library(), args["id"][0]))
+            elif action == "field-guide":
+                from . import field_guide
+                self.reply(field_guide.catalogue())
+            elif action == "portrait":
+                from . import field_guide
+                self.reply(field_guide.portrait(args["kind"][0], int(args["id"][0])), "image/png")
             elif action == "library-battles":
                 self.reply(turn_archive.battle_history(self.server.library(), args["id"][0]))
             elif action == "games":
@@ -747,24 +802,36 @@ class Handler(BaseHTTPRequestHandler):
 
                 _, info = self.server.turns[args["id"][0]]
                 entry = info["planes"][int(args["index"][0])]
-                plane = Plane.read(entry["image"], entry["first"], entry["map"])
-                from array import array
-                pixels = array("H", plane.pixels)
+                relief = args.get("relief") == ["1"]
+                plane = Plane.read(entry["image"], entry["first"], entry["map"], relief=relief)
+                layers = [plane.pixels]
+                if plane.heights is not None:
+                    layers.append(plane.heights)
                 if sys.byteorder != "little":
-                    pixels.byteswap()
+                    for layer in layers:
+                        layer.byteswap()
                 import struct
                 # Counts and offsets come from Plane.read, which validates every anchor.
                 header = json.dumps({"width": plane.width, "height": plane.height, "first": plane.first,
-                                     "terrain": {kind: (label, color)
+                                     "relief": relief, "terrain": {kind: (label, color)
                                                  for kind, (_, label, color) in TERRAIN.items()},
                                      "anchors": [(x, y, terrain_types(mask))
                                                  for x, y, mask in plane.anchors]}).encode()
-                self.reply(struct.pack("<I", len(header)) + header + pixels.tobytes(),
+                self.reply(b"".join([struct.pack("<I", len(header)), header, *layers]),
                            "application/octet-stream")
             elif action == "progress":
                 job = self.server.job
                 self.reply(job.snapshot(int(args.get("offset", ["0"])[0])) if job
                            else {"events": [], "offset": 0, "done": True})
+            elif action == "run-log":
+                if "batch" in args:
+                    path = self.batch(args["batch"][0], allow_active=True) / "run.log"
+                    if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
+                        raise ValueError("本批没有可用运行日志")
+                    self.reply(path.read_text(encoding="utf8").splitlines())
+                else:
+                    job = self.server.job
+                    self.reply(list(job.log.lines) if job else [])
             elif action == "tracking":
                 from . import tracking
                 self.reply(tracking.summarize(self.batch(args.get("batch", [None])[0], allow_active=True)))
@@ -788,8 +855,24 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 262144:
                 raise ValueError("请求大小无效")
             data = json.loads(self.rfile.read(size))
+            if action == "tab":
+                self.server.tabs.update(data["token"], data.get("closed") is True)
+                return self.reply({"ok": True})
             if action == "settings":
                 self.reply(self.server.apply_paths(data))
+            elif action == "pending-queue":
+                from . import research
+                with self.server.state_lock:
+                    path, info = self.server.turns[data["id"]]
+                if info["archive"]:
+                    raise ValueError("历史回合不读取当前命令")
+                self.reply(research.pending_queue(path, info["turn_hash"]))
+            elif action == "refresh-guide":
+                from . import field_guide
+                self.reply(field_guide.refresh(self.server.paths.get("engine")))
+            elif action == "studio":
+                from . import studio
+                self.reply(studio.dispatch(self, data))
             elif action == "test-note":
                 directory = self.batch(data["batch"])
                 self.server.library()  # Reject overlapping output/archive paths, including manually edited settings.
@@ -864,6 +947,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(self.preview(data))
             elif action == "run":
                 request = data["request"]
+                request.pop("_arena_plan", None)
+                request.pop("_series", None)
                 sources = self.selection(data, {side: request[side]["picks"] for side in ("player", "enemy")})
                 # Whether the selected units would march this month does not
                 # gate a hypothetical battle. The worker reports actual movers.
@@ -897,14 +982,14 @@ class Handler(BaseHTTPRequestHandler):
                         and row.get("retention_reasons") == ["候选战例"]):
                     raise ValueError("典型战例尚未选定，请等待本批结束")
                 engine = engine_file(entered_path(self.server.paths["engine"]))
-                child = subprocess.run(command("open", directory, game, "--engine", engine), cwd=PROJECT,
-                                       encoding="utf-8", errors="replace", capture_output=True, timeout=35)
-                if child.returncode:
-                    raise ValueError(child.stderr.splitlines()[-1] if child.stderr else "打开游戏失败")
+                from .desktop_backend import open_save
+                viewer = open_save(directory, game, engine)
+                with self.server.state_lock:
+                    self.server.viewers.append(viewer)
                 self.reply({"ok": True})
             elif action == "quit":
-                if self.server.job and not self.server.job.done:
-                    raise ValueError("请先完成或取消正在运行的批次")
+                if self.server.busy():
+                    raise ValueError("请先关闭测试回放、方案编辑或选择窗口，并完成或取消正在运行的批次")
                 self.reply({"ok": True})
                 Thread(target=self.server.shutdown, daemon=True).start()
             else:

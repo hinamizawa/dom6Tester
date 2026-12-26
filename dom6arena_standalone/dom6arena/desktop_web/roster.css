@@ -6,6 +6,13 @@
 #roster-scope { line-height: 1.5; color: var(--accent); }
 #roster-list { min-height: 115px; scroll-padding: 5px; overscroll-behavior: contain; }
 #roster-list > div { padding-block: 3px; }
+#roster-list.compact small, #roster-list.compact details { display: none; }
+#roster-list.compact > div { padding-block: 0; font-size: 13px; }
+#formation-list details { overflow: auto; max-height: 18vh; padding: 5px; }
+#formation-list details div { display:flex; justify-content:space-between; margin:3px; }
+#formation-detail small { display:block; }
+#field-overrides button { font-size: 12px; padding: 2px 6px; }
+.overridden { outline: 2px solid var(--gold); outline-offset: 1px; }
 #roster-list .roster-leader { background: #ecead9; border-left: 3px solid var(--gold); }
 #roster-list .roster-leader:hover { background: #e5e3d1; }
 #roster-list .roster-leader label { font-weight: 650; }
