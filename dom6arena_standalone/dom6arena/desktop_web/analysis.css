@@ -24,12 +24,16 @@
 .compare-grid th:first-child { z-index: 2; }
 .compare-grid th { white-space: normal; }
 .compare-grid .variant { background: #f8eccb; }
+.cost-comparison th, .cost-comparison td { min-width: 155px; white-space: pre-line; }
+.cost-comparison tr > :first-child { position: sticky; left: 0; background: #eee8d6; }
+.cost-comparison th:first-child { z-index: 2; }
 .analysis-tools { margin: 10px 0; }
 .analysis-tools input, .analysis-tools select { max-width: 100%; min-width: 0; }
 .analysis-tools input[type="search"] { flex: 1 1 190px; }
 .analysis-tools input[type="number"] { width: 100px; }
 #analysis-content h3, #combat-details h3 { margin-top: 13px; color: var(--accent); }
 .analysis-alert { color: #913d25; }
+#run-times { max-height: 13em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 #combat-details .analysis-scroll { max-height: 47vh; }
 .combat-log td:last-child { min-width: 260px; font: 12px/1.45 Consolas, monospace; }
 .circle-counts, #roster-circles { font-size: 12px; color: var(--accent); font-weight: 600; }

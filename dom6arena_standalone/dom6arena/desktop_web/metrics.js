@@ -8,6 +8,25 @@ const Metrics = (() => {
   }
 
   const validNation = n => Number.isInteger(n) && n >= 0 && n < 500;
+  function scoredRows(rows) {
+    const seen = new Map(), conflicts = new Set();
+    for (const row of rows) {
+      if (row.mode==="prebattle" || row.score_issue || !validNation(row.winner) ||
+          !Number.isInteger(row.seed) || row.seed<0 || row.seed>=2**32) continue;
+      const first = seen.get(row.seed);
+      if (!first) seen.set(row.seed,row);
+      else if (["player","enemy","province","winner"].some(key=>row[key]!==first[key])) conflicts.add(row.seed);
+    }
+    return [...seen.values()].filter(row=>!conflicts.has(row.seed));
+  }
+  function warningTitle(rows) {
+    if (rows[0]?.mode==="prebattle") return "战前存档已生成，有警告";
+    const warned=rows.filter(r=>r.warnings?.length);
+    const included=scoredRows(rows).filter(r=>r.warnings?.length).length;
+    return warned.length+" 场有警告，"+(included===warned.length?"已计入统计":"其中 "+included+" 场计入统计");
+  }
+  const chartReady = row => ["player","enemy"].every(side=>
+    ["gold_loss","lost_units","lost_commanders"].every(k=>Number.isFinite(row.sides?.[row[side]]?.[k])));
   function resultLabel(row) {
     if (row.mode === "prebattle") return "战前存档";
     if (!validNation(row.winner)) return "未知";
@@ -33,7 +52,7 @@ const Metrics = (() => {
     const control = {attacker:0, defender:0, third_party:0, unknown:0};
     let player = 0, enemy = 0, third = 0;
     for (const row of rows) {
-      if (!validNation(row.winner)) continue;
+      if (row.score_issue || !validNation(row.winner)) continue;
       if (row.winner === row.player) player++;
       else if (row.winner === row.enemy) enemy++;
       else third++;
@@ -142,7 +161,7 @@ const Metrics = (() => {
     const body = t.createTBody();
     for (const r of selected.slice(0,500)) {
       const tr = body.insertRow();
-      for (const x of r) tr.insertCell().textContent = value(x);
+      for (const x of r) tr.insertCell().append(x instanceof Node ? x : value(x));
     }
     root.append(element("h3",title+" · "+selected.length+(selected.length>500?" (显示前 500 行)":"")));
     if (selected.length) { box.append(t); root.append(download(title,headers,selected),box); }
@@ -156,7 +175,8 @@ const Metrics = (() => {
       if (u && u.nation === "?") u.nation = hint.nation;
     }
     const events = data.events.map(e => {
-      const src = units.get(e.a), dst = units.get(e.b), relation = CombatMetrics.direction(e,src,dst);
+      const src = units.get(e.a), dst = units.get(e.b);
+      const relation = reused.has(e.a) || reused.has(e.b) ? "unknown" : CombatMetrics.direction(e,src,dst);
       if (src) src.hp += e.hp || 0;
       return {...e,side:src?.nation??"?",relation,enemy:relation==="enemy"?e.hp:0,
         friendly:relation==="ally"?e.hp:0, uncertainDamage:relation==="unknown"?e.hp:0};
@@ -176,7 +196,7 @@ const Metrics = (() => {
     }
     return [...map.values()].sort((a,b)=>b[2]-a[2]);
   }
-  function show(root,view,data,battle,q) {
+  function show(root,view,data,battle,q,lineRef) {
     const c = control("div"), box = element("div"), group = select("分组",CombatMetrics.groups[view]??[]);
     const nations = select("来源国家",[["","双方"],...[battle.result.player,battle.result.enemy].map(n=>[n,battle.nations[n]??n]),["?","未知"]]);
     const est = element("input"), label = element("label","估计召唤归属");
@@ -210,8 +230,11 @@ const Metrics = (() => {
           groups.map(g=>[g.label,g.casts,g.prepared,g.completed,g.changed,g.interrupted,g.uncertain,m.matched?g.scriptLabel:null,
             g.scriptRate==null?null:g.scriptRate+"%",m.matched&&g.planned?g.missing:null,g.enemy,g.average,g.friendly,g.unknown,g.fatigue,
             g.checks,pct(g.passed,g.checks),g.reduced,pct(g.off,g.impacts),g.summonHp]));
-        add("脚本逐项核对",["施法者","位置","预定法术","结果","详细记录"],m.scripts.filter(u=>side(u.uid)).flatMap(u=>
-          u.orders.map(o=>[name(u.uid),o.slot,o.name,o.hit==null?"未匹配":"吻合",o.hit==null?null:o.hit+1])));
+        add("脚本逐项核对",["施法者","位置","预定法术","结果","详细记录","主机原文"],m.scripts.filter(u=>side(u.uid)).flatMap(u=>
+          u.orders.map(o=>[name(u.uid),o.slot,o.name,o.hit==null?"未匹配":o.spell?"吻合":"自由格已用",
+            o.hit==null?null:o.hit+1,o.line==null?null:lineRef(data.first+o.line-1)])));
+        add("已施放入阵法术 (同名只列一次)",["施法者","法术"],m.scripts.filter(u=>side(u.uid)&&u.roles?.length)
+          .map(u=>[name(u.uid),u.roles.join("、")]));
       } else if (view==="attempts") {
         add("施法准备",["施法者","预定","结果","实际","开始条目","结束条目"],m.attempts.filter(a=>side(a.a))
           .map(a=>[name(a.a),a.name,CombatMetrics.results[a.result],a.actual,a.i+1,a.end==null?null:a.end+1]));
@@ -257,14 +280,33 @@ const Metrics = (() => {
   }
 
   const actorKey = a=>[a.side,a.digest,a.source_nation,a.source_uid,a.type_id,Number(a.commander)].join("/");
-  function happened(t, event, spell) {
+  const predicates = [["dead","阵亡"],["fought","参战"],["cast","施法"],["script","指定格全部吻合"],
+    ["circle","施放入阵法术"],["retreated","撤退"]];
+  function groupFilter(g) {
+    return [g.event || (g.spell ? "cast" : "fought"), (g.spell || "").trim().toLowerCase(), g.second || "", g.match || "contains"];
+  }
+  function resolveGroup(actors,members) {
+    const keys=new Set(members);
+    const selected=actors.filter(a=>keys.has(actorKey(a)));
+    for (const a of selected) keys.delete(actorKey(a));
+    return {selected, missing:[...keys]};
+  }
+  function happened(t, event, spell, match="contains") {
     if (!t || t.state==="unmatched") return null;
     if (event==="fought") return t.index != null ? true : t.state==="held" ? false : null;
     if (t.index == null) return null;
     if (event==="dead") return ["alive","retreated","dead"].includes(t.state) ? t.state==="dead" : null;
     if (event==="script") return t.matches?.ordered && t.casts_known ? t.matches.matched === t.matches.ordered : null;
     if (event==="retreated") return ["alive","retreated","dead"].includes(t.state) ? t.state==="retreated" : null;
-    const found = t.casts?.some(c=>!spell || c.name.toLowerCase().includes(spell));
+    const query = (spell || "").trim().toLowerCase();
+    if (event==="cast" && match==="id" && !/^#?\d+$/.test(query)) return null;
+    const found = t.casts?.some(c=>{
+      if (event==="circle") return /^(communion|sabbath|chorus) (master|slave)$/i.test(c.name);
+      if (match==="id") return c.spell === Number(query.replace(/^#/,""));
+      if (!query) return true;
+      return match==="exact" ? c.name.toLowerCase()===query : c.name.toLowerCase().includes(query);
+    });
+    if (!found && event==="cast" && match==="id" && t.casts?.some(c=>c.spell==null)) return null;
     return found ? true : t.casts_known ? false : null;
   }
   function interval(wins,n) {
@@ -287,22 +329,20 @@ const Metrics = (() => {
     if (a===false || b===false) return false;
     return a===true && b===true ? true : null;
   }
-  function conditional(rows,chosen,event,spell,second="") {
-    const bins=[[],[],[]], seen=new Set();
+  function conditional(rows,chosen,event,spell,second="",match="contains",missing=0) {
+    const bins=[[],[],[]];
     const observations = [...chosen].map(a=>new Map(a.trials.map(t=>[t.game,t])));
-    for (const row of rows) {
-      if (!row.sides || !validNation(row.winner) || !Number.isInteger(row.seed) || seen.has(row.seed)) continue;
-      seen.add(row.seed);
+    for (const row of scoredRows(rows)) {
       const flags=observations.map(map=>map.get(row.game)).map(t=>{
         if (t?.seed!==row.seed) return null;
-        const first=happened(t,event,spell);
-        return second ? both(first,happened(t,second,spell)) : first;
+        const first=happened(t,event,spell,match);
+        return second ? both(first,happened(t,second,spell,match)) : first;
       });
-      bins[flags.includes(true)?0:flags.length && flags.every(x=>x===false)?1:2].push(row);
+      bins[flags.includes(true)?0:!missing && flags.length && flags.every(x=>x===false)?1:2].push(row);
     }
     return bins.map((entries,i)=>{
       const average = (s,k)=>{
-        const v=entries.map(r=>r.sides[r[s]]?.[k]);
+        const v=entries.map(r=>r.sides?.[r[s]]?.[k]);
         if (!v.length || !v.every(Number.isFinite)) return null;
         return +(v.reduce((a,b)=>a+b,0)/v.length).toFixed(2);
       };
@@ -332,21 +372,19 @@ const Metrics = (() => {
       v[0]+=Number(t.state!=="dead"); v[1]++;
       counts.set(key,v);
     }
-    const series=[...rows].filter(r=>validNation(r.winner)&&Number.isInteger(r.seed)).sort((a,b)=>a.attempt-b.attempt);
-    const seen=new Set(), points=[];
+    const series=scoredRows(rows).sort((a,b)=>a.attempt-b.attempt);
+    const points=[];
     let alive=0, known=0;
-    for (const r of series) {
-      if (seen.has(r.seed)) continue;
-      seen.add(r.seed);
+    for (const [i,r] of series.entries()) {
       const [a,n]=counts.get(r.game+"/"+r.seed)||[0,0];
       alive+=a; known+=n;
-      if (known) points.push([seen.size,alive/known]);
+      if (known) points.push([i+1,alive/known]);
     }
     if (!known) return;
     const canvas=element("canvas");
     canvas.width=720; canvas.height=108;
     canvas.style.cssText="display:block;width:100%;max-width:720px;background:#16342f;border-radius:5px";
-    const label="累计生还率 (含撤退) · "+pct(alive,known)+" · 已核对 "+known+" 人次 · "+seen.size+" 场";
+    const label="累计生还率 (含撤退) · "+pct(alive,known)+" · 已核对 "+known+" 人次 · "+series.length+" 场";
     canvas.setAttribute("aria-label",label);
     const ctx=canvas.getContext("2d");
     ctx.fillStyle="#f5edcd";ctx.font="12px sans-serif";
@@ -357,7 +395,7 @@ const Metrics = (() => {
     ctx.lineWidth=2;ctx.strokeStyle=ctx.fillStyle="#edc976";
     ctx.beginPath();
     for (const [x,y] of points) {
-      const px=42+663*x/seen.size, py=97-89*y;
+      const px=42+663*x/series.length, py=97-89*y;
       ctx.lineTo(px,py);ctx.fillRect(px-1,py-1,3,3);
     }
     ctx.stroke();
@@ -368,24 +406,28 @@ const Metrics = (() => {
     const panel=element("div"), bar=control("div"), actions=control("div"), output=element("div");
     const title=element("input"), saved=select("已存追踪组",[]), spell=element("input");
     title.placeholder="追踪组名称"; spell.placeholder="法术名 (留空为任意)";
-    let library=[], visible=[];
-    const event=select("条件事件",[["dead","阵亡"],["fought","参战"],["cast","施法"],["script","完整脚本"],["retreated","撤退"]]);
-    const second=select("附加条件",[["","无附加条件"],["dead","且阵亡"],["fought","且参战"],["cast","且施法"],["script","且完整脚本"],["retreated","且撤退"]]);
+    let library=[], visible=[], missing=[];
+    const event=select("条件事件",predicates);
+    const second=select("附加条件",[["","无附加条件"],...predicates.map(([k,v])=>[k,"且"+v])]);
+    const match=select("法术匹配",[["contains","名称包含"],["exact","完整名称"],["id","法术编号"]]);
     const update = list=>{
       visible = list;
       output.replaceChildren();
-      spell.hidden = event.value!=="cast" && second.value!=="cast";
-      if (!chosen.size) return;
-      table(output,"任一选中单位 · "+chosen.size+" 人 · 条件分组 (平均损失, 非因果效应)",
+      match.hidden = spell.hidden = event.value!=="cast" && second.value!=="cast";
+      spell.placeholder=match.value==="id"?"法术编号，如 #659":"法术名 (留空为任意)";
+      if (!chosen.size && !missing.length) return;
+      if (missing.length) output.append(element("p",`本批匹配 ${chosen.size} / ${chosen.size+missing.length} 人。未观察到事件时计为未知。`));
+      table(output,"任一选中单位 · "+(chosen.size+missing.length)+" 人 · 条件分组 (平均损失, 非因果效应)",
         ["事件","场次","我方胜率",...["我方","敌方"].flatMap(s=>["总损失","指挥官","已计金币","未计价"].map(k=>s+k))],
-        conditional(rows,chosen,event.value,spell.value.trim().toLowerCase(),second.value));
+        conditional(rows,chosen,event.value,spell.value,second.value,match.value,missing.length));
       curve(output,rows,chosen);
     };
     function install(items) {
       library = items;
       options(saved,items.map((g,i)=>[i,g.name]),"选择已存组");
     }
-    function choose(list) {
+    function choose(list,absent=[]) {
+      missing=absent;
       chosen.clear();
       list.forEach(a=>chosen.add(a));
       pin.checked=true; filter.value=side.value=search.value="";
@@ -397,25 +439,25 @@ const Metrics = (() => {
         (a===m || (m.commander ? a.source_leader===m.source_uid :
           m.source_leader!=null && a.source_leader===m.source_leader && a.source_slot===m.source_slot)))));
     }
-    bar.append(title,button("保存追踪组",async()=>install(await api("groups",null,{name:title.value,members:[...chosen].map(actorKey),spell:spell.value}))),saved,
+    bar.append(title,button("保存追踪组",async()=>install(await api("groups",null,{
+      name:title.value,members:[...[...chosen].map(actorKey),...missing],spell:spell.hidden?"":spell.value,
+      event:event.value,second:second.value,match:match.value}))),saved,
       button("载入组",()=>{
         const g=library[saved.value];
         if (!g) return;
-        spell.value=g.spell||"";
-        if (spell.value) event.value="cast";
-        const keys = new Set(g.members);
-        choose(actors.filter(a=>keys.has(actorKey(a))));
-        if (chosen.size!==keys.size) output.prepend(element("p","本批仅匹配 "+chosen.size+" / "+keys.size+" 人。"));
+        [event.value,spell.value,second.value,match.value]=groupFilter(g);
+        const resolved=resolveGroup(actors,g.members);
+        choose(resolved.selected,resolved.missing);
       }));
     actions.append(button("选中筛选结果",()=>choose(visible)),button("扩展为所属小队或所率部队",expand),
-      button("清空",()=>{chosen.clear(); pin.checked=false; draw();}),event,second,spell,
+      button("清空",()=>{chosen.clear(); missing=[]; pin.checked=false; draw();}),event,second,match,spell,
       button("追踪 TSV",()=>exportRows("追踪",["来源","名字","试验","种子","结果","施法"],visible.flatMap(a=>
         a.trials.map(t=>[actorKey(a),a.name,t.attempt,t.seed,t.state,t.casts?.map(c=>c.name).join(", ")])))));
-    spell.oninput=event.onchange=second.onchange=()=>update(visible);
+    spell.oninput=event.onchange=second.onchange=match.onchange=()=>update(visible);
     api("groups",null,{}).then(install).catch(e=>status(e.message));
     panel.append(bar,actions,output);
     return {panel,update};
   }
-  return {interval,economy,actorKey,star,validNation,resultLabel,winnerName,landLabel,outcomes,controlText,aftermathText,godText,advanced,show,damage,index,tsv,happened,conditional,groups,download,logExport};
+  return {scoredRows,warningTitle,chartReady,interval,economy,actorKey,star,validNation,resultLabel,winnerName,landLabel,outcomes,controlText,aftermathText,godText,advanced,show,damage,index,tsv,happened,conditional,groups,download,logExport,groupFilter,resolveGroup,predicates};
 })();
 if (typeof module !== "undefined") module.exports = Metrics;

@@ -140,6 +140,13 @@ class IntelligenceTests(unittest.TestCase):
             self.assertEqual([r["sites"] for r in info["reports"]], [[84], []])
             self.assertTrue(info["warnings"])
             self.assertTrue(all(p["turn"] < 4 for p in info["profiles"]))
+            self.assertTrue(info["profiles"])
+            self.assertTrue(all("difficulty" in p for p in info["profiles"]))
+            with turn_archive._index(root) as db:
+                db.execute("UPDATE intel_v1 SET data='{}' WHERE id=?", (view,))
+            with patch.object(turn_archive, "_summary", wraps=turn_archive._summary) as rebuild:
+                self.assertEqual(turn_archive.intelligence(root, view), info)
+                self.assertEqual(rebuild.call_count, 1)
             with patch.object(turn_archive, "_summary", side_effect=AssertionError):
                 self.assertEqual(turn_archive.intelligence(root, view), info)
 

@@ -1,5 +1,5 @@
 """Source identity and post-host observations for the Web battle report."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import gzip
 import hashlib
 import json
@@ -264,51 +264,85 @@ def loss_rows(trial, detail):
     if not isinstance(losses, dict):
         return []
     for side in ("player", "enemy"):
-        for row in losses.get(str(trial[side]), ()):
+        items = losses.get(str(trial[side]))
+        if not isinstance(items, list):
+            continue
+        for row in items:
             if not isinstance(row, dict) or not all(type(row.get(key)) is int for key in ("before", "lost", "type")):
                 continue
             if row["before"] <= 0 or not 0 <= row["lost"] <= row["before"] or type(row.get("commander")) is not bool:
                 continue
+            if "after" in row and row["after"] != row["before"] - row["lost"]:
+                continue
             price = row.get("gold_loss")
             rows.append(dict(side=side, kind=row["type"], name=row.get("name"), leader=row["commander"],
-                             before=row["before"], lost=row["lost"], gold=price if type(price) is int else None))
+                             before=row["before"], lost=row["lost"], gold=price if type(price) is int and price >= 0 else None))
     return rows
+
+
+def _casts_complete(detail):
+    """An omitted comparison or a truncated journal cannot prove absence."""
+    comparison = detail.get("cast_check")
+    casts = (detail.get("combat") or {}).get("casts")
+    if (detail.get("log_matched") is not True or not isinstance(casts, list)
+            or (detail.get("journal") or {}).get("truncated") or not isinstance(comparison, dict)
+            or not all(type(comparison.get(k)) is int and comparison[k] == len(casts)
+                       for k in ("detailed", "matched", "ordinary"))):
+        return False
+    people = detail["participants"]
+    journal = detail.get("journal")
+    if journal and "rows" in journal:
+        # Earlier checks compared multisets, which can hide swapped casters.
+        from . import combat_review
+        if combat_review.cast_check(journal, people, detail["combat"])["matched"] != len(casts):
+            return False
+    by_uid = Counter(p["uid"] for p in people)
+    linked = defaultdict(list)
+    for cast in casts:
+        unit = cast.get("unit")
+        if type(unit) is not int or not 0 <= unit < len(people) or by_uid[people[unit]["uid"]] != 1:
+            return False
+        linked[unit].append(cast)
+    return all(p.get("casts", []) == linked[i] for i, p in enumerate(people))
 
 
 def summarize(job):
     """Aggregate only this manifest's verified detail files. Never follow paths inside a report."""
     settings, data, _ = test_library._settings(job)
-    groups, warnings, seeds = {}, [], set()
+    groups, warnings = {}, []
     losses = {}
-    trials = sorted(test_library._rows(job, settings, data), key=lambda row: row["attempt"])
+    rows = sorted(test_library._rows(job, settings, data), key=lambda row: row["attempt"])
+    trials, omitted = test_library.score_rows(rows)
+    warnings.extend(f"试验 {rows[i]['attempt']} · {reason}" for i, reason in omitted.items())
+    covered = 0
     for trial in trials:
-        if (type(trial.get("seed")) is not int or not battlelog.valid_nation(trial.get("winner"))
-                or trial["seed"] in seeds or not trial.get("sides")):
-            warnings.append(f"试验 {trial['attempt']} · 无可核对的独立战果")
-            continue
-        seeds.add(trial["seed"])
         try:
             path, _ = test_library.files(job, trial["game"])
             with gzip.open(path, "rt", encoding="utf-8") as stream:
                 detail = json.load(stream)
-            if matches_trial(detail, trial):
-                for row in loss_rows(trial, detail):
-                    key = row["side"], row["kind"], row["leader"]
-                    item = losses.setdefault(key, dict(side=key[0], kind=key[1], leader=key[2], name=row["name"],
-                                                       trials=0, start=0, lost=0, wiped=0, gold=0, unpriced=0))
-                    item["trials"] += 1
-                    item["start"] += row["before"]
-                    item["lost"] += row["lost"]
-                    item["wiped"] += int(row["before"] == row["lost"])
-                    item["gold"] += row["gold"] or 0
-                    item["unpriced"] += row["lost"] if row["gold"] is None else 0
-            if not detail.get("tracking") or not matches_trial(detail, trial):
+            if not matches_trial(detail, trial):
+                raise ValueError("战斗详情与试验记录不符")
+            entries = loss_rows(trial, detail)
+            counts = Counter((r["side"], r["kind"], r["leader"]) for r in entries)
+            if any(n > 1 for n in counts.values()):
+                warnings.append(f"试验 {trial['attempt']} · 同方兵种与身份重复, 跳过重复项")
+            covered += int(1 in counts.values())
+            for row in entries:
+                key = row["side"], row["kind"], row["leader"]
+                if counts[key] != 1:
+                    continue
+                item = losses.setdefault(key, dict(side=key[0], kind=key[1], leader=key[2], name=row["name"],
+                                                   trials=0, start=0, lost=0, wiped=0, gold=0, unpriced=0))
+                item["trials"] += 1
+                item["start"] += row["before"]
+                item["lost"] += row["lost"]
+                item["wiped"] += int(row["before"] == row["lost"])
+                item["gold"] += row["gold"] or 0
+                item["unpriced"] += row["lost"] if row["gold"] is None else 0
+            if not detail.get("tracking"):
                 raise ValueError("缺少可核对的个人记录")
-            comparison = detail.get("cast_check", {})
-            casts_known = (detail.get("log_matched") is True and "combat" in detail
-                           and comparison.get("detailed") == comparison.get("matched")
-                           and not any(c.get("unit") is None for c in detail["combat"].get("casts", ())))
-            observed = {}
+            casts_known = _casts_complete(detail)
+            observed, linked = {}, set()
             for actor in detail["tracking"]:
                 key = tuple(actor[k] for k in ("side", "digest", "source_nation", "source_uid", "type_id", "commander", "pick"))
                 if key in observed or trial[actor["side"]] != actor["nation"] or not matches_source(actor, settings):
@@ -317,9 +351,11 @@ def summarize(job):
                                    state=actor["state"], uid=actor["uid"], warned=bool(trial.get("warnings")))
                 if "index" in actor:
                     row = detail["participants"][actor["index"]]
-                    if (actor["index"] < 0 or row["id"] != actor["index"] or not row["starting"]
+                    if (type(actor["index"]) is not int or actor["index"] < 0 or actor["index"] in linked
+                            or row["id"] != actor["index"] or not row["starting"]
                             or any(row[k] != actor[k] for k in ("nation", "uid", "type_id", "commander"))):
                         raise ValueError("个人记录与开战身份不符")
+                    linked.add(actor["index"])
                     observation.update(index=row["id"], casts=row.get("casts", []), death=row.get("death"),
                                        script=row.get("script"), matches=row.get("matches"),
                                        casts_known=casts_known)
@@ -331,7 +367,8 @@ def summarize(job):
                 groups[key]["trials"].append(observation)
         except (OSError, EOFError, TypeError, ValueError, KeyError, IndexError, AttributeError) as exc:
             warnings.append(f"试验 {trial['attempt']} · {exc}")
-    return dict(actors=list(groups.values()), warnings=warnings, total=len(seeds), loss_groups=list(losses.values()))
+    return dict(actors=list(groups.values()), warnings=warnings, total=len(trials),
+                loss_coverage=covered, loss_groups=list(losses.values()))
 
 
 def matches_trial(detail, trial):

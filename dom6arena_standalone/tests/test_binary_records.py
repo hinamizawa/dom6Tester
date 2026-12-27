@@ -65,6 +65,91 @@ def pick(nation=0, phase='before', **kwargs):
 
 
 class BinaryTests(unittest.TestCase):
+    def test_passengers_retain_parent_and_role_in_current_and_battle_picks(self):
+        def linked(uid, kind, parent, rider):
+            part = bytearray(body(uid, kind, master=parent))
+            part[25], part[26] = (128, 0) if rider else (0, 1)
+            return bytes(part)
+
+        for parent in (51, 52):
+            # The passenger precedes the animal and the group leader.
+            units = [linked(53, 8, parent, True), linked(52, 3541, 51, False),
+                     linked(51, 2586, -2, True), body(54, 749)]
+            raw = turn(units) + report(units, [], (0, 2586, 1, 0), (0, 749, 1, 0),
+                                       (1, 2586, 1, 0), (1, 749, 1, 0))
+            own = dict(kind='own', nation=67, province=3, _source=str(SOURCE))
+            for source in (own, pick(67), pick(67, 'after')):
+                for excluded in ([], ['u54'], ['u51']):
+                    with self.subTest(parent=parent, source=source, excluded=excluded):
+                        side = dict(nation=67, _battle_report_picks=[dict(source, excluded=excluded)])
+                        selected, _ = combined.prepare(side, SOURCE, read_turn=lambda p: raw)
+                        self.assertEqual(len(selected), 1 if 'u51' in excluded else 4 - len(excluded))
+                        specs = [r['spec'] for r in selected]
+                        world = bytearray().join(body(i) for i in range(1, 12))
+                        _, used, _ = build._write_nation_army(world, 0, 173, 11, 67, specs, 3)
+                        build._apply_master_chain(world, used[1:], specs)
+                        expected = unit_state.bind(world, 0, 173, [(67, used[1:], specs)], [])
+                        ids = {entry.kind: uid for uid, entry in expected.items()}
+                        if 'u51' in excluded:
+                            self.assertEqual(set(ids), {749})
+                            continue
+                        for kind, flags, owner in ((2586, (128, 0), -2), (3541, (0, 1), ids[2586]),
+                                                   (8, (128, 0), ids[2586 if parent == 51 else 3541])):
+                            off = (ids[kind] - 1) * 173
+                            self.assertEqual((world[off + 25] & 128, world[off + 26] & 1), flags)
+                            self.assertEqual(struct.unpack_from('<i', world, off + 81)[0], owner)
+
+    def test_legacy_report_keeps_secondary_rider_and_ignores_unrooted_links(self):
+        from unittest.mock import patch
+        snapshots = {53: dict(type=8, hp=10, master=52, rider=1),
+                     54: dict(type=9, hp=10, master=89, rider=1),
+                     52: dict(type=3541, hp=11, master=51, rider=0),
+                     51: dict(type=2586, hp=12, master=-2, rider=1)}
+        specs = [dict(type=2586)]
+        with patch.object(build, '_selected_snapshots', return_value=snapshots):
+            build._copy_report_mounts(b'', [{}, {}], specs, {51: specs[0]})
+        self.assertEqual([(s['src_uid'], s['master'], s['rider']) for s in specs],
+                         [(51, -2, 1), (52, 51, 0), (53, 52, 1)])
+        self.assertEqual(build._families({1: 2, 2: 1, 3: 2, 4: 99, 5: 4}), {})
+
+    def test_reused_uid_cannot_give_a_survivor_an_unrelated_mount_or_parent(self):
+        replay = report([body(1, 33), body(7, 749)], [], (0, 33, 1, 0), (0, 749, 1, 0),
+                        (1, 33, 1, 0), (1, 749, 1, 0))
+        for current in ([body(1, 46, master=-2), body(2, 3513, master=1)],
+                        [body(1, 33, master=2, xp=42), body(2, 46, master=-2)]):
+            raw = turn(current + [body(7, 749, province=8, xp=28)]) + replay
+            for excluded in ([], ['u7']):
+                side = dict(nation=67, _battle_report_picks=[pick(67, 'after', excluded=excluded)])
+                notes = {}
+                with collect_notices(notes=notes):
+                    rows, _ = combined.prepare(side, SOURCE, read_turn=lambda p: raw)
+                self.assertEqual(len(rows), 2 - len(excluded))
+                specs = {r['source_uid']: r['spec'] for r in rows}
+                self.assertEqual((specs[1]['type'], specs[1]['master'], specs[1]['rider']), (33, -1, 0))
+                self.assertIsNone(specs[1]['state'])
+                self.assertIsNone(specs[1]['xp'])
+                self.assertTrue(any('1 名单位缺少当前状态' in text for text in notes))
+                if not excluded:
+                    self.assertEqual(specs[7]['xp'], 28)
+
+    def test_correct_ids_do_not_hide_changed_parent_or_role_flags(self):
+        world = bytearray(body(1, 2586, master=-2) + body(2, 8, master=7))
+        world[25] = 128
+        world[173 + 26] = 1
+        specs = [dict(src_uid=51, type=2586, master=-2, rider=1),
+                 dict(src_uid=53, type=8, master=51, rider=1)]
+        warnings = []
+        expected = unit_state.bind(world, 0, 173, [(67, [0, 173], specs)], [], warn=warnings.append)
+        self.assertEqual(expected[2].master, 1)
+        self.assertIn('父单位 1 → 7, 骑手位 1 → 0, 坐骑位 0 → 1', warnings.pop())
+        snap = dict(type=8, province=3, pretender=False, state=expected[2].state, master=1, rider=1, mount=0)
+        for field, value in (('master', 7), ('rider', 0), ('mount', 1)):
+            wrong = dict(snap, **{field: value})
+            unit_state.verify_replay(expected, 67, {2: wrong}, 3, {2}, warn=warnings.append)
+            self.assertIn('骑乘关系改变', warnings.pop())
+        unit_state.verify_replay(expected, 67, {2: snap}, 3, {2}, warn=warnings.append)
+        self.assertFalse(warnings)
+
     def test_first_host_takes_whole_staged_army_and_uses_transplanted_name(self):
         from dom6arena import prebattle_orders
         leader = body(1, origin=65534)
@@ -656,6 +741,15 @@ class BinaryTests(unittest.TestCase):
         self.assertEqual([s[0] for s in added], [2,3,4])
         self.assertTrue(raw.endswith(trailer))
         self.assertTrue(raw.startswith(company))
+
+    def test_contract_protects_the_whole_family_when_child_precedes_parent(self):
+        units = [body(1, 8, nation=2, master=2), body(2, 3541, nation=2, master=3),
+                 body(3, 2586, nation=2, origin=65534, master=-2), body(4, 749, nation=0)]
+        raw = bytearray().join(units)
+        slots = build._contract_slots(raw, 0, 173, 4)
+        self.assertEqual(slots, {0, 173, 346})
+        self.assertEqual(build._clear_independents(raw, 0, 173, 4, {67}, reserved=slots), [519])
+        self.assertTrue(raw.startswith(b''.join(units[:3])))
 
     def test_mercenary_status_comes_from_the_selected_replay_and_cannot_leak(self):
         raw = turn([body(7, 749)]) + report([body(7, 749, nation=0, origin=65534)], [], (0, 749, 1, 0))

@@ -177,29 +177,35 @@ def preview(output, batches, confirm=None):
     if not isinstance(batches, list) or not 1 <= len(batches) <= 500:
         raise ValueError("请勾选测试批次")
     with library._LOCK:
-        eligible, skipped, changed = [], 0, 0
+        eligible, skipped, changed, breakdown = [], 0, 0, []
         for batch in sorted(set(batches)):
             job = library.directory(output, batch)
             settings, data, _ = library._settings(job)
             notes = library._notes(job)
             if settings["mode"] != "auto":
                 continue
+            detail = dict(batch=batch, count=0, bytes=0, protected=0, unverified=0)
+            breakdown.append(detail)
             for row in library._rows(job, settings, data):
                 if notes["favorite"] or row["game"] in notes["starred"]:
                     skipped += 1
+                    detail["protected"] += 1
                     continue
                 try:
                     item = _eligible(job, row, settings)
                 except (OSError, ValueError, BadZipFile):
                     changed += 1
+                    detail["unverified"] += 1
                     continue
                 if item:
                     eligible.append((job, row["game"], *item))
+                    detail["count"] += 1
+                    detail["bytes"] += item[1]
         manifest = [(str(job), name, token, size) for job, name, token, size, _ in eligible]
         digest = hashlib.sha256(json.dumps(manifest).encode()).hexdigest()
         packed = sum(size for _, _, _, size, target in eligible if isinstance(target, Path))
         summary = dict(count=len(eligible), bytes=sum(m[3] for m in manifest), packed=packed, protected=skipped,
-                       unverified=changed, token=digest)
+                       unverified=changed, token=digest, batches=breakdown)
         if confirm is not None:
             if digest != confirm:
                 raise ValueError("清理范围已变，请重新预览")

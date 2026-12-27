@@ -9,6 +9,31 @@ const data=require("../dom6arena/desktop_web/independent.json");
 const row=id=>data.rows.find(r=>r.id===id);
 const mass=entries=>rules.exact(rules.sum(entries.map(e=>e.p)));
 
+test("the all-conditions index resolves every formation, its unit, item and site links and routes",()=>{
+  const entries=data.rows.map(r=>rules.indexEntry(data,r));
+  for (const entry of entries) {
+    assert.ok(rules.indexRoutes(data,entry).length,entry.row.id);
+    assert.ok(entry.matches(entry.row.id));
+  }
+  assert.ok(entries.some(entry=>entry.matches("Vine Man")&&entry.matches("#361")));
+  for (const kind of ["unit","item","site"]) {
+    const entry=entries.find(e=>e.links.some(link=>link.kind===kind));
+    const link=entry.links.find(link=>link.kind===kind);
+    assert.ok(entry.matches("#"+link.id));
+    assert.ok(entry.matches(link.name));
+  }
+});
+
+test("candidate drafts follow conditions and warn only for excluded synthetic entries",()=>{
+  const candidate={base:{row:{id:"G00"}},extra:{row:{id:"none"}}};
+  const key=scout.draftKey(candidate,{strength:5});
+  assert.equal(key,scout.draftKey(candidate,{strength:"5"}));
+  assert.notEqual(key,scout.draftKey(candidate,{strength:8}));
+  assert.notEqual(key,scout.draftKey({...candidate,extra:{row:{id:"E01"}}},{strength:5}));
+  const units=[{uid:null,key:"a"},{uid:0,key:"b"},{uid:null,key:"c"}];
+  assert.deepEqual(scout.droppedExclusions({excluded:["a","b"],units}),[units[0]]);
+});
+
 test("conditioning on a population type keeps distinct armies and the terrain odds",()=>{
   const m=rules.calculate(data,{era:2,terrain:128,poptype:37,strength:5,population:8000});
   assert.equal(rules.exact(m.mass),"61/750");

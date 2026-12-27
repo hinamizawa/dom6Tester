@@ -31,12 +31,49 @@ globalThis.Studio = (() => {
     return {label, box};
   }
   const keep = check("另存一份战前世界", "keep-opening");
+  const reminder = element("small");
+  reminder.id = "opening-reminder";
+  function remind() {
+    reminder.textContent = id("mode").value === "prebattle" ? "生成可编辑的战前存档." :
+      keep.box.checked ? "将另存首个已核对开局, 可在历史测试中恢复方案." :
+        "当前未另存开局. 如需从战报恢复战前方案, 请展开存储设置勾选另存.";
+  }
+  keep.box.onchange = remind;
   const compress = check("压缩保留的回放", "compress-replays");
   const storage = element("details");
   storage.id = "studio-storage";
   storage.append(element("summary", "战前方案与回放存储"), keep.label, compress.label,
     element("small", "仅保存首场通过核对的开局。不会保留战役命令，也不能还原其余场次的随机种子。"));
-  id("journal-group").after(storage);
+  id("journal-group").after(storage, reminder);
+  const create = element("button", "创建战前方案");
+  create.id = "create-opening";
+  create.type = "button";
+  create.onclick = async () => {
+    if (running || pending) return;
+    create.disabled = true;
+    try {
+      request("prebattle");
+      const sources = sourceIds();
+      const estimate = await post("estimate", sources);
+      const label = "T" + turns.player.turn + " · " + armies.player.nation.value + " 对 " + armies.enemy.nation.value;
+      const name = prompt("方案名称 (最多 80 字) · " + label + "\n将保留战前批次和独立版本 v1. 主来源文件 " +
+        size(estimate.inputs) + ", 预计需约 " + size(estimate.estimate) + ", 可用 " + size(estimate.free) +
+        ". 追加来源、模组资源与压缩率可改变实际大小.", label)?.trim();
+      if (!name) return;
+      if (name.length > 80) throw new Error("方案名称过长, 请缩短到 80 字以内.");
+      if (sources.id !== turns.player?.id || sources.enemy_id !== turns.enemy?.id) throw new Error("来源已更改, 请重试.");
+      const batch = await run("prebattle");
+      if (!batch) return;
+      const plan = await post("create", {batch,name});
+      expanded.add(plan.settings.campaign_id || batch);
+      dialog.showModal();
+      await refresh();
+      message.textContent = plan.name + " · v1 · " + plan.versions[0].sha256.slice(0,10) + " · 来源 " + batch;
+      status(message.textContent);
+    } catch (error) { status(error.message); }
+    finally { create.disabled = false; }
+  };
+  id("start").after(create);
   function options(body) {
     if (body.mode === "auto") {
       body.keep_opening = keep.box.checked;
@@ -57,7 +94,14 @@ globalThis.Studio = (() => {
   dialog.id = "studio";
   dialog.setAttribute("aria-label", "战前方案与存储");
   const heading = element("div"), tools = element("div"), count = element("input");
-  const runSelection = button("重测所选", () => retest([...selected.values()]));
+  const runSelection = button("检查并重测", () => checkSeries([...selected.values()]));
+  const picks = element("div");
+  picks.className = "bar studio-picks";
+  const launchSeries = button("开始可用项", () => retest(ready));
+  let ready = [];
+  launchSeries.hidden = true;
+  const previewLog = element("ol");
+  previewLog.className = "studio-log";
   const cancel = button("停止系列", async () => {
     stop = true;
     if (running) await api("cancel", null, {});
@@ -90,13 +134,25 @@ globalThis.Studio = (() => {
   tree.className = "studio-tree";
   message.setAttribute("role", "status");
   dialog.append(heading, element("small", "勾选方案或历史批次可按统一场数重测。原局测试沿用战前竞技场，接管双方战略行动。更换兵力、地形或科研请用重新配置。"),
-    tools, message, logs, tree);
+    tools, picks, message, previewLog, launchSeries, logs, tree);
   dialog.oncancel = event => { if (pending) event.preventDefault(); };
   dialog.onclose = () => clearTimeout(watching);
   document.body.append(dialog);
 
+  let checkRevision = 0;
   function updateCount() {
-    runSelection.textContent = "重测所选 (" + selected.size + ")";
+    ++checkRevision;
+    runSelection.textContent = "检查并重测 (" + selected.size + ")";
+    ready = [];
+    launchSeries.hidden = true;
+    previewLog.replaceChildren();
+    picks.replaceChildren();
+    for (const [key,item] of selected) {
+      picks.append(button(item.name + " ×", async () => {
+        selected.delete(key);
+        await refresh();
+      }));
+    }
   }
   function toggle(key, text, value) {
     const {label, box} = check(text);
@@ -118,6 +174,11 @@ globalThis.Studio = (() => {
       "。跳过收藏 " + info.protected + " 场，无法核实 " + info.unverified +
       " 场。保留战报、方案、开局与历史回合。";
     message.textContent = report;
+    ready = [];
+    ++checkRevision;
+    launchSeries.hidden = true;
+    previewLog.replaceChildren(...info.batches.map(b => element("li", b.batch + " · " + b.count + " 份 · " +
+      size(b.bytes) + " · 收藏 " + b.protected + " · 无法核实 " + b.unverified)));
     if (!info.count || !confirm(report + "\n删除后无法重新播放。确定清理？")) return;
     const result = await post("trim", {batches, token: info.token});
     await refresh();
@@ -130,7 +191,7 @@ globalThis.Studio = (() => {
     try {
       SessionLog.begin();
       try { await post("run", {...item.ref, ...settings}); }
-      catch (error) { SessionLog.failed(); throw error; }
+      catch (error) { SessionLog.failed(error); throw error; }
       SessionLog.started();
       while (!done) {
         const next = await api("progress", {offset});
@@ -147,7 +208,26 @@ globalThis.Studio = (() => {
         if (!done) await new Promise(resolve => setTimeout(resolve, 500));
       }
       return batch;
-    } finally { running = false; }
+    } finally { SessionLog.stop(); running = false; }
+  }
+
+  async function checkSeries(items) {
+    if (running || !items.length) throw new Error("请先选择要重测的项目, 并等当前测试结束.");
+    const snapshot = structuredClone(items);
+    message.textContent = "逐项核对版本、回合、地图及模组…";
+    launchSeries.hidden = true;
+    previewLog.replaceChildren();
+    const ticket = ++checkRevision;
+    const checks = await post("preflight", {items:snapshot});
+    if (checkRevision !== ticket) return;
+    ready = snapshot.filter((item,i) => {
+      const {ready,notes} = checks[i];
+      previewLog.append(element("li",[item.name,ready ? "可用" : "需补齐",...notes].join(" · ")));
+      return ready;
+    });
+    message.textContent = "可用 " + ready.length + " / " + snapshot.length + " 项. 开始时将再次核对来源.";
+    launchSeries.textContent = "开始可用项 (" + ready.length + ")";
+    launchSeries.hidden = !ready.length;
   }
 
   async function retest(items) {
@@ -157,6 +237,7 @@ globalThis.Studio = (() => {
     if (items.some(item => !item.ref) &&
         !confirm("历史配置重测会替换当前战场配置。原战役命令未归档，将使用回合初的队伍和命令。继续？")) return;
     pending = true;
+    launchSeries.hidden = true;
     stop = false;
     completed = [];
     series = "S" + Date.now().toString(36);
@@ -208,7 +289,8 @@ globalThis.Studio = (() => {
     const name = prompt("战前方案名称", initial);
     if (!name) return;
     const plan = await post(op, {...data, name});
-    expanded.add(plan.source_game);
+    expanded.add(plan.settings.campaign_id || plan.batch);
+    if (plan.parent) expanded.add(plan.parent.id);
     await refresh();
     message.textContent = "已保存 " + plan.name + " · v1";
   }
@@ -236,10 +318,18 @@ globalThis.Studio = (() => {
     versionMenu.setAttribute("aria-label", plan.name + " 的版本");
     const item = {name: plan.name, ref};
     controls.className = "bar";
-    controls.append(toggle(plan.id, plan.name, item));
+    const chosen = check(plan.name);
+    controls.append(chosen.label);
+    const key = () => plan.id + ":" + ref.version;
+    chosen.box.onchange = () => {
+      if (chosen.box.checked) selected.set(key(), structuredClone(item));
+      else selected.delete(key());
+      updateCount();
+    };
     plan.versions.forEach((v, i) => versionMenu.add(new Option("v" + (i + 1) +
       (plan.head === i + 1 ? " · 当前" : "") + " · " + v.sha256.slice(0, 8), i + 1)));
-    versionMenu.value = ref.version;
+    const saved = [...selected.values()].find(x => !x.batch && x.ref?.id === plan.id);
+    versionMenu.value = saved && plan.versions[saved.ref.version - 1] ? saved.ref.version : ref.version;
     const edit = button("游戏内编辑", async () => {
       await post("edit", ref);
       await refresh();
@@ -253,8 +343,10 @@ globalThis.Studio = (() => {
       ref.version = Number(versionMenu.value);
       ref.sha256 = plan.versions[ref.version - 1].sha256;
       item.name = plan.name + " v" + ref.version;
+      chosen.box.checked = selected.get(key())?.ref.sha256 === ref.sha256;
       const checks = plan.versions[ref.version - 1].checks;
-      const army = c => c.units + " 人 (指挥官 " + c.commanders + ")" +
+      const army = c => c.units == null || c.commanders == null ? "兵力未知" :
+        c.units + " 人 (指挥官 " + c.commanders + ")" +
         (c.unmatched ? " · " + c.unmatched + " 条命令未核对" : "");
       const parent = plan.parent;
       const origin = parent ? (all.find(p => p.id === parent.id)?.name ?? parent.id) +
@@ -267,7 +359,7 @@ globalThis.Studio = (() => {
     versionMenu.onchange = renderChecks;
     renderChecks();
     controls.append(versionMenu, edit, undo, button("建立分支", () => newPlan("fork", ref, item.name + " 分支")),
-      button("原局测试", () => retest([item])));
+      button("原局测试", () => checkSeries([item])));
     box.append(controls, review);
     const opponent = element("select");
     opponent.setAttribute("aria-label", "重新配置时的敌方来源");
@@ -275,7 +367,7 @@ globalThis.Studio = (() => {
     const refs = [];
     for (const other of all) {
       other.versions.forEach((v, i) => {
-        refs.push({id: other.id, version: i + 1});
+        refs.push({id: other.id, version: i + 1, sha256: v.sha256});
         opponent.add(new Option("敌方取自 " + other.name + " v" + (i + 1), refs.length));
       });
     }
@@ -300,6 +392,7 @@ globalThis.Studio = (() => {
     const when = new Date(batch.time * 1000).toLocaleDateString("zh-CN");
     box.append(label, element("small", when + " · 保留 " + batch.retained + " · " + size(batch.size)));
     if (batch.can_recover && batch.status !== "running") {
+      box.append(element("small", "可恢复开局"));
       box.append(button("保存为战前方案", () => newPlan("create", {batch: batch.batch}, name)));
     }
     return box;
@@ -310,23 +403,61 @@ globalThis.Studio = (() => {
     const ticket = ++version;
     const [{plans, warnings}, data] = await Promise.all([post("list"), api("tests")]);
     if (ticket !== version) return;
-    selected.clear();
     updateCount();
     tree.replaceChildren();
-    const groups = new Map();
-    function group(game, turn) {
-      if (!groups.has(game)) groups.set(game, new Map());
-      const turns = groups.get(game);
+    const groups = new Map(), byId = new Map(plans.map(plan => [plan.id,plan]));
+    for (const {ref, name} of selected.values()) {
+      if (ref && byId.get(ref.id)?.versions[ref.version - 1]?.sha256 !== ref.sha256) {
+        warnings.push(name + " 已更改或移除。请核对已选版本。");
+      }
+    }
+    const children = new Map(), seen = new Set();
+    const identity = plan => plan.settings.campaign_id || plan.batch;
+    function group(key, game, turn) {
+      if (!groups.has(key)) groups.set(key, {game, turns:new Map()});
+      const {turns} = groups.get(key);
       if (!turns.has(turn)) turns.set(turn, []);
       return turns.get(turn);
     }
-    for (const plan of plans) group(plan.source_game, plan.settings.player.turn).push(planRow(plan, plans));
-    for (const batch of data.entries) group(batch.game, batch.turn).push(batchRow(batch, plans));
-    for (const [game, turns] of groups) {
+    function branch(plan) {
+      const node = planRow(plan,plans);
+      seen.add(plan.id);
+      const forks = children.get(plan.id) ?? [];
+      if (forks.length) {
+        const fold = element("details");
+        fold.className = "studio-branches";
+        fold.append(element("summary",forks.length + " 个分支"));
+        fold.open = expanded.has(plan.id) || forks.some(p => [...selected.values()].some(x => x.ref?.id === p.id));
+        fold.ontoggle = () => { if (fold.open) expanded.add(plan.id); else expanded.delete(plan.id); };
+        for (const child of forks) if (!seen.has(child.id)) fold.append(branch(child));
+        node.append(fold);
+      }
+      return node;
+    }
+    const roots = [];
+    for (const plan of plans) {
+      const parent = byId.get(plan.parent?.id);
+      if (!parent || identity(parent) !== identity(plan) ||
+          parent.versions[plan.parent.version - 1]?.sha256 !== plan.parent.sha256) roots.push(plan);
+      else {
+        if (!children.has(parent.id)) children.set(parent.id,[]);
+        children.get(parent.id).push(plan);
+      }
+    }
+    // Keep orphans and damaged cycles visible without following an edge twice.
+    for (const plan of [...roots,...plans]) if (!seen.has(plan.id)) {
+      group(identity(plan),plan.source_game,plan.settings.player.turn).push(branch(plan));
+    }
+    for (const batch of data.entries) {
+      const origin = byId.get(batch.plan?.id);
+      group(batch.campaign_id || (origin && identity(origin)) || batch.batch,batch.game,batch.turn).push(batchRow(batch,plans));
+    }
+    for (const [key, {game,turns}] of groups) {
       const fold = element("details");
-      fold.append(element("summary", game + " · " + turns.size + " 个回合"));
-      fold.open = expanded.has(game) || !tree.childElementCount;
-      fold.ontoggle = () => { if (fold.open) expanded.add(game); else expanded.delete(game); };
+      fold.append(element("summary", game + " · " + (key.startsWith("Arena") ? "独立记录 " + key : key.slice(0,8)) +
+        " · " + turns.size + " 个回合"));
+      fold.open = expanded.has(key) || !tree.childElementCount;
+      fold.ontoggle = () => { if (fold.open) expanded.add(key); else expanded.delete(key); };
       for (const [turn, nodes] of [...turns].sort((a,b) => b[0] - a[0])) {
         fold.append(element("h3", "回合 " + (turn ?? "未知")), ...nodes);
       }
@@ -348,5 +479,5 @@ globalThis.Studio = (() => {
     }
   }
 
-  return {options, applyDefaults, restoreHistory, viewTurn: libraryId => post("view", {libraryId})};
+  return {options, remind, applyDefaults, restoreHistory, viewTurn: libraryId => post("view", {libraryId})};
 })();

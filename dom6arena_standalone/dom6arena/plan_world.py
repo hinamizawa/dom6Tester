@@ -1,6 +1,7 @@
 """Read only prepared two-player arenas. The standard worker still hosts and scores."""
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -40,6 +41,14 @@ def snapshot(output, identifier, version=None):
     return path, plan, ref
 
 
+def selected(output, choice):
+    """Honor the opening shown to the player, including for non-run actions."""
+    path, plan, ref = snapshot(output, choice["id"], choice["version"])
+    if choice.get("sha256", ref["sha256"]) != ref["sha256"]:
+        raise ValueError("所选版本校验值已变化，请刷新方案列表")
+    return path, plan, ref
+
+
 def copy_mods(source, target, mods, world, expected=None):
     files = backup._mod_files(source, mods, world)
     folder = library._path(target, "mods")
@@ -72,6 +81,7 @@ def stage(job, request):
         plan["turn_hashes"] = {s: backup._digest(turns[plan["world"][s]]) for s in SIDES}
     (job / "source").mkdir()
     request["source_game"] = record["source_game"]
+    request["campaign_id"] = library.campaign_id(record["settings"])
     return {"opening.zip": ref["sha256"]}
 
 
@@ -146,6 +156,23 @@ def _bind_army(prepared, values, meta, side, army, path, turn, orders):
     prepared["plan_orders"][side] = orders
     origins = prepared["origins"][side] = {}
     current = binary_records.current(turn)
+    if current:
+        # Read the frozen national snapshot independently of the world's
+        # standing army. The parent link and role bits are checked per UID.
+        types, leaders = Counter(), Counter()
+        for uid, off in current.units.items():
+            kind, hp, province = struct.unpack_from("<3H", turn, off + 32)
+            if (uid == meta["placeholders"][side] or not kind or not hp or province != pick["province"]
+                    or struct.unpack_from("<H", turn, off + 64)[0] != nation
+                    or struct.unpack_from("<i", turn, off + 81)[0] > 0):
+                continue
+            types[kind] += 1
+            if uid in current.commanders:
+                leaders[kind] += 1
+        prepared.setdefault("source_check", {})[side] = battle_roster.compare_source(
+            (types, leaders), army, nation, meta["placeholders"][side])
+    else:
+        prepared.setdefault("warnings", []).append(f"国家 {nation} 的战前单位表无法核对, 继续测试.")
     for uid, (kind, master, _) in army.items():
         if uid == meta["placeholders"][side] or not current or uid not in current.units:
             continue
@@ -157,7 +184,7 @@ def _bind_army(prepared, values, meta, side, army, path, turn, orders):
             origins[uid] = (uid, 0)
         prepared["expected_units"][uid] = unit_state.Expected(
             nation, kind, unit_state.current(turn, off, orders), god=arena_build._is_god_record(turn, off),
-            master=struct.unpack_from("<i", turn, off + 81)[0])
+            master=struct.unpack_from("<i", turn, off + 81)[0], rider=turn[off + 25] >> 7, mount=turn[off + 26] & 1)
 
 
 def prepare(job, data, request):
@@ -168,7 +195,7 @@ def prepare(job, data, request):
     prebattle_orders.ensure_prebattle(save, meta)
     prepared = scenario(meta)
     prepared.update(origins={}, plan_orders={}, expected_units={})
-    warnings = []
+    warnings = prepared["warnings"] = []
     raw = bytearray((save / "ftherlnd").read_bytes())
     armies = battle_roster.standing(raw, prepared)
     units = arena_build._ftherlnd_unit_table(raw)
@@ -264,7 +291,7 @@ def rebuild(handler, output, data):
     try:
         for side in SIDES:
             choice = data[side]
-            path, plan, ref = snapshot(output, choice["id"], choice["version"])
+            path, plan, ref = selected(output, choice)
             meta = plan["world"]
             config = plan["settings"]
             if side == "player":

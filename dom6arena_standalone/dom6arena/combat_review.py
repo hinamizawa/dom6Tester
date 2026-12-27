@@ -22,25 +22,26 @@ def block(log, report, province):
     return lines[:cutoff], first
 
 
-def script_matches(slots, casts):
-    """In-order alignment of opening casts. A free-cast slot consumes one cast."""
-    if slots is None:
-        return None
-    actions = [s.get("id", 0) for s in slots if "id" in s or s.get("marker") == 0]
-    expected = [spell for spell in actions if spell]
-    if not expected:
-        return None
+def opening_slots(actions, spells):
+    """Yield (active slot, cast) indices. A free slot consumes one cast."""
     # A skipped order does not shift every later match. Never search the
     # entire fight for incidental AI casts of the same spell.
     index = 0
-    hits = 0
-    for cast in casts[:len(actions)]:
+    for j, spell in enumerate(spells[:len(actions)]):
         for i in range(index, len(actions)):
-            if actions[i] in (0, cast["spell"]):
+            if actions[i] in (0, spell):
                 index = i + 1
-                hits += actions[i] != 0
+                yield i, j
                 break
-    return dict(matched=hits, ordered=len(expected))
+
+
+def script_matches(slots, casts):
+    actions = [s.get("id", 0) for s in slots or () if "id" in s or s.get("marker") == 0]
+    ordered = sum(bool(spell) for spell in actions)
+    if not ordered:
+        return None
+    pairs = opening_slots(actions, [c["spell"] for c in casts])
+    return dict(matched=sum(bool(actions[i]) for i, j in pairs), ordered=ordered)
 
 
 def enrich(detail, log, report, province):
@@ -150,11 +151,17 @@ def statistics(journal, participants):
 
 
 def cast_check(journal, participants, combat):
-    """Compare independently observed (caster, spell) pairs, including repetitions."""
-    detailed = Counter((source, text.partition(" casts ")[2]) for source, _, level, _, text in journal["rows"]
-                       if level == 1 and " casts " in text)
-    ordinary = Counter((participants[c["unit"]]["uid"], c["name"]) for c in combat["casts"] if c["unit"] is not None)
-    return dict(matched=(detailed & ordinary).total(), detailed=detailed.total(), ordinary=ordinary.total())
+    """Keep each cast in order, including gaps where no caster was identified."""
+    detailed = [(source, text.partition(" casts ")[2]) for source, _, level, _, text in journal["rows"]
+                if level == 1 and " casts " in text]
+    counts = Counter(p["uid"] for p in participants)
+    ordinary = []
+    for cast in combat["casts"]:
+        unit = cast.get("unit")
+        uid = participants[unit]["uid"] if type(unit) is int and 0 <= unit < len(participants) else None
+        ordinary.append((uid, cast["name"]) if uid is not None and counts[uid] == 1 else None)
+    return dict(matched=sum(a == b for a, b in zip(detailed, ordinary)), detailed=len(detailed),
+                ordinary=sum(pair is not None for pair in ordinary))
 
 
 def journal_page(journal, term, offset, level=0, uid=None, limit=150):

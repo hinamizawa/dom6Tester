@@ -415,6 +415,15 @@ const IndependentScout = (R => {
     return plan;
   }
 
-  return {options,terrainInfo,suggest,isScout,evidence,rank,totals,estimate,distribution,draft,active,counts,validate,split,key,range,rows};
+  function draftKey(candidate,settings) {
+    return JSON.stringify([key(candidate),...Object.keys(R.defaults).map(k=>String(settings[k]??R.defaults[k]))]);
+  }
+
+  function droppedExclusions(previous) {
+    const removed=new Set(previous?.excluded ?? []);
+    return (previous?.units ?? []).filter(u=>u.uid==null && removed.has(u.key));
+  }
+
+  return {options,terrainInfo,suggest,isScout,evidence,rank,totals,estimate,distribution,draft,active,counts,validate,split,key,range,rows,draftKey,droppedExclusions};
 })(typeof module!=="undefined" ? require("./independent_rules.js") : IndependentRules);
 if (typeof module!=="undefined") module.exports=IndependentScout;

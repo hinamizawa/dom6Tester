@@ -128,7 +128,9 @@ def _rows(job, settings, data):
                     {settings["player"]["nation"], settings["enemy"]["nation"]}):
                 raise ValueError("战报与批次不一致")
             seen.add(attempt)
-            yield dict(row, mode=settings["mode"], attempt=attempt)
+            record = dict(row, mode=settings["mode"], attempt=attempt)
+            record.pop("score_issue", None)  # Always recompute against the complete batch.
+            yield record
 
 
 def files(job, game):
@@ -191,7 +193,42 @@ def _describe(job, row, starred, settings):
                 available_detail=detail.is_file(), available_log=log.is_file())
 
 
+def score_rows(rows, *, require_seed=True):
+    """Reconcile historical results without discarding their reports or saves."""
+    def valid_seed(seed):
+        return type(seed) is int and 0 <= seed < 2**32  # VCR stores an unsigned word.
+
+    seen, conflicts = {}, set()
+    for row in rows:
+        seed = row.get("seed")
+        if row.get("mode") != "prebattle" and valid_seed(seed) and battlelog.valid_nation(row.get("winner")):
+            identity = tuple(row.get(k) for k in ("player", "enemy", "province", "winner"))
+            if seen.setdefault(seed, identity) != identity:
+                conflicts.add(seed)
+    accepted, reasons, used = [], {}, set()
+    for i, row in enumerate(rows):
+        seed = row.get("seed")
+        if row.get("mode") == "prebattle":
+            reasons[i] = "战前存档"
+        elif not battlelog.valid_nation(row.get("winner")):
+            reasons[i] = "胜方不明"
+        elif not valid_seed(seed):
+            if require_seed or "seed" in row:
+                reasons[i] = "缺少有效种子"
+        elif seed in conflicts:
+            reasons[i] = f"种子 {seed} 重复且战果或交战信息冲突"
+        elif seed in used:
+            reasons[i] = f"种子 {seed} 重复"
+        else:
+            used.add(seed)
+        if i not in reasons:
+            accepted.append(row)
+    return accepted, reasons
+
+
 def battle_summary(rows):
+    # Some legacy callers provide already validated results with no seed field.
+    rows, _ = score_rows(rows, require_seed=any("seed" in row or "game" in row or "attempt" in row for row in rows))
     if not rows or not all(battlelog.valid_nation(row.get("winner")) for row in rows):
         return {}
     fields = ("lost_units", "lost_commanders", "gold_loss", "unpriced_losses")
@@ -199,28 +236,55 @@ def battle_summary(rows):
     # A failed transfer can leave one trial under its staging nation. Use
     # each row's actual combatants for losses and wins. Preserve raw IDs too.
     labels = {"player": rows[0]["player"], "enemy": 0 if native else rows[0]["enemy"]}
+    def control(row):
+        if ("province_owner" in row or "game" in row) and not battlelog.valid_nation(row.get("province_owner")):
+            return "unknown"
+        value = row.get("control")
+        return value if value in ("attacker", "defender", "third_party") else "unknown"
+
     summary = dict(wins=dict(Counter(str(r["winner"]) for r in rows)),
                    third_party_wins=sum(r["winner"] not in (r["player"], r["enemy"]) for r in rows),
-                   control=dict(Counter(r.get("control", "unknown") for r in rows)))
+                   control=dict(Counter(control(r) for r in rows)))
     # Older reports can identify the winner without itemized casualty tables.
-    if all(str(r[side]) in (r.get("sides") or {}) for r in rows for side in labels):
-        summary["average_losses"] = {
-            str(n): {k: round(sum(r["sides"][str(r[side])].get(k, 0) for r in rows) / len(rows), 2)
-                     for k in fields} for side, n in labels.items()}
+    def losses(row, side):
+        data = row.get("sides")
+        values = data.get(str(row[side]), data.get(row[side])) if isinstance(data, dict) else None
+        return values if isinstance(values, dict) else {}
+
+    if any(losses(r, side) for r in rows for side in labels):
+        def average(side, k):
+            values = [losses(r, side).get(k) for r in rows]
+            if all(type(value) in (int, float) for value in values):
+                return round(sum(values) / len(values), 2)
+            return None
+        summary["average_losses"] = {str(n): {k: average(side, k) for k in fields} for side, n in labels.items()}
     if native:
         summary.update(native_defenses=native, enemy_wins=sum(r["winner"] == r["enemy"] for r in rows))
-        known = [r["native_retreat_losses"] for r in rows if "native_retreat_losses" in r]
+        known = [x for r in rows if "staging_nation" in r
+                 and isinstance(x := r.get("native_retreat_losses"), dict)
+                 and all(type(x.get(k)) is int and x[k] >= 0 for k in ("units", "commanders", "mount_bodies"))
+                 and x["commanders"] <= x["units"]]
         summary["native_retreat_losses"] = dict(
             reported=len(known), affected=sum(bool(x["units"] or x["mount_bodies"]) for x in known),
             **{k: sum(x[k] for x in known) for k in ("units", "commanders", "mount_bodies")})
-    attacks = [(r, god) for r in rows for god in r.get("pretender_outcomes", ()) if god["attacker"]]
+    attacks = [(r, god) for r in rows for god in (r.get("pretender_outcomes") or ())
+               if isinstance(god, dict) and god.get("attacker") is True]
     if attacks:
         summary["attacking_pretenders"] = dict(
-            battles=len(attacks), captured_alive=sum(g["captured_alive"] is True for _, g in attacks),
-            unresolved=sum(g["captured_alive"] is None for _, g in attacks),
-            deaths=sum(g["state"] == "dead" for _, g in attacks),
-            victory_deaths=sum(g["state"] == "dead" and r["winner"] == g["nation"] for r, g in attacks))
+            battles=len(attacks), captured_alive=sum(g.get("captured_alive") is True for _, g in attacks),
+            unresolved=sum(type(g.get("captured_alive")) is not bool for _, g in attacks),
+            deaths=sum(g.get("state") == "dead" for _, g in attacks),
+            victory_deaths=sum(g.get("state") == "dead" and r["winner"] == g.get("nation") for r, g in attacks))
     return summary
+
+
+def campaign_id(settings):
+    """Group only verified source signatures, never display names alone."""
+    sig = settings.get("signature")
+    if isinstance(sig, dict) and sig.get("campaign") and sig.get("maps") and isinstance(sig.get("mods"), list):
+        return hashlib.sha256(json.dumps(sig, sort_keys=True).encode()).hexdigest()
+    key = settings.get("campaign_id")
+    return key if isinstance(key, str) and _HASH.fullmatch(key) else None
 
 
 def describe(job, *, active=False, details=True):
@@ -233,6 +297,10 @@ def describe(job, *, active=False, details=True):
         notes = dict(name="", note="", favorite=False, starred=[])
     rows = [_describe(job, r, notes["starred"], settings) for r in _rows(job, settings, data)]
     rows.sort(key=lambda r: r["attempt"])
+    scored, omitted = score_rows(rows) if settings["mode"] == "auto" else ([], {})
+    for i, reason in omitted.items():
+        rows[i]["score_issue"] = reason
+        warnings.append(f"试验 {rows[i]['attempt']} 未计分 · {reason}")
     player, enemy = (settings[k]["nation"] for k in ("player", "enemy"))
     count = settings.get("count", 1)
     if len(rows) > count:
@@ -242,15 +310,16 @@ def describe(job, *, active=False, details=True):
     game = settings.get("source_game") or game or next(iter(data["battles"]), "—")
     turn = settings["player"].get("turn", turn)
     names = gamedata.nations()
-    entry = dict(batch=job.name, game=game, turn=turn, enemy_turn=settings["enemy"].get("turn", turn),
+    entry = dict(batch=job.name, game=game, campaign_id=campaign_id(settings), turn=turn, enemy_turn=settings["enemy"].get("turn", turn),
                  player=player, enemy=enemy, nations={n: names[n].name if n in names else str(n) for n in (player, enemy)},
-                 mode=settings["mode"], count=count, completed=len(rows), wins=sum(r.get("winner") == player for r in rows),
+                 mode=settings["mode"], count=count, completed=len(rows), wins=sum(r["winner"] == player for r in scored),
+                 attempted=len(rows) + len(data.get("failures", [])), scored=len(scored),
                  retained=sum(r["retained"] for r in rows), time=timestamp, size=_bytes(job), status=status, **notes)
     if settings.get("series_key"):
         entry["series"] = settings["series_key"]
     if isinstance(settings.get("_arena_plan"), dict):
         entry["plan"] = {k: settings["_arena_plan"][k] for k in ("id", "version", "sha256")}
-    if any(r.get("deployment") for r in rows) or (
+    if any(r.get("deployment") and r.get("retained") for r in rows) or (
             (entry.get("plan") or any(r.get("opening") for r in rows)) and _path(job, "opening.zip").is_file()):
         entry["can_recover"] = True
     if settings["enemy"].get("source_nation") == 0:
@@ -262,7 +331,7 @@ def describe(job, *, active=False, details=True):
         with (config.DATA_DIR / "items.csv").open(encoding="utf-8-sig") as handle:
             items = {r["id"]: r["name"] for r in csv.DictReader(handle, delimiter="\t")}
         entry.update(rows=rows, settings=settings, failures=data.get("failures", []), warnings=warnings,
-                     summary=data.get("summary") or battle_summary(rows), item_names=items)
+                     summary=battle_summary(scored), item_names=items)
     return entry
 
 
@@ -316,7 +385,7 @@ def annotate(job, data):
         Path(stream.name).replace(path)
 
 
-def source_files(job, settings, library, engine, saves):
+def source_files(job, settings, library, engine, saves, *, preview=False):
     """Recover by exact digest only. Old paths in a manifest never grant filesystem access."""
     _, data, _ = _settings(job)
     hashes = data.get("source_hashes", {})
@@ -364,8 +433,11 @@ def source_files(job, settings, library, engine, saves):
                           and hashlib.sha256(p.read_bytes()).hexdigest() == key), None)
             if not match:
                 raise ValueError(f"未找到匹配的原始回合 {name} ({key[:10]})，请在回合档案中导入后重试")
-            turn_archive.capture(match, root=library, engine=engine, expected=key)
-            path = turn_archive.resolve(library, key)
+            if preview:
+                path = match
+            else:
+                turn_archive.capture(match, root=library, engine=engine, expected=key)
+                path = turn_archive.resolve(library, key)
         paths.append(path)
     for side, default in (("player", 0), ("enemy", 1)):
         for pick in settings[side]["picks"]:

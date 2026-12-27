@@ -24,7 +24,7 @@ import webbrowser
 from . import config, desktop_backup, roster, test_library, turn_archive
 from .desktop_backend import checked_output, compatible_sources, load
 from .desktop_process import command, start_backend
-from .session import RunLog, Tabs
+from .session import RunLog, Tabs, diagnostic
 
 PROJECT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).with_name("desktop_web")
@@ -61,7 +61,7 @@ ASSETS = {
 PATH_FIELDS = ("root", "engine", "output")
 for filename in ("turn-intel.js", "turn-intel.css", "terrain.js", "cartography.js", "studio.js", "studio.css",
                  "field-guide.css", "independent_rules.js", "independent_scout.js",
-                 "independent.json", "field-guide.js", "muster.js", "session.js"):
+                 "independent.json", "guide-filters.js", "field-guide.js", "muster.js", "session.js"):
     mime = {".css": "text/css", ".js": "text/javascript", ".json": "application/json"}
     ASSETS[filename] = (filename, mime[Path(filename).suffix] + "; charset=utf-8")
 
@@ -157,6 +157,14 @@ def web_defaults():
     if settings.get("battlefield") in ("manual", "auto"):
         result["battlefield"] = settings["battlefield"]
     result["journal"] = settings.get("journal") is True
+    if settings.get("map_wrap") in ("repeat", "map", "single"):
+        result["map_wrap"] = settings["map_wrap"]
+    if settings.get("model_density") in (4, 8, 16):
+        result["model_density"] = settings["model_density"]
+    if settings.get("research_view") in ("levels", "queue"):
+        result["research_view"] = settings["research_view"]
+    result["campaign_home"] = settings.get("campaign_home") is not False
+    result["nation_borders"] = settings.get("nation_borders") is not False
     for option in ("keep_opening", "compress_replays"):
         result[option] = settings.get(option) is True
     return result
@@ -636,7 +644,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def failure(self, error, code=400):
-        self.reply({"error": str(error)}, code=code)
+        self.reply({"error": str(error), "diagnostic": diagnostic(error)}, code=code)
 
     def route(self):
         parsed = urlsplit(self.path)
@@ -744,7 +752,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply((STATIC / name).read_bytes(), kind)
             elif action == "settings":
                 paths = self.server.paths
-                self.reply({**paths, "preferred": self.server.game or paths["preferred"],
+                self.reply({**paths, "preferred": self.server.game or paths["preferred"], "requested_game": bool(self.server.game),
                             "default_data": str(self.server.default_data),
                             "default_root": self.server.default_root, "native_picker": native_picker_available(),
                             "forest": (STATIC / "forest.jpg").is_file(), "web_defaults": web_defaults(),
@@ -813,6 +821,7 @@ class Handler(BaseHTTPRequestHandler):
                 import struct
                 # Counts and offsets come from Plane.read, which validates every anchor.
                 header = json.dumps({"width": plane.width, "height": plane.height, "first": plane.first,
+                                     "wrap": plane.wrap,
                                      "relief": relief, "terrain": {kind: (label, color)
                                                  for kind, (_, label, color) in TERRAIN.items()},
                                      "anchors": [(x, y, terrain_types(mask))

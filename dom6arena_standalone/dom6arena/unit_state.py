@@ -177,17 +177,48 @@ class Expected(NamedTuple):
     god: bool = False
     squad: int | None = None
     master: int | None = None
+    rider: int | None = None
+    mount: int | None = None
 
 
-def bind(raw, base, stride, armies, gods):
-    """Bind to the final slot after merges, exclusions and mount remapping."""
+def _links(uid, entry, actual, where, warn, *, replay=False):
+    differences = [f'{label} {want} → {got}' for label, want, got in zip(
+        ('父单位', '骑手位', '坐骑位'), (entry.master, entry.rider, entry.mount), actual, strict=True)
+        if want is not None and got != want]
+    if differences:
+        message = f'{where} 国家 {entry.nation} 单位 {uid} 的骑乘关系改变 ({", ".join(differences)})'
+        if warn is None:
+            raise TrialError('replay.links' if replay else 'prepared.links', message)
+        warn(message)
+
+
+def _record_links(raw, off):
+    return struct.unpack_from('<i', raw, off + 81)[0], (raw[off + 25] >> 7) & 1, raw[off + 26] & 1
+
+
+def bind(raw, base, stride, armies, gods, *, warn=None):
+    """Derive expected parent IDs from allocation, independently of the writer."""
     expected = {}
+    gods = list(gods)
     for nation, slots, specs in armies:
+        destination = {s['src_uid']: (off - base) // stride + 1
+                       for off, s in zip(slots, specs, strict=True) if s.get('src_uid') is not None}
+        for owner, off, record in gods:
+            if owner == nation and record and record.get('uid') is not None:
+                destination[record['uid']] = (off - base) // stride + 1
         for off, spec in zip(slots, specs, strict=True):
             uid = (off - base) // stride + 1
-            master, = struct.unpack_from('<i', raw, off + 81)
+            master = spec.get('master', -1)
+            rider = int(bool(spec.get('rider')))
+            mount = int(master > 0 and not rider)
+            if warn and spec.get('mount') not in (None, mount):
+                warn(f'国家 {nation} 单位 {uid} 的来源坐骑位与骑乘关系不一致, 按父单位和骑手位处理.')
+            if master > 0:
+                if master not in destination and warn:
+                    warn(f'国家 {nation} 单位 {uid} 无法对应原父单位 {master}.')
+                master = destination.get(master, -1)
             state = spec.get('state') or initial(spec)
-            expected[uid] = Expected(nation, spec['type'], state, master=master)
+            expected[uid] = Expected(nation, spec['type'], state, master=master, rider=rider, mount=mount)
     for nation, off, record in gods:
         if not record:
             continue
@@ -196,7 +227,10 @@ def bind(raw, base, stride, armies, gods):
             uid = (off - base) // stride + 1
             if struct.unpack_from('<H', raw, off + 32)[0] != record['type']:
                 raise ValueError(f'神明 {uid} 的形态与来源不一致')
-            expected[uid] = Expected(nation, record['type'], spec['state'], True)
+            expected[uid] = Expected(nation, record['type'], spec['state'], True, master=spec.get('master'),
+                                     rider=spec.get('rider'), mount=spec.get('mount'))
+    for uid, entry in expected.items():
+        _links(uid, entry, _record_links(raw, base + (uid - 1) * stride), '测试局初始名单', warn)
     return expected
 
 
@@ -297,11 +331,7 @@ def verify_prepared(save, expected, participants, *, warn=None):
     raw = (save / 'ftherlnd').read_bytes()
     for uid, off, entry in _world(raw, expected, warn):
         _check(uid, entry, read(raw, off), '战前存档', warn=warn)
-        if entry.master is not None and struct.unpack_from('<i', raw, off + 81)[0] != entry.master:
-            message = f'准备回合后单位 {uid} 的骑乘关系改变'
-            if warn is None:
-                raise ValueError(message)
-            warn(message)
+        _links(uid, entry, _record_links(raw, off), '战前存档', warn)
         # The host can renumber squads during setup. Check the leader
         # separately in combined.check_prepared, then bind the final ID.
         expected[uid] = entry._replace(squad=struct.unpack_from('<I', raw, off + 28)[0])
@@ -315,6 +345,7 @@ def verify_prepared(save, expected, participants, *, warn=None):
             if entry.nation == viewer:
                 # Opponents may receive a partial view of the same unit.
                 _check(uid, entry, read(raw, off), path.name, warn=warn)
+                _links(uid, entry, _record_links(raw, off), path.name, warn)
                 missing.discard(uid)
     if missing:
         message = f'所属国家的战前回合中缺少单位 {min(missing)} 等 {len(missing)} 个单位, 以测试局世界档为准'
@@ -343,6 +374,7 @@ def verify_orders(save, expected, *, warn):
                 warn(f'{path.name} 中无法核实单位 {uid} 的身份.')
                 continue
             _check(uid, entry, read(raw, off), path.name, warn=warn)
+            _links(uid, entry, _record_links(raw, off), path.name, warn)
 
 
 def verify_replay(expected, nation, snapshots, province, moved=None, *, warn=None):
@@ -358,9 +390,9 @@ def verify_replay(expected, nation, snapshots, province, moved=None, *, warn=Non
                 raise TrialError('replay.identity', message)
             warn(message)
             continue
-        if ((entry.squad is not None and snap['squad'] != entry.squad)
-                or (entry.master is not None and snap['master'] != entry.master)):
-            message = f'回放中单位 {uid} 的编队或骑乘关系改变'
+        _links(uid, entry, (snap.get('master'), snap.get('rider'), snap.get('mount')), '战斗回放', warn, replay=True)
+        if entry.squad is not None and snap['squad'] != entry.squad:
+            message = f'回放中单位 {uid} 的编队改变'
             if warn is None:
                 raise TrialError('replay.links', message)
             warn(message)

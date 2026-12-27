@@ -18,9 +18,10 @@ FieldGuide.plan = async function plan(source = null, number = null) {
   const report = p.scout_report || {units:[]};
   const province = {...p, scout_report:report};
   const original = source ? S.suggest(data,province) : {opts:{...R.defaults}};
-  const previous = source && selections.enemy.find(k => k.kind === "scout" && k.sourceId === source.id && k.province === number);
-  const saved = previous?.formation;
+  const previous = source && selections.enemy.find(k => k.kind === "scout" && k.nation===0 && k.province===number);
+  const saved = previous && previous.sourceId===source.id ? previous.formation : null;
   const settings = {...R.defaults, ...original.opts, ...saved?.options};
+  const drafts = new Map();
   let result, chosen, draft, cursor = 0;
   const templates = new Map(data.rows.map(row => [row.id,row]));
   const filters = node("div","bar guide-filters"), elements = {};
@@ -80,25 +81,49 @@ FieldGuide.plan = async function plan(source = null, number = null) {
   search.placeholder = "筛选名称、兵种或编制编号";
   search.setAttribute("aria-label",search.placeholder);
   search.oninput = () => renderList();
-  bar.append(search,action("重置条件",() => {
+  bar.append(search,action("编制索引",()=>openIndex()),action("重置条件",() => {
     Object.assign(settings,R.defaults,original.opts);
     search.value = "";
     rank();
   }),count,totals);
   const error = element("small");
   error.setAttribute("role","alert");
+  const losses=S.droppedExclusions(previous);
+  const caution=element("details"), acknowledge=element("input");
+  if (losses.length) {
+    const label=element("label"," 确认重建这些模拟单位, 之后重新筛选");
+    acknowledge.type="checkbox";
+    label.className="guide-acknowledge";
+    acknowledge.onchange=summary;
+    label.prepend(acknowledge);
+    caution.open=true;
+    caution.append(element("summary","重建将清除 "+losses.length+" 个匿名单位的排除记录"),label);
+    const kinds=new Map();
+    for (const unit of losses) {
+      const kind=unit.name+" #"+unit.id;
+      if (!kinds.has(kind)) kinds.set(kind,[]);
+      kinds.get(kind).push(unit.key);
+    }
+    for (const [kind,keys] of kinds) caution.append(element("p",kind+" × "+keys.length+" · "+keys.join(", ")));
+    box.append(caution);
+  }
   const apply = action(previous ? "更新敌方方案" : "加入敌方",async () => {
-    if (!draft || !source || S.validate(draft)) return;
+    if (!draft || !source || S.validate(draft) || (losses.length && !acknowledge.checked)) return;
     apply.disabled = true;
+    filters.inert = bar.inert = layout.inert = caution.inert = true;
     error.textContent = "正在核对原始记录…";
     try {
       const candidate = {kind:"scout",copy:"scout",nation:0,province:number,
         title:"推测独立军 · " + S.key(chosen), formation:structuredClone(draft)};
-      await addPick("enemy",candidate,source,"before");
+      await addPick("enemy",candidate,source,"before",()=>box.open);
+      if (!box.open) return;
       if (selections.enemy.some(k => k.formation === candidate.formation)) box.close();
       else error.textContent = "来源已变化或正在读取, 请重试.";
     } catch (problem) { error.textContent = problem.message; }
-    finally { apply.disabled = false; }
+    finally {
+      filters.inert = bar.inert = layout.inert = caution.inert = false;
+      apply.disabled = !!S.validate(draft) || !!(losses.length && !acknowledge.checked);
+    }
   });
   if (source) {
     apply.className = "primary";
@@ -109,6 +134,49 @@ FieldGuide.plan = async function plan(source = null, number = null) {
     "可在没有存档时查阅或试算. 从地图上的侦察省份进入可将方案加入敌方."));
   function title(c) {
     return (data.names[c.base.row.pool] || "额外守军") + " · " + S.key(c);
+  }
+  let index;
+  function openIndex() {
+    const book=dialog("编制索引 · 全部开局条件");
+    book.classList.add("guide-index");
+    const input=element("input"), total=element("small"), menu=node("div","guide-results"), sheet=node("section","guide-sheet");
+    input.type="search";
+    input.placeholder="兵种、专名、装备、地点或编号";
+    input.setAttribute("aria-label",input.placeholder);
+    const columns=node("div","guide-columns"), tools=node("div","bar");
+    tools.append(input,total,element("small","跨时代和地形检索, 不改变当前推演."));
+    columns.append(menu,sheet);
+    book.append(tools,columns);
+    index ??= data.rows.map(row=>R.indexEntry(data,row));
+    function detail(entry,button) {
+      for (const item of menu.children) item.setAttribute("aria-pressed",String(item===button));
+      sheet.replaceChildren(element("h3",entry.row.id+" · "+entry.group),
+        element("p","生成条件 · S 为有效强度. 以下列出各条件下可能出现的单位与装备, 包括随机结果."));
+      sheet.append(element("small",R.indexRoutes(data,entry).join(" / ")));
+      for (const {kind,id,name,label} of entry.links) {
+        const line=node("div","bar");
+        line.append(element("small",label),link(kind,id,name+" #"+id));
+        sheet.append(line);
+      }
+      sheet.scrollTop=0;
+    }
+    function filterIndex() {
+      const rows=index.filter(entry=>entry.matches(input.value));
+      total.textContent=rows.length+" / "+index.length;
+      menu.replaceChildren();
+      sheet.replaceChildren();
+      for (const entry of rows) {
+        const button=action(entry.row.id+" · "+entry.group,()=>detail(entry,button));
+        button.append(element("small",entry.row.groups.map(g=>g.name||data.units[g.id]).join(" / ")));
+        menu.append(button);
+      }
+      menu.scrollTop=0;
+      if (rows.length) detail(rows[0],menu.firstChild);
+      else sheet.append(element("p","没有匹配记录."));
+    }
+    input.oninput=filterIndex;
+    filterIndex();
+    input.focus();
   }
   function rank(restore=false) {
     for (const [key,control] of Object.entries(elements)) {
@@ -157,7 +225,9 @@ FieldGuide.plan = async function plan(source = null, number = null) {
   }
   function select(c, initial) {
     chosen = c;
-    draft = initial || S.draft(c,settings,report,source ? "report" : "mean");
+    const key=S.draftKey(c,settings);
+    draft = initial || drafts.get(key) || S.draft(c,settings,report,source ? "report" : "mean");
+    drafts.set(key,draft);
     for (const btn of list.querySelectorAll("[data-key]")) btn.setAttribute("aria-pressed",String(btn.dataset.key === S.key(c)));
     draw();
   }
@@ -165,7 +235,7 @@ FieldGuide.plan = async function plan(source = null, number = null) {
     const sizes = S.counts(draft);
     error.textContent = S.validate(draft);
     totals.textContent = "方案 · " + sizes.leaders + " 将 / " + sizes.troops + " 兵";
-    apply.disabled = !!error.textContent;
+    apply.disabled = !!error.textContent || !!(losses.length && !acknowledge.checked);
   }
   function draw() {
     const c = chosen;
@@ -173,17 +243,47 @@ FieldGuide.plan = async function plan(source = null, number = null) {
     for (const [mode,label] of [["report","按侦察"],["low","偏少"],["mean","均值"],["high","偏多"]]) {
       if (mode !== "report" || source) preset.append(action(label,() => {
         draft = S.draft(c,settings,report,mode);
+        drafts.set(S.draftKey(c,settings),draft);
         draw();
       }));
     }
     panel.replaceChildren(element("h3",title(c)),element("p","开局人数 " + S.range(S.totals(c)) +
       (source ? " · 结合侦察 " + S.range(S.estimate(c)) : "")),preset);
+    if (source) {
+      const why=element("details"), context=p.independent ?? {};
+      const missing=[];
+      if (context.era==null) missing.push("时代默认 MA");
+      if (context.strength==null) missing.push("强度默认 "+R.defaults.strength);
+      if (context.initial==null) missing.push(p.population!=null?"以当前人口代替开局人口":"人口默认 "+R.defaults.population);
+      if (!p.throne && context.vp==null) missing.push("胜利点默认 0");
+      if (!p.field?.poptype) missing.push("居民未知, 不限类型");
+      if (original.relaxed) missing.push("原居民条件无解, 已放宽");
+      if (S.draftKey(c,settings)!==S.draftKey(c,original.opts)) missing.push("条件已手动调整");
+      const {accounted,denominator,remainder}=TurnIntel.scoutShares(report);
+      why.open=true;
+      why.append(element("summary","第 "+(result.list.indexOf(c)+1)+" 位 · 线索符合 "+c.hits.length+"/"+result.seen.length),
+        element("small","先比较未匹配的确切编号数, 再比较全部未匹配数. 同分参考生成权重、人数、首领与地点."),
+        element("p","报告总数 "+(report.total??"未知")+" · 各项合计 "+accounted+" (含推算)"+
+          (report.total && remainder<0?" · 超出报告 "+(-remainder)+" 人":report.total && remainder>0?" · 另有 "+remainder+" 人种类未知":"")));
+      for (const clue of result.seen) {
+        const match=c.matches.get(clue);
+        const line=element("div",clue.name+" × "+(clue.count??"?")+(clue.estimated?" (推算)":"")+
+          (denominator && clue.count!=null?" · "+(100*clue.count/denominator).toFixed(1)+"%":"")+
+          (clue.confirmed?" · 编号 #"+clue.id:" · 仅按名称")+(clue.leader?" · 首领 "+clue.leader.personal:"")+
+          (match?" → #"+match.join(", #"):" · 未匹配"));
+        if (!match) line.className="clue-miss";
+        why.append(line);
+      }
+      if (c.site) why.append(element("div","地点吻合 · "+data.sites[c.site]+" #"+c.site));
+      if (missing.length) why.append(element("small","初始推演假设 · "+missing.join(" / ")));
+      panel.append(why);
+    }
     for (const row of S.rows(c)) if (row.site) panel.append(link("site",row.site,data.sites[row.site]));
     for (const g of draft.groups) {
       const group = templates.get(g.row).groups[g.index], section = node("section","guide-group");
       function quantity(obj,label,change) {
         const line = node("div","bar"), input = element("input");
-        input.type = "number"; input.min = "0"; input.max = "10000"; input.value = obj.count;
+        input.type = "number"; input.min = "0"; input.max = "10000"; input.value = Number.isInteger(obj.count)?obj.count:"";
         input.setAttribute("aria-label",label + " " + data.units[obj.id] + " 数量");
         input.oninput = () => { obj.count = input.valueAsNumber; change?.(); summary(); };
         line.append(element("small",label),link("unit",obj.id,data.units[obj.id]),input);

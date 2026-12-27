@@ -226,7 +226,13 @@ def research_overview(turn, raw, own, *, replays=False, backup=None):
     except (ValueError, IndexError, struct.error):
         designs = []
     participants.update(d["nation"] for d in designs if d["nation"] >= 5 and d["god"].strip())
+    # Keep the observer's spell list out of researchEvidence and arena inputs.
+    try:
+        spells = research.find_turn_research(raw).spells if own == research.file_nation(raw) else None
+    except (ValueError, struct.error):
+        spells = None
     return {"research": profiles, "participants": sorted(participants), "difficulty": research.difficulty(raw),
+            "recorded_spells": spells,
             "research_conflicts": sorted(conflicts), "partial_research": partial}
 
 

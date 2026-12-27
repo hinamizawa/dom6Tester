@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import struct
 
-from . import arena_build as build, battle_scripts, binary_records, gamedata, pretenders, research, trn_parse, unit_state
+from . import arena_build as build, battle_scripts, binary_records, gamedata, pretenders, report_army, research, trn_parse, unit_state
 from .trial_errors import notice
 
 
@@ -101,10 +101,8 @@ def _current(raw, pick, orders):
     units = build._without_debug(raw, current)
     specs = build._army_unitspecs(raw, units, orders)
     squads = trn_parse.order_squads(raw, orders)
-    mounted = defaultdict(list)
-    for spec in specs:
-        if spec["master"] > 0:
-            mounted[spec["master"]].append(spec)
+    by_uid = {s["src_uid"]: s for s in specs}
+    families = build._families({uid: s["master"] for uid, s in by_uid.items()})
     rows = []
     for unit, spec in zip(units, specs, strict=True):
         if spec["master"] > 0:
@@ -119,7 +117,8 @@ def _current(raw, pick, orders):
             com = pretenders.current_commander(raw, unit, design, orders)
         else:
             com = build._source_com(orders, raw, uid)
-        if uid in mounted:
+        mounts = [by_uid[k] for k in families.get(uid, ())]
+        if mounts:
             spec.update(master=-2, rider=1)
         commander = (squad == 0xffffffff and binary_records.current(raw) is None
                      and gamedata.unit_type_role(kind) == "cmdr")
@@ -128,7 +127,7 @@ def _current(raw, pick, orders):
         # primary turn. Other turns carry their own decoded state in spec.
         if real_god and pick.get("_primary"):
             row["pos"] = unit["pos"]
-        rows.append(dict(row, spec=spec, com=com, mounts=mounted[uid], real_god=real_god))
+        rows.append(dict(row, spec=spec, com=com, mounts=mounts, real_god=real_god))
     return rows
 
 
@@ -181,24 +180,16 @@ def _battle(raw, pick):
     kinds, details = build._report_details(raw, [entry], side)
     snaps = build._selected_snapshots(raw, entry)
     if phase == "after":
-        current = {r["uid"]: r for r in trn_parse.current_unit_records(raw)
-                   if r["nation"] == nation and snaps.get(r["uid"], {}).get("type") == r["type"]}
+        units = trn_parse.current_unit_records(raw)
+        current = report_army.current_roots(raw, nation, snaps, units)
         if not all(r and r.get("historical") for r in details):
             details = _survivors(raw, report, nation, snaps, kinds, details, current)
-    live_mounts = defaultdict(list)
-    if phase == "after":
-        for u in trn_parse.current_unit_records(raw):
-            if u["nation"] == nation and "pos" in u:
-                master, = struct.unpack_from("<i", raw, u["pos"] + 85)
-                if master > 0 and master in current:
-                    live_mounts[master].extend(build._army_unitspecs(raw, [u]))
-    mounted = defaultdict(list)
-    for uid, snap in snaps.items():
-        if snap["master"] > 0 and phase != "after":
-            mounted[snap["master"]].append(dict(type=snap["type"], hp=snap["hp"], xp=snap.get("xp"),
-                                               state=snap.get("state"), src_uid=uid,
-                                               unresolved=snap.get("unresolved"),
-                                               master=snap["master"], rider=0))
+        live_units = {u["uid"]: u for u in units if u["nation"] == nation and "pos" in u}
+        families = build._families({uid: struct.unpack_from("<i", raw, u["pos"] + 85)[0]
+                                    for uid, u in live_units.items()})
+        families = {uid: parts for uid, parts in families.items() if uid in current}
+    else:
+        families = build._families({uid: s["master"] for uid, s in snaps.items()})
     rows = []
     for index, (kind, detail) in enumerate(zip(kinds, details, strict=True)):
         record = detail or {}
@@ -227,17 +218,19 @@ def _battle(raw, pick):
         elif "real_god" in record:
             row["real_god"] = record["real_god"]
         source = (snap if phase == "before" else record) if uid is not None else {}
-        mounts = live_mounts[uid] if phase == "after" else mounted[uid]
+        children = families.get(uid, ())
+        mounts = (build._army_unitspecs(raw, [live_units[k] for k in children]) if phase == "after"
+                  else [dict(snaps[k], src_uid=k) for k in children])
         unit = gamedata.units().get(kind)
         if phase == "after" and uid in current and "pos" in current[uid]:
             live, = build._army_unitspecs(raw, [current[uid]])
             source = dict(source, master=live["master"], rider=live["rider"], unresolved=live.get("unresolved"))
-            if not mounts and (live["master"] == -2 or live["rider"]):
+            if not any(not m["rider"] for m in mounts) and (live["master"] == -2 or live["rider"]):
                 # Preserve a confirmed rider even in a limited view missing the mount body.
-                kind_hint = next((s["type"] for s in snaps.values() if s["master"] == uid),
+                kind_hint = next((s["type"] for s in snaps.values() if s["master"] == uid and not s.get("rider")),
                                  unit.mount if unit else None)
                 if kind_hint:
-                    mounts = [{"type": kind_hint}]
+                    mounts.append({"type": kind_hint})
                     notice(f"单位 {uid} 仍有骑乘标记, 缺少坐骑记录, 按兵种 {kind_hint} 估计坐骑.")
         elif uid is None and unit and unit.mount:
             mounts = [{"type": unit.mount}]

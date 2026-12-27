@@ -33,13 +33,14 @@
   <link rel="stylesheet" href="studio.css">
   <script defer src="independent_rules.js"></script>
   <script defer src="independent_scout.js"></script>
+  <script defer src="guide-filters.js"></script>
   <script defer src="field-guide.js"></script>
   <script defer src="muster.js"></script>
   <script defer src="turn-intel.js"></script>
   <script defer src="studio.js"></script>
   <script defer src="session.js"></script>
 </head>
-<body>
+<body class="campaign-empty">
 <header class="masthead"><div class="heading-lockup">
   <span class="standard" aria-hidden="true">✦</span><div><div class="brand">DOM6TESTER</div><h1>战争推演室</h1></div></div>
   <nav aria-label="工作区"><a href="#workspace">战场配置</a><a href="#reports">战报簿</a>
@@ -54,12 +55,14 @@
     <button type="button" id="find-game" aria-haspopup="dialog" disabled>查找存档</button>
     <select id="turn" aria-label="我方回合文件" disabled><option>选择回合</option></select>
     <button id="archive" type="button">历史文件</button>
+  </div>
+  <label><input id="linked" type="checkbox" checked>敌方使用相同回合</label>
+  <details class="source-more"><summary>更多</summary><div class="bar">
     <button id="reload" type="button">重新读取</button>
     <button id="refresh-orders" type="button" disabled title="只重读我方当前主回合的命令, 保留按身份核对的选择">刷新 .2h</button>
     <label title="只影响刷新时更换指挥官的士兵. 失去指挥官的士兵取消勾选."><input type="checkbox" id="follow-orders"> 改隶随新指挥官</label>
-  </div>
-  <label><input id="linked" type="checkbox" checked>敌方使用相同回合</label>
-  <button id="settings" type="button" disabled>路径设置</button>
+    <button id="settings" type="button" disabled>路径设置</button>
+  </div></details>
   <div class="turn-row" id="enemy-row" hidden>
     <label>敌方来源 <select id="enemy-game" aria-label="敌方存档" disabled></select></label>
     <button type="button" id="enemy-find-game" aria-haspopup="dialog" disabled>查找存档</button>
@@ -297,8 +300,25 @@
           <label><input type="checkbox" id="layer-report" checked>战报</label>
           <label><input type="checkbox" id="layer-selected" checked>已选部队来源</label>
           <label><input type="checkbox" id="layer-flags" checked>国家旗帜</label>
+          <label><input type="checkbox" id="layer-borders" checked>国界与归属未明边缘</label>
           <label><input type="checkbox" id="layer-ids" checked>省份编号</label>
-          <small>圆点大小表示兵力范围，悬停查看详情。</small>
+          <small id="flag-coverage"></small>
+          <label>地图边缘
+            <select id="map-wrap">
+              <option value="repeat">四向平铺</option>
+              <option value="map">遵循地图</option>
+              <option value="single">只显示一次</option>
+            </select>
+          </label>
+          <small id="wrap-note">平铺仅供浏览, 不代表行军路线.</small>
+          <label>兵模密度
+            <select id="model-density">
+              <option value="4">每 4 人</option>
+              <option value="8" selected>每 8 人</option>
+              <option value="16">每 16 人</option>
+            </select>
+          </label>
+          <small>启用代表兵种并放大查看. 每组最多 24 个兵模, ≈ 表示估计.</small>
         </div>
       </details>
       <button id="preview" type="button" disabled>预览布阵</button>
@@ -341,10 +361,14 @@
     <div id="map-key" class="map-key" hidden>
       <ul id="map-legend" aria-label="地图着色图例"></ul>
       <ul class="map-selection-key" aria-label="部队标记">
+        <li data-layer="borders"><span class="border-key"></span>国界</li>
+        <li data-layer="borders"><span class="border-key uncertain"></span>一侧归属未明</li>
         <li data-layer="own"><span class="map-force"></span>当前军队</li>
         <li data-layer="scout"><span class="map-force scout"></span>侦察估计</li>
         <li data-layer="report"><span class="map-report"></span>战报</li>
         <li data-layer="landmarks">★ 首都 · ♛ 王座</li>
+        <li data-layer="sites">◆ 当前槽位</li>
+        <li data-layer="leads">◇ 最近战报 · ◌ 仅旧报</li>
         <li data-layer="selected"><span class="map-swatch player-mark"></span>我方已选</li>
         <li data-layer="selected"><span class="map-swatch enemy-mark"></span>敌方已选</li>
       </ul>
@@ -468,10 +492,10 @@
     <button id="open-tests" type="button" aria-haspopup="dialog">历史测试</button>
   </div>
   <details id="run-log">
-    <summary>运行日志</summary>
-    <div class="bar"><button type="button" id="download-log">导出日志</button>
+    <summary>运行日志 <time id="run-elapsed"></time></summary>
+    <div class="bar"><button type="button" id="download-run-log">导出日志</button>
     <small>时间从启动测试起算。导出不含存档路径、命令和战斗详情。</small></div>
-    <pre id="run-times" style="max-height:13em;overflow:auto;white-space:pre-wrap"></pre>
+    <pre id="run-times"></pre>
   </details>
   <details id="batch-failures" hidden>
     <summary></summary>
@@ -548,6 +572,9 @@
     <button type="button" id="roster-include">勾选匹配项</button>
     <button type="button" id="roster-exclude">排除匹配项</button>
     <button type="button" id="roster-only" title="本来源只保留当前筛选匹配的所有页">只选匹配项</button>
+    <button type="button" id="roster-team-include" title="包含匹配项的队长与全部部下, 涵盖所有页">勾选匹配整队</button>
+    <button type="button" id="roster-team-exclude" title="排除匹配项的队长与全部部下, 涵盖所有页">排除匹配整队</button>
+    <button type="button" id="roster-team-only" title="本来源只保留匹配整队及匹配的散兵">只选匹配整队</button>
     <button type="button" id="roster-formed" title="仅保留本来源里原有编队的指挥官及其部队，作用于所有页">只选编队</button>
     <button type="button" id="roster-restore">全部恢复</button>
     <button type="button" id="roster-idle" title="仅取消本来源中确认没有脚本和战斗指令的指挥官, 不改变士兵选择">取消无脚本</button>

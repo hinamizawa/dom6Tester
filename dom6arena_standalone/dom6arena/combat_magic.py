@@ -9,6 +9,7 @@ import re
 from . import gamedata
 from .combat_catalog import summoned_type as _summoned_type
 from .communion_losses import CAST
+from .combat_review import opening_slots
 
 PREPARE = re.compile(r"^.+? prepares to cast (.+)$")
 CIRCLE = re.compile(r"^(Communion|Sabbath|Chorus) (Slave|Master)$")
@@ -68,7 +69,8 @@ def _scripts(roster, casts):
     scripts = []
     for uid, u in roster.items():
         slots = u.get("script", [])
-        if not any(x > 0 for x in slots):
+        roles = sorted({e["name"] for e in by_unit[uid] if CIRCLE.fullmatch(e["name"])})
+        if not any(x > 0 for x in slots) and not roles:
             continue
         orders = []
         for i, slot in enumerate(slots):
@@ -77,27 +79,10 @@ def _scripts(roster, casts):
             name = (labels.get(slot) or _spell_label(slot)) if slot else "自由施法"
             orders.append(dict(slot=i+1, spell=slot, name=name))
         actual = by_unit[uid][:len(orders)]
-        # Repeated instructions to enter the same communion are one role.
-        if (len(orders)>1 and len({o["spell"] for o in orders})==1
-                and (role := CIRCLE.match(orders[0]["name"])) and role[2]=="Slave"):
-            orders[0]["repeat"] = len(orders)
-            orders = orders[:1]
-            actual = actual[:1]
-
-        @lru_cache(None)
-        def align(i, j):
-            if i == len(orders) or j == len(actual):
-                return 0, ()
-            options = []
-            if not orders[i]["spell"] or orders[i]["spell"] == actual[j].get("spell_id"):
-                score, rest = align(i+1, j+1)
-                options.append((score + (10 if orders[i]["spell"] else 1), ((i,j),)+rest))
-            options.extend((align(i+1,j), align(i,j+1)))
-            return max(options, key=lambda x:x[0])
-
-        for i, j in align(0,0)[1]:
+        for i, j in opening_slots([o["spell"] for o in orders], [e.get("spell_id") for e in actual]):
             orders[i]["hit"] = actual[j]["i"]
-        scripts.append(dict(uid=uid, orders=orders, opening=[e["i"] for e in actual]))
+            orders[i]["line"] = actual[j].get("host_line")
+        scripts.append(dict(uid=uid, orders=orders, opening=[e["i"] for e in actual], roles=roles))
     return scripts
 
 
@@ -245,24 +230,37 @@ def analyze_magic(rows, events, participants, host, reused, truncated, first=1):
     if not host:
         return result
     records = _host_records(host)
+    by_line = defaultdict(set)
+    for person in participants:
+        for cast in person.get("casts", ()):
+            by_line[cast["line"] - first].add((cast["name"], person["uid"]))
+    sources = defaultdict(set)
+    for event in casts:
+        sources[event["name"]].add(event["a"])
+
+    def agrees(record, event):
+        n, spell, _ = record
+        uid = event["a"]
+        if spell != event["name"] or uid in reused or uid < 0:
+            return False
+        anchor = by_line[n]
+        # An unlinked host line cannot distinguish two casters of the same spell.
+        return anchor == {(spell, uid)} if anchor else len(sources[spell]) == 1
+
     # A missed spell would offset every subsequent master. Never zip partial
     # streams just because their first spell happens to have the same name.
     result["matched"] = (not truncated and len(records) == len(casts)
-                         and all(r[1] == e["name"] for r, e in zip(records, casts)))
+                         and all(agrees(r, e) for r, e in zip(records, casts)))
     if not result["matched"]:
         # A rotating journal can lose its beginning. The normal log still
         # binds individual casts to a commander and a precise log line.
         # Use these independent anchors only for the immediately following
         # communion shares. Do not attach events from one stream to the other.
-        by_line = defaultdict(set)
-        for person in participants:
-            if person["uid"] not in reused:
-                for cast in person.get("casts", ()):
-                    by_line[cast["line"] - first, cast["name"]].add(person["uid"])
         casts = []
         for n, spell, turn in records:
-            ids = by_line[n, spell]
-            casts.append(dict(i=-n-1, a=next(iter(ids)) if len(ids) == 1 else -1, name=spell))
+            anchors = by_line[n]
+            name, uid = next(iter(anchors)) if len(anchors) == 1 else (None, -1)
+            casts.append(dict(i=-n-1, a=uid if name == spell else -1, name=spell))
         result["host_transfers"] = True
     roster = {u["uid"]: u for u in participants if u["uid"] not in reused}
     names = defaultdict(list)

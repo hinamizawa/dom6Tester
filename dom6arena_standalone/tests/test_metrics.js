@@ -2,6 +2,43 @@
 const test=require("node:test"), assert=require("node:assert/strict");
 global.CombatMetrics=require("../dom6arena/desktop_web/combat-metrics.js");
 const M=require("../dom6arena/desktop_web/metrics.js");
+test("unscored warnings and contradictory winners never enter tracking",()=>{
+  const valid={game:"a",winner:14,player:14,enemy:12,seed:0,warnings:["note"]};
+  const rows=[valid,{...valid,seed:2},{...valid,seed:2,winner:12},{...valid,seed:undefined},
+    {...valid,seed:-1},{...valid,seed:2**32},{...valid,seed:5,score_issue:"omitted"}];
+  assert.deepEqual(M.scoredRows(rows),[valid]);
+  assert.deepEqual(M.conditional(rows,[],"dead","").map(r=>r[1]),[0,0,1]);
+  assert.equal(M.warningTitle(rows),"7 场有警告，其中 1 场计入统计");
+  assert.equal(M.warningTitle([valid]),"1 场有警告，已计入统计");
+  const totals={gold_loss:0,lost_units:0,lost_commanders:0};
+  valid.sides={14:totals,12:{...totals}};
+  assert.ok(M.chartReady(valid));
+  valid.sides[12].gold_loss=null;
+  assert.ok(!M.chartReady(valid));
+});
+test("partial saved groups, exact names and spell IDs",()=>{
+  const row={game:"g",seed:0,player:7,enemy:0,winner:0,sides:{}};
+  const trial={game:"g",seed:0,index:0,state:"alive",casts_known:true,casts:[{name:"Fireball",spell:659}]};
+  const a={side:"player",digest:"A",source_nation:7,source_uid:0,type_id:4,commander:true,trials:[trial]};
+  const r=M.resolveGroup([a],[M.actorKey(a),"missing"]);
+  const g={event:"cast",spell:"#659",match:"id",second:"dead"};
+  const bins=()=>M.conditional([row,{...row,seed:1,score_issue:"duplicate"}],r.selected,...M.groupFilter(g),r.missing.length).map(row=>row[1]);
+  assert.deepEqual(bins(),[0,0,1]);
+  trial.state="dead";
+  assert.deepEqual(bins(),[1,0,0]);
+  assert.ok(M.happened(trial,"cast","Fire"));
+  assert.equal(M.happened(trial,"cast","Fire","exact"),false);
+  assert.equal(M.happened(trial,"cast","FIREBALL","exact"),true);
+  assert.equal(M.happened(trial,"cast","659","id"),true);
+  delete trial.casts[0].spell;
+  assert.equal(M.happened(trial,"cast","659","id"),null);
+  assert.deepEqual(M.groupFilter({spell:"FIRE"}),["cast","fire","","contains"]);
+  assert.deepEqual(M.groupFilter({}),["fought","","","contains"]);
+});
+test("reused IDs cannot identify self damage",()=>{
+  const s=M.index({events:[{a:1,b:1,hp:7}],reused:[1]},[],false);
+  assert.equal(s.data.events[0].relation,"unknown");
+});
 test("Wilson intervals include extremes and undefined prices stay unknown",()=>{
   assert.equal(M.interval(0,0),null);
   assert.equal(M.interval(0,10)[0],0);

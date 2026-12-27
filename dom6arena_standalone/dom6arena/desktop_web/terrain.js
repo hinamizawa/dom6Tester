@@ -45,7 +45,7 @@ function material({types, winter}) {
 }
 
 function ground(map, lands) {
-  const {width:w,height:h,pixels:ids,heights:z}=map;
+  const {width:w,height:h,pixels:ids,heights:z,wrap=[false,false]}=map;
   const rgba=new Uint8ClampedArray(ids.length*4), wet=new Uint8Array(ids.length);
   const noise=paper();
   for (let i=0;i<ids.length;i++) {
@@ -54,10 +54,10 @@ function ground(map, lands) {
     wet[i]=z[i]===-32000 ? 2 : p.sea || (!p.cave && z[i]<0) ? 1 : 0;
   }
   for (let y=0,i=0; y<h; y++) {
-    const top=y ? -w : (h-1)*w, bottom=y===h-1 ? -(h-1)*w : w;
+    const top=y ? -w : wrap[1] ? (h-1)*w : 0, bottom=y<h-1 ? w : wrap[1] ? -(h-1)*w : 0;
     for (let x=0;x<w;x++,i++) {
       const p=lands[ids[i]] ?? lands[0];
-      const west=i+(x ? -1 : w-1), east=i+(x===w-1 ? 1-w : 1);
+      const west=i+(x ? -1 : wrap[0] ? w-1 : 0), east=i+(x<w-1 ? 1 : wrap[0] ? 1-w : 0);
       const elevation=z[i], n=noise[(y&511)*512+(x&511)];
       let r=p.rgb[0], g=p.rgb[1], b=p.rgb[2], shade=n;
       if (p.fog || p.rock) {
@@ -150,7 +150,7 @@ function illustrate(ctx, kind, variation, snow) {
 }
 
 function decorate(ctx, map, lands, wet) {
-  const {width:w,height:h,pixels,heights}=map;
+  const {width:w,height:h,pixels,heights,wrap=[false,false]}=map;
   const unit=clamp(Math.sqrt(pixels.length/map.anchors.length)/150,.75,1.55);
   const step=Math.round(15*unit), stamps=[];
   for (let row=0;row<h;row+=step) for (let col=0;col<w;col+=step) {
@@ -176,6 +176,7 @@ function decorate(ctx, map, lands, wet) {
     // Keep symbols on their own shore and on the visible side of fog.
     let fits=true;
     for (const offset of [-tall,-Math.floor(tall/2),0]) for (const a of [-radius,0,radius]) {
+      if ((!wrap[0] && (x+a<0 || x+a>=w)) || (!wrap[1] && y+offset<0)) fits=false;
       const j=((y+offset+h)%h)*w+(x+a+w)%w;
       if (wet[i]!==wet[j] || pixels[j]!==id) fits=false;
     }
@@ -183,7 +184,7 @@ function decorate(ctx, map, lands, wet) {
   }
   ctx.lineJoin=ctx.lineCap="round";
   for (const {x,y,kind,scale,v,snow} of stamps.sort((a,b)=>a.y-b.y)) {
-    const dx=x<54?w:x>w-54?-w:0,dy=y<54?h:y>h-54?-h:0;
+    const dx=!wrap[0]?0:x<54?w:x>w-54?-w:0,dy=!wrap[1]?0:y<54?h:y>h-54?-h:0;
     for (const ox of dx?[0,dx]:[0]) for (const oy of dy?[0,dy]:[0]) {
       ctx.setTransform(scale*(v>.5 ? 1 : -1),0,0,scale,x+ox,y+oy);
       illustrate(ctx,kind,v,snow);

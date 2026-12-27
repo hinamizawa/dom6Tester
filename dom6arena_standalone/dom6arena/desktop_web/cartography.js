@@ -4,24 +4,50 @@
 const Atlas = (() => {
   const notice=id("terrain-status"), navigation=document.querySelector(".map-navigation");
   let worker, viewport;
+  function defaults(values) {
+    if (["repeat","single","map"].includes(values.map_wrap)) id("map-wrap").value=values.map_wrap;
+    id("layer-borders").checked=values.nation_borders!==false;
+    updateLayers();
+    if ([4,8,16].includes(values.model_density)) id("model-density").value=String(values.model_density);
+  }
   function clear() {
     worker?.terminate();
     worker=null;
     notice.hidden=true;
   }
+  function landFor(map,source,original) {
+    const underground=map.anchors.some(([, ,types])=>types[0]==="wall");
+    return map.anchors.map(([, , types], i) => {
+      const p=source.provinces[map.first+i];
+      if (types[0]==="wall") return {types:["wall"]};
+      if (!p || p.hidden) return {types:original ? types : [underground ? "wall" : "fog"], concealed:true};
+      return {types:p.terrain?.split("+") ?? types, winter:p.field?.cold>0, owner:p.owner || null};
+    });
+  }
+  // Each preview owns its own worker. A delayed response from the historical
+  // map must never repaint or cancel an active campaign.
+  function illustrate(map,complete,fallback) {
+    const task=new Worker("terrain.js");
+    task.onmessage=({data})=>{
+      task.terminate();
+      complete(data);
+    };
+    task.onerror=e=>{
+      e.preventDefault();
+      task.terminate();
+      fallback();
+    };
+    task.postMessage({width:map.width,height:map.height,pixels:map.pixels,heights:map.heights,anchors:map.land,wrap:map.wrap});
+    return task;
+  }
   function prepare(map) {
     clear();
     const original=layers.relief;
-    const underground=map.anchors.some(([, ,types])=>types[0]==="wall");
-    map.land = map.anchors.map(([, , types], i) => {
-      const p=info.provinces[map.first+i];
-      if (types[0]==="wall") return {types:["wall"]};
-      if (!p || p.hidden) return {types:original ? types : [underground ? "wall" : "fog"], concealed:true};
-      return {types:p.terrain?.split("+") ?? types, winter:p.field?.cold>0};
-    });
+    map.land=landFor(map,info,original);
     if (map.original!==original) {
       map.original=original;
       map.art=null;
+      map.paths=null;
     }
     if (!layers.grain || map.art) return;
     notice.textContent="正在绘制地形…";
@@ -32,29 +58,49 @@ const Atlas = (() => {
       notice.hidden=false;
     }
     try {
-      const task=worker=new Worker("terrain.js");
-      task.onmessage=({data})=>{
+      const task=worker=illustrate(map,data=>{
         if (worker!==task || plane!==map) return;
         clear();
         map.art=data;
         paintPlane();
         render();
-      };
-      task.onerror=e=>{
-        e.preventDefault();
+      },()=>{
         if (worker===task && plane===map) fallback();
-      };
-      task.postMessage({width:map.width,height:map.height,pixels:map.pixels,heights:map.heights,anchors:map.land});
+      });
     } catch { fallback(); }
+  }
+
+  // Join adjacent pixel edges once per plane. Separate one-pixel subpaths
+  // would restart every dash and make an uncertain boundary look solid.
+  function borderPath(graph,stride) {
+    const path=new Path2D();
+    function walk(start) {
+      let at=start;
+      path.moveTo(at%stride,Math.floor(at/stride));
+      do {
+        const next=graph.get(at).pop(), exits=graph.get(next);
+        exits.splice(exits.indexOf(at),1);
+        if (next===start) { path.closePath(); break; }
+        const x=next%stride, y=Math.floor(next/stride);
+        if (exits.length!==1) { path.lineTo(x,y); break; }
+        const end=exits[0];
+        if (end-next!==next-at) path.lineTo(x,y);
+        at=next;
+      } while (true);
+    }
+    // Start at open ends or junctions, then draw enclosed territories.
+    for (const [v,edges] of graph) if (edges.length!==2) while (edges.length) walk(v);
+    for (const [v,edges] of graph) if (edges.length) walk(v);
+    return path;
   }
 
   // Cache outlines separately so changing a selection never repaints terrain.
   function paint(map, ctx, political) {
-    const {width:w,height:h,pixels,land}=map, art=layers.grain && map.art?.pixels;
+    const {width:w,height:h,pixels,land,wrap=[false,false]}=map, art=layers.grain && map.art?.pixels;
     const colors=[rgb("#26343b")], walls=[true], owners=[null];
     for (const [i, p] of land.entries()) {
       const kind=p.types[0], wall=kind==="wall";
-      const owner=!wall && !p.concealed ? ownerColors.get(ownerAt(map.first+i)) : null;
+      const owner=political && p.owner ? ownerColors.get(p.owner) : null;
       const base=political && !p.concealed && !wall ? owner ?? unknownOwner[1] :
         map.terrain[kind]?.[1] ?? "#313e42";
       colors.push(rgb(base));
@@ -64,6 +110,13 @@ const Atlas = (() => {
     const paint=ctx.createImageData(w,h), bytes=paint.data;
     const trace=!map.paths;
     if (trace) map.paths=colors.map(()=>new Path2D());
+    const known=new Map(), uncertain=new Map();
+    function segment(graph,a,b) {
+      if (!graph.has(a)) graph.set(a,[]);
+      if (!graph.has(b)) graph.set(b,[]);
+      graph.get(a).push(b);
+      graph.get(b).push(a);
+    }
     function edge(p,q,x,y,dx,dy) {
       for (const n of [p,q]) {
         const path=map.paths[n];
@@ -71,18 +124,34 @@ const Atlas = (() => {
         path.moveTo(x,y);
         path.lineTo(x+dx,y+dy);
       }
+      if (!p || !q || walls[p] || walls[q]) return;
+      // Compare field ownership in this observer's turn, never flag colours,
+      // the current army picker, a fort garrison or a past battle winner.
+      const a=land[p-1]?.owner, b=land[q-1]?.owner;
+      if (a===b || (!a && !b)) return;
+      const graph=a && b ? known : uncertain;
+      const start=y*(w+1)+x, end=start+dx+dy*(w+1);
+      segment(graph,start,end);
+      // Mirror real wrap seams for a single-copy view. Map tiling alone
+      // never creates contact between the two ends of a flat map.
+      if (!x && dy) segment(graph,start+w,end+w);
+      if (!y && dx) segment(graph,start+h*(w+1),end+h*(w+1));
     }
     for (let y=0,i=0;y<h;y++) for (let x=0;x<w;x++,i++) {
-      const p=pixels[i], west=pixels[x?i-1:i+w-1], north=pixels[y?i-w:i+pixels.length-w];
+      const p=pixels[i], west=x ? pixels[i-1] : wrap[0] ? pixels[i+w-1] : 0,
+        north=y ? pixels[i-w] : wrap[1] ? pixels[i+pixels.length-w] : 0;
       const left=p!==west && !(walls[p] && walls[west]);
       const top=p!==north && !(walls[p] && walls[north]);
       if (trace && left) edge(p,west,x,y,0,1);
       if (trace && top) edge(p,north,x,y,1,0);
+      if (trace && x===w-1 && !wrap[0]) edge(p,0,w,y,0,1);
+      if (trace && y===h-1 && !wrap[1]) edge(p,0,x,h,1,0);
       const index=i*4,c=colors[p] ?? colors[0],t=owners[p];
       if (left || top) {
         bytes[index]=48; bytes[index+1]=52; bytes[index+2]=43;
       } else if (art && t) {
-        const strong=(pixels[x>3?i-4:i+w-4]!==p || pixels[y>3?i-w*4:i+pixels.length-w*4]!==p ||
+        const strong=(!wrap[0] && (x<4 || x>=w-4) || !wrap[1] && (y<4 || y>=h-4) ||
+          pixels[x>3?i-4:i+w-4]!==p || pixels[y>3?i-w*4:i+pixels.length-w*4]!==p ||
           pixels[x<w-4?i+4:i-w+4]!==p || pixels[y<h-4?i+w*4:i-pixels.length+w*4]!==p);
         const alpha=strong ? .89 : .48;
         for (let j=0;j<3;j++) bytes[index+j]=art[index+j]*(1-alpha)+t[j]*alpha;
@@ -93,20 +162,42 @@ const Atlas = (() => {
       }
       bytes[index+3]=255;
     }
+    if (trace) map.borders={known:borderPath(known,w+1), uncertain:borderPath(uncertain,w+1)};
     ctx.putImageData(paint,0,0);
+  }
+
+  function borders(map,ctx,scale) {
+    if (!layers.borders || !map.borders) return;
+    ctx.save();
+    ctx.lineCap=ctx.lineJoin="round";
+    const size=Math.min(1.4,.72+.48*scale);
+    function line(path,width,color) {
+      ctx.strokeStyle=color;
+      ctx.lineWidth=width*size/scale;
+      ctx.stroke(path);
+    }
+    ctx.setLineDash([3.5*size/scale,6*size/scale]);
+    line(map.borders.uncertain,2.6,"#282124cc");
+    line(map.borders.uncertain,1.05,"#fff6db");
+    ctx.setLineDash([]);
+    line(map.borders.known,3.9,"#211d29");
+    line(map.borders.known,1.55,"#fff9e7");
+    ctx.restore();
   }
 
   function highlight(markers,w,h) {
     const items=new Map(markers);
     if (province && !items.has(province)) items.set(province,[]);
-    if (!items.size || !plane.paths || !view.scale) return;
+    if ((!items.size && !layers.borders) || !plane.paths || !view.scale) return;
     context.save();
     context.lineCap="round";
     const {scale,x,y}=view;
-    for (let col=Math.floor(-x/scale/plane.width);col<=(w-x)/scale/plane.width;col++) {
-      for (let row=Math.floor(-y/scale/plane.height);row<=(h-y)/scale/plane.height;row++) {
+    const {repeatX,repeatY}=plane.projection;
+    for (let col=repeatX?Math.floor(-x/scale/plane.width):0;col<=(repeatX?(w-x)/scale/plane.width:0);col++) {
+      for (let row=repeatY?Math.floor(-y/scale/plane.height):0;row<=(repeatY?(h-y)/scale/plane.height:0);row++) {
         context.save();
         context.translate(col*plane.width,row*plane.height);
+        borders(plane,context,scale);
         for (const [num,sides] of items) {
           const path=plane.paths[num-plane.first+1];
           if (!path) continue;
@@ -186,5 +277,5 @@ const Atlas = (() => {
     view.y+=(h-viewport.height)/2;
     render();
   }
-  return {prepare,paint,highlight,visible,zoom,resize};
+  return {defaults,landFor,illustrate,prepare,paint,borders,highlight,visible,zoom,resize};
 })();

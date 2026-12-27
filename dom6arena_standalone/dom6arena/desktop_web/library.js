@@ -100,7 +100,7 @@
     box.append(element("summary", "本场资源 · 携带量与装备"));
     box.addEventListener("toggle", () => {
       if (!box.open || box.children.length > 1) return;
-      box.append(element("small", "只比较同一个体的净变化。不能据此确定施法消耗，装备按同型匹配。"));
+      box.append(element("small", "净变化只比较同一人的两次库存。阵亡者的战前携带量单列，两者都不能直接当作施法消耗。"));
       for (const [role, label] of [["attacker","攻"], ["defender","守"]]) {
         const side = row.ledger?.[role];
         box.append(element("strong", label + " · #" + row[role]));
@@ -114,12 +114,17 @@
         for (const [state, ids] of Object.entries(side.members ?? {}))
           units.append(element("div", labels[state] + " (" + ids.length + ") · " + ids.join(", ")));
         if (units.children.length > 1) box.append(units);
-        const known = side.carriers.some(c => c.delta);
-        box.append(element("p", (known ? "已匹配净变化 " + gemText(side.net) : "无可比库存") +
-          (side.partial ? " · 记录不完整，未核实 " + side.unknown + " 人" : "")));
+        const known = side.carriers.filter(c => c.delta).length;
+        const lost = side.carriers.filter(c => c.state === "lost").length;
+        box.append(element("p", "指挥官已核对 " + (known + lost) + " / " + side.expected +
+          (side.partial ? " · 记录不完整，未核实 " + side.unknown + " 人" : "") +
+          (known ? " · 可比 " + known + " 人，净变化 " + gemText(side.net) : " · 无可比库存") +
+          (lost ? " · 阵亡 " + lost + " 人，战前携带 " + gemText(side.fallen) : "")));
+        const people = element("details");
+        people.append(element("summary", "指挥官与装备去向"));
         for (const c of side.carriers) {
           const end = {lost:"战损，战前携带 ", next:"至下场战前 ", final:"至本国回合 ", unknown:"后续记录不明"}[c.state];
-          box.append(element("div", "#" + c.uid + " " + c.name + " · 兵种 " + c.kind + " · " +
+          people.append(element("div", "#" + c.uid + " " + c.name + " · 兵种 " + c.kind + " · " +
             end + (c.state === "unknown" ? "" : gemText(c.delta ?? c.carried))));
         }
         for (const item of side.items) {
@@ -128,8 +133,10 @@
           link.onclick = () => globalThis.FieldGuide?.open("item", item.id);
           line.append(link, " 减少 " + (item.lost.join(", ") || "—") + " · 获得 " + (item.gained.join(", ") || "—") +
             " · 可能回收 " + item.matched);
-          box.append(line);
+          if (side.partial && item.lost.length > item.matched) line.append(" · 其余去向不明");
+          people.append(line);
         }
+        if (side.carriers.length) box.append(people);
       }
     });
     return box;
@@ -148,11 +155,14 @@
       add.type = "button";
       add.onclick = async () => {
         const libraryId = view.value, side = role.value, moment = phase.value;
+        const request = reading;
+        const active = () => battles.open && request === reading && libraryId === view.value && bar.isConnected;
         bar.inert = true;
-        const progress = text => { note.textContent = text; };
+        const progress = text => { if (active()) note.textContent = text; };
         try {
           if (!turns[key]) {
             const [source] = await inspectHistory([{libraryId}], progress);
+            if (!active() || turns[key]) return;
             if (!source || source.map_error) throw new Error(source?.map_error ?? "无法读取该回合");
             if (key === "enemy") {
               id("linked").checked = false;
@@ -160,8 +170,9 @@
             }
             await replaceHistory(key, {libraryId}, source);
           } else if (![turns[key],...historyTurns[key]].some(t => t.turn_hash === libraryId)) {
-            await appendHistory(key, [{libraryId}], progress);
+            await appendHistory(key, [{libraryId}], progress, active);
           }
+          if (!active()) return;
           const source = [turns[key],...historyTurns[key]].find(t => t.turn_hash === libraryId);
           const matches = source?.reports[row.province]?.filter(r => r.copy === side && r.seq === row.seq &&
             r.seed === row.seed && r.attacker === row.attacker && r.defender === row.defender);
@@ -169,7 +180,9 @@
             throw new Error("未找到该视角下相符的可复制记录。");
           const candidate = {...matches[0], title:"档案战报 " + (row.seq+1) + " · " + source.filename +
             " · " + libraryId.slice(0, 8)};
-          await addPick(key, candidate, source, moment);
+          progress("正在核对部队名单…");
+          await addPick(key, candidate, source, moment, active);
+          if (!active()) return;
           battles.close();
           dialog.close();
         } catch (error) { progress(error.message); }
@@ -178,6 +191,98 @@
       bar.append(add);
     }
     return bar;
+  }
+
+  // The archive preview owns its raster. Neither research timeline changes.
+  async function showBattleMap(row,libraryId) {
+    const preview=element("dialog"), header=element("div"), close=element("button","关闭");
+    preview.className="archive-map";
+    header.className="bar";
+    header.append(element("strong","历史战场 · 省 "+row.province),close);
+    const message=element("p","正在核对回合与地图…");
+    preview.append(header,message);
+    close.onclick=()=>preview.close();
+    let worker,zoom=1;
+    preview.onclose=()=>{
+      worker?.terminate();
+      preview.remove();
+    };
+    document.body.append(preview);
+    preview.showModal();
+    try {
+      const source=await api("archive",null,{libraryId,keep:keepIds()});
+      if (!preview.open) return;
+      if (source.turn_hash!==libraryId) throw Error("战报与归档回合不一致.");
+      if (source.map_error) throw Error(source.map_error);
+      const {map,x,y,title}=await locateProvince(row.province,source);
+      if (!preview.open) return;
+      const land=source.provinces[row.province];
+      message.textContent=[title,land?.name,"T"+source.turn,source.filename,libraryId.slice(0,8),
+        "种子 "+row.seed,"仅查看 · 不改变双方选择"].filter(Boolean).join(" · ");
+      map.land=Atlas.landFor(map,source,false);
+      const raster=element("canvas"), display=element("canvas");
+      raster.width=map.width; raster.height=map.height;
+      Atlas.paint(map,raster.getContext("2d"),false);
+      display.width=1120; display.height=660;
+      display.setAttribute("aria-label","历史地图 · 省 "+row.province);
+      const ctx=display.getContext("2d"), {width:w,height:h}=display;
+      function redraw(level) {
+        zoom=level;
+        for (const button of header.querySelectorAll("[data-zoom]"))
+          button.setAttribute("aria-pressed",String(+button.dataset.zoom===zoom));
+        const scale=zoom*Math.min((w-50)/map.width,(h-50)/map.height);
+        const offset=(size,dim,point)=>dim*scale<=size-40 ? (size-dim*scale)/2 :
+          Math.max(size-dim*scale-20,Math.min(size/2-(point+.5)*scale,20));
+        const left=offset(w,map.width,x), top=offset(h,map.height,y);
+        ctx.clearRect(0,0,w,h);
+        ctx.setTransform(scale,0,0,scale,left,top);
+        ctx.drawImage(raster,0,0);
+        Atlas.borders(map,ctx,scale);
+        ctx.lineWidth=4/scale;
+        ctx.strokeStyle="#ffe496";
+        ctx.stroke(map.paths[row.province-map.first+1]);
+        ctx.resetTransform();
+        ctx.beginPath();
+        ctx.arc(left+(x+.5)*scale,top+(y+.5)*scale,13,0,2*Math.PI);
+        ctx.lineWidth=6; ctx.strokeStyle="#332721"; ctx.stroke();
+        ctx.lineWidth=3; ctx.strokeStyle="#ffda76"; ctx.stroke();
+        ctx.font="bold 16px system-ui";
+        ctx.textAlign="center";
+        ctx.lineWidth=4;
+        ctx.lineJoin="round";
+        ctx.strokeStyle="#16211e";
+        for (const [i,[ax,ay]] of map.anchors.entries()) {
+          const num=map.first+i, selected=num===row.province;
+          if (!selected && (zoom<2 || map.land[i].concealed || map.land[i].types[0]==="wall")) continue;
+          const a=left+(ax+.5)*scale,b=top+(ay+.5)*scale;
+          if (a<0 || b<0 || a>w || b>h) continue;
+          const py=selected ? b+(b<36 ? 35 : -21) : b+5;
+          ctx.fillStyle=selected ? "#ffda76" : "#fff9d9";
+          ctx.strokeText(num,a,py);
+          ctx.fillText(num,a,py);
+        }
+      }
+      for (const n of [1,2,4,8]) {
+        const btn=element("button",n===1?"全图":n+"×");
+        btn.dataset.zoom=n;
+        btn.onclick=()=>redraw(n);
+        header.insertBefore(btn,close);
+      }
+      preview.append(display);
+      redraw(1);
+      if (layers.grain) {
+        const simple=()=>message.append(" · 使用简图");
+        try {
+          worker=Atlas.illustrate(map,data=>{
+            if (!preview.open) return;
+            map.art=data;
+            Atlas.paint(map,raster.getContext("2d"),false);
+            redraw(zoom);
+            display.dataset.illustrated="true";
+          },simple);
+        } catch { simple(); }
+      }
+    } catch (error) { message.textContent="无法定位 · "+error.message+" 仍可查看战报."; }
   }
 
   function drawBattles() {
@@ -200,6 +305,13 @@
         element("small", "种子 " + row.seed));
       const attacker = name(row.attacker), defender = name(row.defender);
       if (![title.textContent, attacker, defender].some(s => s.toLowerCase().includes(query))) continue;
+      if (row.province>0) {
+        const jump=element("button","地图定位");
+        jump.type="button";
+        jump.title="查看战报所在省份, 保留双方选择";
+        jump.onclick=()=>showBattleMap(row,view.value);
+        title.append(jump);
+      }
       block.append(title, force("攻 · " + attacker, row.attack), force("守 · " + defender, row.defense),
         force("省防", row.pd));
       block.append(inventory(row));

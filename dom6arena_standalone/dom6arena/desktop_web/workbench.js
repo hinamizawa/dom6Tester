@@ -50,6 +50,7 @@ const Workbench = (() => {
       JSON.stringify(v.signature) === JSON.stringify(t.signature));
   }
   async function preferred(source, choice, key) {
+    const main=turns[key];
     // Same-turn national files verified and captured by the research reader
     // can supply the owner's report even before opening that map separately.
     const sibling = source.research?.[choice.nation];
@@ -57,7 +58,8 @@ const Workbench = (() => {
         !loadedTurns().some(t=>t.turn_hash===sibling.sha256)) {
       try {
         const other = await api("archive",null,{libraryId:sibling.sha256,keep:keepIds()});
-        if (other.turn === source.turn && other.nation === choice.nation && other.turn_hash === sibling.sha256 &&
+        if (turns[key]===main && loadedTurns().includes(source) &&
+            other.turn === source.turn && other.nation === choice.nation && other.turn_hash === sibling.sha256 &&
             JSON.stringify(source.signature)===JSON.stringify(other.signature) &&
             other.reports?.[choice.province]?.some(r=>sameReport(r,choice))) historyTurns[key].push(other);
       } catch {

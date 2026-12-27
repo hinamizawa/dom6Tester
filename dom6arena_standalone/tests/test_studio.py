@@ -60,6 +60,8 @@ class PlanTests(unittest.TestCase):
         batches = [self.job.name]
         info = storage.preview(self.output, batches)
         self.assertEqual(info["count"], 1)
+        self.assertEqual(info["batches"], [dict(batch=self.job.name, count=1, bytes=info["bytes"],
+                                                protected=0, unverified=0)])
         library.annotate(self.job, dict(game=self.game, favorite=True))
         self.assertEqual(storage.preview(self.output, batches)["protected"], 1)
         with self.assertRaises(ValueError):
@@ -225,6 +227,63 @@ class PlanTests(unittest.TestCase):
             worlds.snapshot(self.output, "../other", 1)
         with self.assertRaises(ValueError):
             studio._returned(self.output, root, first)
+
+    @patch.object(worlds, "inspect", return_value={"player": {}, "enemy": {}})
+    def test_preflight_covers_each_revision_without_changing_source(self, _inspect):
+        self.prepare()
+        self.row["deployment"] = dict(self.row)
+        self.settings["signature"] = dict(campaign="same", maps=[[1, 20, "a", "b"]], mods=[])
+        self.write_manifest()
+        plan = studio.recover(self.job, "First")
+        path, _, ref = worlds.snapshot(self.output, plan["id"])
+        branch = studio.fork(self.output, dict(id=plan["id"], version=1, name="Second"))
+        self.assertEqual(library.campaign_id(self.settings), library.campaign_id(branch["settings"]))
+        self.assertNotEqual(library.campaign_id(self.settings),
+                            library.campaign_id(dict(signature=dict(self.settings["signature"], mods=["X"]))))
+        self.assertIsNone(library.campaign_id({"source_game": "same"}))
+        before = backup.inventory(self.output)
+        items = [{"ref": dict(ref, sha256="a" * 64)}, {"ref": ref}, {"ref": dict(ref, version=8)}]
+        rows = studio.preflight(None, self.output, items, None, None, None)
+        self.assertEqual([r["ready"] for r in rows], [False, True, False], rows)
+        self.assertEqual(backup.inventory(self.output), before)
+        path.write_bytes(b"invalid")
+        self.assertFalse(studio.preflight(None, self.output, [items[1]], None, None, None)[0]["ready"])
+
+    @patch.object(worlds, "inspect", return_value={"player": {}, "enemy": {}})
+    def test_stale_reference_cannot_fork_edit_or_rebuild_a_different_opening(self, _inspect):
+        self.prepare()
+        self.row["deployment"] = dict(self.row)
+        self.write_manifest()
+        plan = studio.recover(self.job, "First")
+        _, _, ref = worlds.snapshot(self.output, plan["id"])
+        stale = dict(ref, sha256="0" * 64)
+        before = backup.inventory(self.output)
+        with self.assertRaisesRegex(ValueError, "校验"):
+            studio.fork(self.output, dict(stale, name="Wrong parent"))
+        with self.assertRaisesRegex(ValueError, "校验"):
+            worlds.rebuild(None, self.output, dict(player=stale, enemy=ref))
+        with self.assertRaisesRegex(ValueError, "校验"):
+            studio._launch(None, self.output, None, dict(stale, op="edit"))
+        self.assertEqual(before, backup.inventory(self.output))
+
+    @patch.object(worlds, "inspect", return_value={"player": {}, "enemy": {}})
+    def test_damaged_plan_does_not_hide_other_plans(self, _inspect):
+        self.prepare()
+        self.row["deployment"] = dict(self.row)
+        self.write_manifest()
+        good = studio.recover(self.job, "Good")
+        damaged = studio.recover(self.job, "Bad")
+        path = self.output / "playable" / damaged["id"] / "plan.json"
+        for key in ("time", "sha256", "checks"):
+            with self.subTest(key=key):
+                bad = json.loads(json.dumps(damaged))
+                del bad["versions"][0][key]
+                path.write_text(json.dumps(bad), encoding="utf8")
+                listing = studio.catalog(self.output)
+                expected = [good["id"]] if key == "sha256" else [good["id"], damaged["id"]]
+                self.assertCountEqual([p["id"] for p in listing["plans"]], expected)
+                self.assertEqual(json.loads(path.read_bytes()), bad)
+                self.assertIn(damaged["id"], listing["warnings"][0])
 
     def test_hold_changes_only_strategic_order_and_province(self):
         original = bytes(range(205))

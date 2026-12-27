@@ -2,9 +2,26 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const {school, snapshot, change} = require("../dom6arena/desktop_web/research-points.js");
+const {school, snapshot, change, targets, schedule} = require("../dom6arena/desktop_web/research-points.js");
 const profile = (level, points) => ({levels: {evo: level, enc: 0}, points: {evo: points, enc: 0}});
 const read = (...profiles) => snapshot(profiles, ["evo", "enc"], 2);
+
+test("queue targets preserve repeats, empty queues and progress zero",()=>{
+  const p=profile(0,0), names={evo:"E",enc:"C"};
+  assert.deepEqual(targets(p,["evo","evo","enc"],0,names),{next:"E1",later:"E2 → C1",remaining:20});
+  assert.deepEqual(targets(p,[],0,names),{next:null,later:"",remaining:null});
+  assert.equal(targets({...p,queue_conflict:true},["evo"],0,names),null);
+  assert.equal(targets(p,null,0,names),null);
+  assert.equal(targets(p,["evo"],null,names).remaining,null);
+});
+
+test("a changed price schedule blocks the interval even with a manual override",()=>{
+  assert.equal(schedule([0,0],4,false).price,0);
+  assert.equal(schedule([null,0],4,false).price,null);
+  assert.equal(schedule([null,0],4,true).price,4);
+  assert.equal(schedule([0,1,0],0,true).price,null);
+  assert.ok(schedule([2,3],3,false).warning);
+});
 
 test("each selected schedule starts at its own first price", () => {
   for (const [i, price] of [20, 25, 50, 100, 200].entries()) {

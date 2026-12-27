@@ -133,6 +133,7 @@ class Plane:
     pixels: array
     first: int
     heights: array | None = None
+    wrap: tuple[bool, bool] = (False, False)
 
     @classmethod
     def read(cls, path, first, map_path=None, *, relief=False):
@@ -161,7 +162,10 @@ class Plane:
 
         pixels = raster(offset + size * 2, "H")
         heights = raster(offset, "h") if relief else None
-        changes = _overrides(Path(map_path).read_text(encoding="latin1")) if map_path is not None else {}
+        text = Path(map_path).read_text(encoding="latin1") if map_path is not None else ""
+        changes = _overrides(text)
+        directives = {s.lower() for s in re.findall(r"^[ \t]*#([hv]?wraparound)\b", text, re.M | re.I)}
+        wrap = tuple("wraparound" in directives or axis + "wraparound" in directives for axis in "hv")
         anchors = []
         present = None
         records = ANCHOR.iter_unpack(memoryview(raw)[HEADER.size:offset])
@@ -179,4 +183,4 @@ class Plane:
                     if local not in present:
                         continue
                 raise ValueError(f"{path}: 省份 {local} 的锚点与 ID 图层不一致")
-        return cls(width, height, anchors, pixels, first, heights)
+        return cls(width, height, anchors, pixels, first, heights, wrap)

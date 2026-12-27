@@ -223,7 +223,72 @@ const IndependentRules = (() => {
     const total=map=>[...map.values()].reduce((a,b)=>a+b,0);
     return {leaders,troops,commanders:total(leaders),soldiers:total(troops)};
   }
-  return {lands,surface,sea,roles,NEXUS,defaults,randomUnits,conditions,calculate,entries,
+  function indexEntry(data,row) {
+    const ids=new Set(), words=[row.id], links=[], seen=new Set();
+    const norm=s=>String(s).normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[’‘]/g,"'").toLowerCase();
+    const add=(kind,id,label)=>{
+      const name=data[kind+"s"][id] || "#"+id;
+      ids.add(String(id));
+      words.push(name,label);
+      if (!seen.has(kind+id)) links.push({kind,id,name,label});
+      seen.add(kind+id);
+    };
+    const extra=typeof row.pool!=="number", levels=strengths(row);
+    const group=extra ? "额外守军" : data.names[row.pool]+" #"+row.pool;
+    words.push(group);
+    if (!extra) ids.add(String(row.pool));
+    if (row.site) add("site",row.site,"地点");
+    for (const g of row.groups) {
+      if (g.name) words.push(g.name);
+      add("unit",g.id,g.name || "指挥官");
+      const available=new Set();
+      for (const s of levels) for (const t of squads(g,s))
+        if (!t.skipped && t.amount.mean>0) available.add(t.type);
+      for (const type of available)
+        for (const n of randomUnits[type]?.flat() ?? [type]) add("unit",n,randomUnits[type]?"随机兵种":"士兵");
+      for (const gear of g.gear ?? []) {
+        if (Array.isArray(gear)) add("item",gear[0],gear[1]+"%");
+        else words.push("随机装备");
+      }
+    }
+    if (extra) for (const n of data.supplies) add("item",n,"可能补给");
+    if (row.mages) words.push("游方法师团");
+    const haystack=norm(words.join(" "));
+    return {row,group,links,levels,matches(value) {
+      const query=norm(value.trim().replace(/^#/,""));
+      return /^\d+$/.test(query) ? ids.has(query) : haystack.includes(query);
+    }};
+  }
+
+  function indexRoutes(data,entry) {
+    const {row,levels}=entry;
+    const traits={plain:"普通",evil:"邪恶",wild:"荒野",both:"双重",sea:"海洋"};
+    const ranges=values=>{
+      const groups=[];
+      for (const v of values) {
+        if (groups.at(-1)?.end===v-1) groups.at(-1).end=v;
+        else groups.push({start:v,end:v});
+      }
+      return groups.map(g=>g.start===g.end?g.start:g.start+"–"+g.end).join(", ");
+    };
+    const result=[];
+    for (const [key,paths] of Object.entries(row.routes)) {
+      const active=levels.filter(s=>paths.some(route=>branch(route,s)[0]));
+      if (typeof row.pool==="number") {
+        const [era,land]=key.split("-");
+        result.push(["","EA","MA","LA"][era]+" · "+(land==="coast"?"沿海":lands.get(+land))+" · S "+ranges(active));
+      } else {
+        for (const [mode,pools] of Object.entries(data.extra)) {
+          if (!pools[key]?.[0]) continue;
+          const [vp,trait]=mode.split("-");
+          const possible=active.filter(s=>!s || s>=3*vp-1 && s<=28+3*vp);
+          if (possible.length) result.push("胜利点 "+vp+" · "+traits[trait]+" · S "+ranges(possible));
+        }
+      }
+    }
+    return result;
+  }
+  return {lands,surface,sea,roles,NEXUS,defaults,randomUnits,conditions,calculate,entries,indexEntry,indexRoutes,
     weigh,exact,sum,times,numeric,percent,itemRolls,mages,count,squads,roster,strengths};
 })();
 if (typeof module!=="undefined") module.exports=IndependentRules;

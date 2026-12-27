@@ -26,7 +26,7 @@ def _carriers(raw, table):
         return None
     found = {}
     for uid, pos in table.units.items():
-        if not uid or struct.unpack_from("<i", raw, pos + 81)[0] > 0:
+        if struct.unpack_from("<i", raw, pos + 81)[0] > 0:
             continue
         kind, hp = struct.unpack_from("<Hh", raw, pos + 32)
         nation, = struct.unpack_from("<H", raw, pos + 64)
@@ -34,7 +34,10 @@ def _carriers(raw, table):
         if not kind or hp <= 0:
             found[uid] = None
             continue
-        province, = struct.unpack_from("<H", raw, pos + 36)
+        province, = struct.unpack_from("<h", raw, pos + 36)
+        if province <= 0:
+            found[uid] = None
+            continue
         if not commander:
             found[uid] = Carrier(nation, kind, "", (), (), False, province)
             continue
@@ -59,22 +62,28 @@ def _members(nation, opening, after, subsequent, report):
     Distinguish that from a confirmed casualty, even in a complete national view.
     """
     group = {uid: u for uid, u in (opening or {}).items() if u and u.nation == nation}
-    start = report.get("start", {}).get(nation, {})
-    end = report.get("end", {}).get(nation, {})
-    result, totals = defaultdict(list), Counter(u.kind for u in group.values())
+    def count(phase, key):
+        kind, commander = key
+        leaders = report[phase + "_commanders"].get(nation, {}).get(kind, 0)
+        total = report.get(phase, {}).get(nation, {}).get(kind, 0)
+        return leaders if commander else total - leaders
+
+    result, totals = defaultdict(list), Counter((u.kind, u.commander) for u in group.values())
     living = Counter()
     for uid, u in group.items():
         other = subsequent[uid] if uid in subsequent else (after or {}).get(uid)
         if _matches(u, other):
-            living[u.kind] += 1
+            living[u.kind, u.commander] += 1
     for uid, u in group.items():
         side = (uid in subsequent)
         other = subsequent[uid] if side else (after or {}).get(uid)
         state = "unknown"
-        if totals[u.kind] == start.get(u.kind) and living[u.kind] <= end.get(u.kind, 0):
+        key = u.kind, u.commander
+        survivors = count("end", key)
+        if totals[key] == count("start", key) and living[key] <= survivors <= totals[key]:
             if _matches(u, other):
                 state = "next" if side else "present" if other.province == report["province"] else "elsewhere"
-            elif not side and after is not None and uid not in after and not end.get(u.kind):
+            elif not side and after is not None and uid not in after and not survivors:
                 state = "lost"
         result[state].append(uid)
     return dict(result)
@@ -83,13 +92,13 @@ def _members(nation, opening, after, subsequent, report):
 def account(nation, opening, after, subsequent, report):
     """Pair item copies within the same side only. Unmatched gaps stay explicit."""
     losses, gains = defaultdict(list), defaultdict(list)
-    rows, totals = [], Counter()
+    rows, totals, fallen = [], Counter(), Counter()
     start = report["start_commanders"].get(nation, {})
     last = report["end_commanders"].get(nation, {})
     observed = Counter(c.kind for c in (opening or {}).values() if c and c.commander and c.nation == nation)
     unknown = sum(max(0, number - observed[kind]) for kind, number in start.items())
     gaps = opening is None or dict(observed) != start
-    members = _members(nation, opening, after, subsequent, report)
+    members = _members(nation, opening, after, subsequent, report) if "start" in report else {}
     inconsistent = set(members.get("unknown", ())) if "start" in report else set()
     for uid, carrier in (opening or {}).items():
         if not carrier or not carrier.commander or carrier.nation != nation:
@@ -107,6 +116,7 @@ def account(nation, opening, after, subsequent, report):
             if (uid not in after and not gaps and last.get(carrier.kind, 0) == 0):
                 row["state"] = "lost"
                 row["carried"] = {p: n for p, n in zip(arena_build.PATH_LETTERS, carrier.gems) if n}
+                fallen.update(row["carried"])
                 for item in carrier.items:
                     losses[item].append(uid)
                 continue
@@ -125,7 +135,8 @@ def account(nation, opening, after, subsequent, report):
             gains[item].append(uid)
     changes = [dict(id=i, lost=losses[i], gained=gains[i], matched=min(len(losses[i]), len(gains[i])))
                for i in sorted(set(losses) | set(gains))]
-    return dict(members=members, carriers=rows, items=changes, unknown=unknown, net=dict(totals), partial=gaps or bool(unknown))
+    return dict(members=members, carriers=rows, items=changes, unknown=unknown, net=dict(totals),
+                fallen=dict(fallen), expected=sum(start.values()), partial=gaps or bool(unknown))
 
 
 def annotate(raw, summaries, own):

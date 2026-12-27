@@ -60,7 +60,7 @@ const testLibrary = (() => {
   }
 
   function rate(entry) {
-    return entry.mode === "auto" && entry.completed ? percent.format(entry.wins / entry.completed) : "—";
+    return entry.mode === "auto" && entry.scored ? percent.format(entry.wins / entry.scored) : "—";
   }
 
   function fields(node, pairs) {
@@ -127,8 +127,9 @@ const testLibrary = (() => {
       sideName(entry, "player") + " 对 " + sideName(entry, "enemy"),
       modes[modeOf(entry)], states[entry.status], rate(entry) === "—" ? "" : "我方战斗胜率 " + rate(entry),
       entry.summary?.third_party_wins ? "第三方胜 " + entry.summary.third_party_wins + " 场" : "",
-      entry.mode === "auto" && entry.completed ? Metrics.controlText(entry.summary?.control, entry.completed) : "",
-      entry.retained + " 份存档", size(entry.size)
+      entry.mode === "auto" ? "尝试 " + entry.attempted + " 场，计分 " + entry.scored + " 场" : "",
+      entry.mode === "auto" && entry.scored ? Metrics.controlText(entry.summary?.control, entry.scored) : "",
+      entry.retained + " 份存档", entry.can_recover ? "可恢复开局" : "", size(entry.size)
     ].filter(Boolean).join(" · ");
     showSettings(entry);
     const incomplete = entry.rows.filter(r => r.mode === "auto" && (!r.available_detail || !r.available_log));
@@ -136,8 +137,7 @@ const testLibrary = (() => {
     id("test-warning").textContent = [
       isRunning ? "批次仍在运行，完成后请刷新。" : running ? "当前有测试在运行，完成后再查看历史战报或复制配置。" : "",
       entry.failures?.length ? `已排除 ${entry.failures.length} 次试跑。最近一次：${entry.failures.at(-1).error}` : "",
-      warned ? (entry.mode === "prebattle" ? "战前存档有警告。" : `${warned} 场有警告，已计入统计。`) +
-        "点击「查看战报」了解详情。" : "",
+      warned ? Metrics.warningTitle(entry.rows) + "。点击「查看战报」了解详情。" : "",
       incomplete.length ? `${incomplete.length} 场缺少战斗详情或日志，可查看现存记录。` : "",
       ...entry.warnings, ...new Set(entry.rows.map(r => r.warning).filter(Boolean))
     ].filter(Boolean).join(" ");
@@ -218,12 +218,14 @@ const testLibrary = (() => {
       }
       const count = row.insertCell();
       count.append(`${entry.completed} / ${entry.count}`);
+      if (entry.mode === "auto" && entry.attempted !== entry.scored)
+        count.append(element("small", `尝试 ${entry.attempted}，计分 ${entry.scored}`));
       if (entry.status !== "complete") {
         const badge = element("small", states[entry.status] ?? entry.status);
         badge.className = "turn-state " + (entry.status === "failed" ? "damaged" : "research");
         count.append(element("br"), badge);
       }
-      cells(row, [rate(entry), entry.retained, size(entry.size)]);
+      cells(row, [rate(entry), entry.retained + (entry.can_recover ? " · 可恢复开局" : ""), size(entry.size)]);
       row.onclick = () => select(entry);
     }
     id("test-empty").hidden = !!visible.length;
@@ -277,15 +279,21 @@ const testLibrary = (() => {
     SessionLog.history(batch);
     const itemNames = new Map(Object.entries(detail.item_names ?? {}).map(([key, label]) => [Number(key), label]));
     id("run-settings").textContent = [name || game, batch, sideName(detail, "player") + " 对 " + sideName(detail, "enemy"),
-      states[detail.status], `${completed} / ${count} 场`].join(" · ");
+      states[detail.status], `${completed} / ${count} 场`,
+      detail.mode === "auto" ? `尝试 ${detail.attempted}，计分 ${detail.scored}` : ""].filter(Boolean).join(" · ");
     id("batch-summary").hidden = id("loss-chart").hidden = true;
     id("chart-trial").value = 1;
     drawFailures(detail.failures || []);
     drawResults(rows, nations, itemNames, batch);
-    if (completed && summary?.wins) {
-      drawBatchSummary(summary, settings, nations, completed);
+    const scored = rows.filter(r => !r.score_issue);
+    for (const [index, row] of rows.entries()) {
+      if (row.score_issue) id("results").rows[index].cells[1].append(element("small", "未计分 · " + row.score_issue));
     }
-    if (rows.length > 1 && rows.every(row => row.sides?.[row.player] && row.sides?.[row.enemy])) showChart(rows, nations);
+    if (detail.scored && summary?.wins) {
+      drawBatchSummary(summary, settings, nations, detail.scored);
+    }
+    if (scored.length > 1 && scored.length === rows.length &&
+        scored.every(Metrics.chartReady)) showChart(scored, nations);
     dialog.close();
     id("reports").scrollIntoView();
     status(`已载入 ${name || batch} 的历史战报，当前战斗配置保持不变。`);

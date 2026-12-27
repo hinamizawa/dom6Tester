@@ -8,6 +8,13 @@ from dom6arena import report_recovery, session
 
 
 class SessionTests(unittest.TestCase):
+    def test_prestart_diagnostic_keeps_error_without_paths_or_orders(self):
+        for suffix in [r"C:\private game\turn.2h", "/private/turn.trn", "--token private",
+                       "https://private/path", "private.trn", "\nprivate"]:
+            message = session.description(dict(error="无法打开文件 " + suffix))
+            self.assertIn("无法打开文件", message)
+            self.assertNotIn("private", message)
+
     def test_run_log_starts_before_output_and_hides_paths(self):
         with tempfile.TemporaryDirectory() as temp:
             log = session.RunLog()

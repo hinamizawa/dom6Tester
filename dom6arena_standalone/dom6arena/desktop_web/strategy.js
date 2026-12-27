@@ -22,6 +22,14 @@ const Strategy = (() => {
     return destination ? name + " → 省 " + destination : name;
   }
 
+  function orderGroupLabel(key) {
+    if (key==="unknown") return "命令未知";
+    const [code,arg]=key.split("/");
+    if (code==="to") return "全部前往省 "+arg;
+    const label=orderLabel({code:Number(code),destination:arg?Number(arg):null});
+    return names[code] ? label+" · #"+code : label;
+  }
+
   function groups(units) {
     const leaders = new Map(units.filter(u => u.commander).map(u => [u.key, u.order]));
     const filters = new Map();
@@ -30,11 +38,11 @@ const Strategy = (() => {
       const key = u.commander ? u.key : u.leader;
       if (!leaders.has(key)) continue;
       const order = leaders.get(key);
-      const labels = [orderLabel(order)];
-      if (order?.destination) labels.push("全部前往省 " + order.destination);
-      for (const label of labels) {
-        if (!filters.has(label)) filters.set(label, new Set());
-        filters.get(label).add(u.key);
+      const codes = [order ? order.code+"/"+(order.destination ?? "") : "unknown"];
+      if (order?.destination) codes.push("to/"+order.destination);
+      for (const code of codes) {
+        if (!filters.has(code)) filters.set(code, new Set());
+        filters.get(code).add(u.key);
       }
     }
     return filters;
@@ -176,7 +184,7 @@ const Strategy = (() => {
       return {...pick, excluded:[...excluded]};
     });
   }
-  return {identity, sameGod, orderLabel, groups, roles, roleText, circles, totals, projected, refreshGear, refreshAdjustments, reconcile, refreshedPicks};
+  return {identity, sameGod, orderLabel, orderGroupLabel, groups, roles, roleText, circles, totals, projected, refreshGear, refreshAdjustments, reconcile, refreshedPicks};
 })();
 
 if (typeof module !== "undefined") module.exports = Strategy;

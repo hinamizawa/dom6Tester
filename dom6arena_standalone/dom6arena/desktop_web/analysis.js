@@ -78,12 +78,10 @@ const Analysis = (() => {
 
   function config(entry) {
     const s = entry.settings;
-    const seen = new Set(), scored = entry.rows.filter(row => {
-      if (!Number.isInteger(row.seed) || seen.has(row.seed) ||
-          !Metrics.validNation(row.winner)) return false;
-      seen.add(row.seed);
-      return true;
-    });
+    const gear = edit => (edit.items || []).flatMap((v,i) =>
+      v === edit.original?.[i] || (!edit.original && !v) ? [] :
+      [`格${i+1} ${edit.original ? (edit.original[i] || "空")+"→" : ""}${v || "空"}`]).join(" ");
+    const scored = Metrics.scoredRows(entry.rows);
     const {player, enemy, third, control} = Metrics.outcomes(scored);
     const band = Metrics.interval(player,scored.length), cost=Metrics.economy(scored);
     const warnings = scored.filter(row => row.warnings?.length);
@@ -92,6 +90,8 @@ const Analysis = (() => {
       "游戏": entry.game,
       "状态": ({complete:"已完成", partial:"未完成", running:"进行中", failed:"失败"})[entry.status],
       "计分 / 目标": entry.mode === "prebattle" ? "战前存档" : scored.length + " / " + entry.count,
+      "尝试 / 有记录": entry.attempted + " / " + entry.completed,
+      "未计分原因": entry.rows.filter(r=>r.score_issue).map(r=>"#"+r.attempt+" "+r.score_issue).join("\n") || "—",
       "我方胜 / 敌方胜 / 第三方胜": scored.length ? [player, enemy, third].join(" / ") : "—",
       "我方战斗胜率": scored.length ? percent.format(player / scored.length) : "—",
       "我方胜率 · Wilson 95%": band ? band.map(n=>percent.format(n)).join(" – ") : "—",
@@ -110,25 +110,36 @@ const Analysis = (() => {
       "省防 / 神域": (s.pd ?? "—") + " / " + (s.conditions?.dominion_nation ? "#" + s.conditions.dominion_nation + " × " : "") + (s.dominion ?? "—"),
       "人口类型": s.conditions?.poptype ?? "默认",
       "天平 (乱、懒、寒、死、厄、枯)": ["turmoil","sloth","cold","death","misfortune","drain"].map(k=>s.conditions?.[k]??"—").join(" / "),
-      "命令摘要": s.orders_hash?.slice(0, 12) ?? (s.ignored_orders ? "已回退" : "无"),
-      "模组": (s.mods ?? []).join(" · ") || "—"
+      "命令摘要": s.orders_hash || (s.ignored_orders ? "已回退" : s.use_orders===false ? "未使用" : "—"),
+      "模组": (s.mods ?? []).join(" · ") || "—",
+      "模组内容": s.signature?.mods?.map(([name,hash])=>name+" "+hash).join("\n") ?? "—",
+      "追加回合摘要": s.additional_sources?.map(a=>a.hash).join("\n") || "—",
+      "战前方案版本": entry.plan ? entry.plan.id+" v"+entry.plan.version+" "+entry.plan.sha256 : "—"
     };
     for (const side of ["player", "enemy"]) {
       const name = sideName[side], army = s[side], picks = army.picks ?? [];
+      fields[name+"开局回合摘要"] = s._arena_plan?.turn_hashes?.[side] || "—";
+      fields[name+"回合摘要"] = (side==="enemy" ? s.enemy_turn_hash || (!s.separate_enemy ? s.turn_hash : null) : s.turn_hash) || "—";
       fields[name + "国家"] = (entry.nations[entry[side]] ?? entry[side]) + " · T" + (army.turn ?? "—");
       fields[name + "继承 (经验、伤病、英雄)"] = ["xp","health","hero"].map(k=>army.inherit?.[k]===false?"关":"开").join(" / ");
       fields[name + "换装同步当前生命值"] = army.gear_hp === true ? "开" : "关";
       fields[name + "来源"] = picks.map(p => {
-        const phase = p.kind === "battle" ? (p.phase === "after" ? "战后" : "战前") + " " + p.seed : p.kind === "own" ? "现有" : "侦察";
-        return `T${p.turn ?? "?"} 省 ${p.province} ${phase} · ${p.rosterHash?.slice(0, 10) ?? "无摘要"}`;
+        const phase = p.kind === "battle" ? (p.phase === "after" ? "战后" : "战前") + " " + p.seed : p.kind === "own" ? "现有" : p.kind === "observed" ? "当前已知" : "侦察";
+        return `T${p.turn ?? "?"} 省 ${p.province} ${phase} · ${p.copy ?? "—"} · 文件 ${p.file_index ?? (side==="enemy" ? 1 : 0)} · ${p.rosterHash || "无摘要"}`;
+      }).join("\n") || "—";
+      fields[name+"侦察编队"] = picks.filter(p=>p.formation).map(p=>{
+        const f=p.formation;
+        return [`省 ${p.province} · v${f.version} · ${f.base} + ${f.extra}`,...(f.groups??[]).map(g=>
+          `${g.row} / ${g.index+1} · 将 #${g.id} × ${g.count}${g.keepTroops?" 留兵":""} · `+
+          g.troops.map(t=>`${t.line+1} 兵 #${t.id} × ${t.count}`).join("，"))].join("\n");
       }).join("\n") || "—";
       fields[name + "排除"] = picks.flatMap(p => (p.excluded ?? []).map(key => p.province + "/" + key)).join(" ") || "无";
       fields[name + "出战调整"] = picks.flatMap(p => [
         ...(p.adjustments ?? []).map(edit => "#" + edit.uid + (edit.deploy ? " 单独出战" : "") +
-          (edit.items ? " 装备 " + edit.items.filter(Boolean).join("/") : "")),
+          (edit.items ? " 装备 " + gear(edit) : "")),
         ...(Array.isArray(p.deployTroops) ? p.deployTroops : []).map(key => "加派 " + key)
       ]).join("\n") || "无";
-      fields[name + "神明"] = army.pretender ? "#" + army.pretender.uid + " " + (army.pretender.items ?? []).filter(Boolean).join("/") : "未单独加入";
+      fields[name + "神明"] = army.pretender ? "#" + army.pretender.uid + " " + gear(army.pretender) : "未单独加入";
       fields[name + "科研"] = side === "enemy" && entry.summary?.native_defenses ?
         `原生独立军 ${entry.summary.native_defenses} 场, 由游戏决定` : Object.keys(schools).map(k => army.research?.[k] ?? "—").join(" / ");
     }
@@ -149,16 +160,55 @@ const Analysis = (() => {
       const table = entries.map((entry,i)=>{
         const data=datasets[i].value, name=entry.name||entry.batch;
         if (!data) return [name,"无可用记录"];
-        const selected=data.actors.filter(a=>keys.has(Metrics.actorKey(a)));
-        const matched=new Set(selected.map(Metrics.actorKey)).size;
-        if (matched<keys.size) selected.push({trials:[]});
-        const [yes,no,unknown]=Metrics.conditional(entry.rows,selected,g.spell?"cast":"fought",(g.spell||"").toLowerCase());
+        const {selected,missing}=Metrics.resolveGroup(data.actors,keys);
+        const matched=keys.size-missing.length;
+        const [yes,no,unknown]=Metrics.conditional(entry.rows,selected,...Metrics.groupFilter(g),missing.length);
         return [name,matched+" / "+keys.size,yes[1],yes[2],no[1],no[2],unknown[1]];
       });
-      output.replaceChildren(note(g.spell ? "任一成员施放 "+g.spell : "任一成员参战"),
+      const [event,spell,second,match]=Metrics.groupFilter(g), names=Object.fromEntries(Metrics.predicates);
+      output.replaceChildren(note("任一成员"+names[event]+(second?"且"+names[second]:"")+
+        (spell?" · "+({id:"编号",exact:"完整名称",contains:"包含"}[match])+" "+spell:"")),
         grid(["批次","匹配成员","发生","胜率","未发生","胜率","未知"],table));
     }
     choice.onchange=draw;
+    draw();
+  }
+
+  async function lossComparison(entries,panel) {
+    panel.textContent="正在核对各批次战损…";
+    const sets=await Promise.allSettled(entries.map(e=>api("tracking",{batch:e.batch})));
+    const rows=new Map(), labels=entries.map(e=>e.name||e.batch);
+    const coverage=sets.map((result,i)=>{
+      const data=result.value;
+      if (!data) return labels[i]+" 无可用战损";
+      for (const g of data.loss_groups||[]) {
+        const key=[g.side,g.kind,g.leader].join("/");
+        if (!rows.has(key)) rows.set(key,{name:`${sideName[g.side]} · ${g.name||""} #${g.kind} · ${g.leader?"指挥官":"士兵"}`,groups:[]});
+        rows.get(key).groups[i]=g;
+      }
+      return labels[i]+" "+data.loss_coverage+"/"+entries[i].scored+" 场";
+    });
+    const search=searchBox("阵营、兵种、编号或身份"), batch=selector("排序批次",labels.map((v,i)=>[i,v]));
+    const sort=selector("战损排序",[["lost","累计损失"],["rate","损失率"],["gold","已计金币"],["unpriced","未计价损失"],["wiped","全损场次"]]);
+    const down=element("input"), direction=element("label"), body=element("div");
+    down.type="checkbox"; down.checked=true; direction.append(down," 降序");
+    function draw() {
+      const value=r=>{
+        const g=r.groups[batch.value];
+        return sort.value==="rate" && g ? g.lost/g.start : g?.[sort.value];
+      };
+      const visible=[...rows.values()].filter(r=>r.name.toLowerCase().includes(search.value.trim().toLowerCase()));
+      visible.sort((a,b)=>{const l=value(a),r=value(b);return l==null?Number(r!=null):r==null?-1:(l-r)*(down.checked?-1:1);});
+      const headers=["阵营 · 兵种 · 身份",...labels];
+      const table=visible.map(r=>[r.name,...entries.map((_,i)=>{
+        const g=r.groups[i];
+        return g ? `损失 ${g.lost}/${g.start} (${percent.format(g.lost/g.start)})\n全损 ${g.wiped}/${g.trials} 场\n${g.gold} 金 · 已计价 ${g.lost-g.unpriced}/${g.lost}` : "—";
+      })]);
+      body.replaceChildren(Metrics.download("兵种战损比较",headers,table),grid(headers,table,"cost-comparison"));
+    }
+    search.oninput=batch.onchange=sort.onchange=down.onchange=draw;
+    panel.replaceChildren(note("可读战损 · "+coverage.join("，")+"。各格按该兵种有记录的场次累计，— 表示缺少记录。"),
+      tools(search,batch,sort,direction),body);
     draw();
   }
 
@@ -189,8 +239,15 @@ const Analysis = (() => {
     differences.onchange = () => {
       for (const row of body.rows) row.hidden = differences.checked && !row.classList.contains("variant");
     };
+    const changes=rows.filter(([key,...values])=>/摘要|模组|来源|编队|出战调整|方案版本/.test(key)&&new Set(values).size>1).map(r=>r[0]);
+    if (changes.length) content.append(note("输入或记录覆盖有差异 · "+changes.join("、"),true));
     const panel=element("div");
-    content.append(tools(label,button("跨批比较追踪组",()=>groupComparison(entries,panel).catch(e=>{panel.textContent=e.message;}))),
+    function inspect(render) {
+      const target=element("div");
+      panel.replaceChildren(target);
+      render(entries,target).catch(e=>{target.textContent=e.message;});
+    }
+    content.append(tools(label,button("跨批比较追踪组",()=>inspect(groupComparison)),button("比较兵种战损",()=>inspect(lossComparison))),
       panel, frame, note("科研顺序为 " + Object.values(schools).join(" / ") +
       ". 请核对来源、阵营、警告和完成场数. 旧批次中未记录的值显示 —. 同时改变多个条件时不能把结果差异归因于其中一项."));
   }
@@ -325,7 +382,7 @@ const Analysis = (() => {
         if (!journal && view.value !== "network") return result.append(note("本场没有已核对的详细日志, 可查看普通主机记录。", true));
         try {
           const data = await (battle.metrics ??= api("battle-metrics",battleRef(battle.result,battle.batch)));
-          if (ticket === token && activeBattle === battle) Metrics.show(result,view.value,data,battle,q);
+          if (ticket === token && activeBattle === battle) Metrics.show(result,view.value,data,battle,q,lineRef);
         } catch (error) { if (ticket === token) result.textContent = error.message; }
         return;
       }
@@ -391,9 +448,14 @@ const Analysis = (() => {
           [lineRef(c.line), c.round, nation(participants[c.unit]), name(c.unit), c.name + " #" + c.spell, fmt(c.target), fmt(c.landing)]));
       } else if (view.value === "scripts") {
         result.append(note("开局施法按编号和顺序与回放脚本对照. 自由施法占一格, 等待不占施法位置. 跳过的命令或 AI 恰好施放同名法术会影响估算. 击杀取两次可核对的计数之差."));
-        section("指挥官", ["国家","单位","回放五格","实放顺序","吻合","击杀"], participants.filter(u => u.commander).map(u =>
-          [nation(u), u.name + " #" + u.uid, u.script?.map(s => s.name ?? (s.id ? "#" + s.id : s.marker === 0 ? "自由施法" : "—")).join(" → "),
-            u.casts?.map(c => c.name).join(" → "), matchText(u.matches), u.kills]));
+        section("指挥官", ["国家","单位","回放五格","实放顺序与原文","指定格吻合","入阵法术","击杀","阵亡原文"], participants.filter(u => u.commander).map(u => {
+          const castList=element("div");
+          for (const c of u.casts??[]) castList.append(element("span",c.name+" "),lineRef(c.line),element("br"));
+          const roles=[...new Set((u.casts??[]).map(c=>c.name).filter(n=>/^(communion|sabbath|chorus) (master|slave)$/i.test(n)))];
+          return [nation(u), u.name + " #" + u.uid, u.script?.map(s => s.name ?? (s.id ? "#" + s.id : s.marker === 0 ? "自由施法" : "—")).join(" → "),
+            castList.childElementCount ? castList : "—", matchText(u.matches), roles.join("、")||"—", u.kills,
+            u.death?.line ? lineRef(u.death.line) : "—"];
+        }));
       } else if (view.value === "attacks") {
         section("近战出手", ["武器","次数"], Object.entries(report.weapons).sort((a,b) => b[1]-a[1]));
         section("发射记录", ["射手","次数"], Object.entries(report.shots).sort((a,b) => b[1]-a[1]));

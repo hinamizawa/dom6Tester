@@ -153,8 +153,13 @@ def _normalize(rows):
         if 'intent' in row:
             record['intent'] = row['intent']
         records.append(record)
+        # Remap each family in isolation. Different turns can reuse a UID.
+        # A passenger may point at a sibling body rather than the root.
+        family = {m['src_uid']: mount_id + j for j, m in enumerate(row['mounts']) if 'src_uid' in m}
+        family[row.get('uid')] = uid
         for mount in row['mounts']:
-            part = dict(mount, src_uid=mount_id, rider=0, master=uid)
+            parent = family[mount['master']] if 'master' in mount else uid
+            part = dict(mount, src_uid=mount_id, rider=mount.get('rider', 0), master=parent)
             records.append(dict(uid=mount_id, type=part['type'], hp=part.get('hp'), pos=None, real_god=False,
                                 report_squad=EMPTY, com=None, spec=part))
             mount_id += 1

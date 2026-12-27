@@ -4,6 +4,15 @@ import time
 from threading import Lock
 
 
+def diagnostic(error):
+    """Keep a single error heading. Omit paths, arguments, tokens and filenames."""
+    text = str(error or "").strip().split("\n", 1)[0].strip()
+    # A command, URL or a path may contain spaces, even without quoting.
+    text = re.split(r"""[\\/:：'"<>{}\[\]=]|--|[\w.-]{24,}|\S+\.(?:trn|2h|dm|exe|json|py|d6m|map)\b""",
+                    text, maxsplit=1, flags=re.I)[0].strip()
+    return text[:120] or "请查看本机错误提示"
+
+
 def description(event):
     """Export selected numbers and known events, never raw command lines."""
     row = event.get("result")
@@ -31,7 +40,7 @@ def description(event):
     if event.get("stage") == "trial":
         return f"安排试跑 {event['attempt']}"
     if event.get("error") or event.get("exit"):
-        return "任务失败，请查看本机错误提示"
+        return "任务失败 · " + diagnostic(event.get("error"))
     return ""
 
 

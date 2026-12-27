@@ -24,6 +24,14 @@ def _anonymous(kind, index, leader, province, nation):
                 real_god=False, com=com, report_squad=0xffffffff, historical=True)
 
 
+def current_roots(raw, nation, snapshots, units):
+    """A reused UID on a different type or a linked body is not a survivor."""
+    return {u['uid']: u for u in units
+            if u['nation'] == nation and (snap := snapshots.get(u['uid']))
+            and snap['type'] == u['type'] and snap['master'] <= 0
+            and ('pos' not in u or struct.unpack_from('<i', raw, u['pos'] + 85)[0] <= 0)}
+
+
 def reconstruct(raw, report, nation, province, phase, snapshots, first):
     """Use individual records first. Keep counts and identities independent."""
     tables = binary_records.replay(raw, report['vcr'], report['bcd'])
@@ -46,9 +54,7 @@ def reconstruct(raw, report, nation, province, phase, snapshots, first):
     command_counts = report['end_commanders'][nation] if after else leaders
     current = {}
     if after:
-        current = {r['uid']: r for r in trn_parse.current_unit_records(raw)
-                   if r['nation'] == nation and r['uid'] in opening
-                   and r['type'] == opening[r['uid']]['type']}
+        current = current_roots(raw, nation, opening, trn_parse.current_unit_records(raw))
     live_table = binary_records.current(raw) if after else None
     details = []
     anonymous = unidentified = borrowed = 0

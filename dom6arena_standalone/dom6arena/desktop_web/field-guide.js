@@ -34,9 +34,16 @@ window.FieldGuide = (() => {
   function portrait(kind, number, label) {
     const img = node("img", "guide-portrait");
     img.loading = "lazy";
-    img.alt = "";
+    img.alt = "#" + number;
     img.title = (label || "#" + number) + " · 原版参考";
-    img.onerror = () => { img.hidden = true; };
+    img.onerror = () => {
+      img.hidden = true;
+      if (img.parentElement && !img.nextElementSibling?.classList.contains("guide-fallback")) {
+        const badge = node("span","guide-portrait guide-missing","#" + number);
+        badge.setAttribute("aria-hidden","true");
+        img.replaceWith(badge);
+      }
+    };
     if (["unit","site","item"].includes(kind) && Number.isInteger(+number) && +number >= 0) {
       const url = new URL("portrait", location.href);
       url.search = new URLSearchParams({kind, id:number});
@@ -77,9 +84,10 @@ window.FieldGuide = (() => {
     const btn = action("", () => open(kind, number));
     btn.className = "guide-link";
     const name = label || "#" + number;
-    btn.setAttribute("aria-label", "图鉴 · " + name);
+    btn.setAttribute("aria-label", "图鉴 · " + name + " #" + number);
+    btn.title = name + " #" + number;
     const icon = portrait(kind,number,name);
-    btn.append(icon, node("span", iconOnly ? "guide-fallback" : "", iconOnly ? "图" : name));
+    btn.append(icon, node("span", iconOnly ? "guide-fallback" : "", iconOnly ? "#" + number : name));
     const hide = () => {
       clearTimeout(previewTimer);
       btn.querySelector(".guide-peek")?.remove();
@@ -96,9 +104,47 @@ window.FieldGuide = (() => {
         hint.style.top = (r.top > hint.offsetHeight + 6 ? r.top - hint.offsetHeight - 4 : r.bottom + 4) + "px";
       }, 350);
     };
+    btn.onkeydown = event => {
+      if (event.key === "Escape" && btn.querySelector(".guide-peek")) {
+        event.preventDefault();
+        hide();
+      }
+    };
     btn.onmouseenter = btn.onfocus = peek;
     btn.onmouseleave = btn.onblur = hide;
     return btn;
+  }
+
+  function equipmentComparison(panel, tables, kind, row) {
+    const controls = node("div","bar");
+    const previous = panel.pinned?.kind === kind ? panel.pinned.row : null;
+    controls.append(action(previous === row ? "取消对照" : "设为对照", () => {
+      panel.pinned = previous === row ? null : {kind,row};
+      detail(tables,kind,row,panel);
+    }));
+    panel.append(controls);
+    if (!previous) return;
+    if (previous === row) {
+      controls.append(element("small","再选择一件同类装备, 比较原版表值."));
+      return;
+    }
+    controls.append(link(kind,previous.id,"对照 · " + previous.name));
+    const table = node("table","guide-compare"), head = element("tr");
+    for (const column of ["原版表值",previous.name,row.name]) head.append(element("th",column));
+    table.append(head);
+    const compare = (label,a,b) => {
+      if (a === b || (a == null && b == null)) return;
+      const line = element("tr");
+      line.append(element("th",label),element("td",a ?? "—"),element("td",b ?? "—"));
+      table.append(line);
+    };
+    compare("构造", previous.constlevel ?? previous.level, row.constlevel ?? row.level);
+    compare("锻造消耗",GuideFilters.forge(previous),GuideFilters.forge(row));
+    for (const [key,title] of Object.entries(titles)) compare(title,previous[key],row[key]);
+    for (const key of paths) compare(key,previous[key],row[key]);
+    for (const zone of new Set([...Object.keys(previous.zones ?? {}), ...Object.keys(row.zones ?? {})]))
+      compare("防护区域 " + zone,previous.zones?.[zone],row.zones?.[zone]);
+    panel.append(table,element("small","仅比较上述栏位. — 表示无表值. 其他能力请核对原版资料栏位."));
   }
 
   function detail(tables, kind, row, panel) {
@@ -106,6 +152,7 @@ window.FieldGuide = (() => {
     const headline = node("h3","bar");
     headline.append(portrait(kind,row.id,row.name), element("span", row.name + "  #" + row.id));
     panel.append(headline, element("p",subtitle(row,kind)));
+    if (["item","weapon","armor"].includes(kind)) equipmentComparison(panel,tables,kind,row);
     const relations = node("div","bar"), stats = node("dl","guide-grid");
     function related(category, key, prefix="") {
       if (!key || key === "0") return;
@@ -115,7 +162,12 @@ window.FieldGuide = (() => {
     }
     function add(title, value, tip="") {
       const term = element("dt",title);
-      if (tip) term.title = tip;
+      if (tip) {
+        term.title = tip;
+        const help = element("details");
+        help.append(element("summary",title),element("small",tip));
+        term.replaceChildren(help);
+      }
       stats.append(term,element("dd",value));
     }
     if (kind === "unit") {
@@ -124,8 +176,8 @@ window.FieldGuide = (() => {
         const field = /^wpn\d+$/.test(key) ? "weapon" : /^armor\d+$/.test(key) ? "armor" : null;
         if (!field || !+value) continue;
         const entry = tables[field][value];
-        if (!entry) complete = false;
-        else cost += +entry.rcost || 0;
+        if (entry?.rcost == null || !Number.isFinite(+entry.rcost)) complete = false;
+        else cost += +entry.rcost;
         related(field,value);
       }
       related("unit",row.mountmnr,"坐骑 · ");
@@ -133,13 +185,18 @@ window.FieldGuide = (() => {
       if (row.gold_leader != null) add("指挥官估价",row.gold_leader);
       if (row.gold_troop != null) add("士兵估价",row.gold_troop);
       if (complete && row.recruit) {
+        add("装备资源合计",cost,"原版武器与护甲的 rcost 逐件相加, 未做体型修正.");
         const amount = +row.rcost + cost * (+row.ressize || 3) / 3;
-        add("含装备资源估计",amount > 60000 ? 1 : Math.floor(amount));
+        add("含装备资源估计",amount > 60000 ? 1 : Math.floor(amount),
+          "原版单位基础值 " + row.rcost + " + 装备 " + cost + " × " + (+row.ressize || 3) + " / 3, 向下取整.");
       }
       if (row.recruit) panel.append(element("p","招募记录 · " + row.recruit.join(" / ")));
     } else if (kind === "item") {
       related("weapon",row.weapon);
       related("armor",row.armor);
+      const cost = GuideFilters.forge(row);
+      add("锻造要求",magic(row,kind).join(" + ") || "未知");
+      add("基础消耗",cost ?? "未知","按 Inspector MItem 的等级费用和 itemcost 修正逐系取整. 未计锻造者加成.");
       panel.append(element("small","构造与法力为原版表值. 特殊物品不保证可锻造."));
     } else if (kind === "armor") {
       const zones = ["","头部","躯干","手臂","腿部","盾牌","全身"];
@@ -148,8 +205,15 @@ window.FieldGuide = (() => {
       if (+row.effect_number === 2) add("基础伤害",row.raw_argument);
       related("weapon",row.secondaryeffect,"附加 · ");
       related("weapon",row.secondaryeffectalways,"附加 · ");
-    } else if (kind === "spell") related("spell",row.next_spell,"后续 · ");
-    else if (kind === "site") {
+    } else if (kind === "spell") {
+      related("spell",row.next_spell,"后续 · ");
+      const known = GuideFilters.available(info);
+      add("回合法术表",known ? "T" + info.turn + " · 国家 #" + info.nation +
+        (known.has(+row.id) ? " · 已列入" : " · 未列入") : "未知",
+        "按当前视角的编号匹配. 同编号可能受模组修改, 还需核对施法者和战场条件.");
+    } else if (kind === "site") {
+      add("地形",GuideFilters.locations(row).map(bit => GuideFilters.terrains[bit]).join(" / ") || "未标明");
+      add("产出",GuideFilters.income(row).map(k => (GuideFilters.outputNames[k] || k) + " +" + row[k]).join(" · ") || "未标明");
       for (const [key, val] of Object.entries(row)) {
         if (/^h?(mon|com)\d+$/.test(key)) related("unit",val,key.startsWith("h") ? "本国 · " : "招募 · ");
         if (/^sum\d+$/.test(key)) related("unit",val,"召唤 · ");
@@ -202,8 +266,27 @@ window.FieldGuide = (() => {
     options(path,[["","全部系别"],...[...paths].map((key,i) => [key,key + " " + pathNames[i]])]);
     const extra = element("select");
     extra.setAttribute("aria-label","资料条件");
-    options(extra,[["","全部记录"],["recruit","可招募记录"],["random","随机法力"],["holy","神圣"],["throne","王座"],["ritual","仪式"]]);
-    bar.append(back,filter,query,path,extra,count,refresh);
+    const facets = node("div","bar guide-facets");
+    let predicates = [];
+    function makeFilters() {
+      const extras = {unit:[["recruit","可招募记录"],["random","随机法力"],["holy","神圣"]],
+        site:[["throne","王座"]],spell:[["ritual","仪式"]]};
+      options(extra,[["","全部记录"],...(extras[kind] || [])]);
+      extra.hidden = !extras[kind];
+      path.hidden = ["weapon","armor"].includes(kind);
+      facets.replaceChildren();
+      predicates = GuideFilters.facets(kind,Object.values(tables[kind]),schools,info).map(facet => {
+        const control = element("select");
+        control.setAttribute("aria-label",facet.title);
+        options(control,[["","全部" + facet.title],...facet.choices]);
+        control.onchange = search;
+        facets.append(control);
+        return row => !control.value || facet.match(row,control.value);
+      });
+      if (kind === "spell") facets.append(element("small",GuideFilters.available(info) ?
+        "T" + info.turn + " · 国家 #" + info.nation + " · 按回合法术编号核对" : "当前视角的法术表未知"));
+    }
+    bar.append(back,filter,query,path,extra,facets,count,refresh);
     layout.append(records,panel);
     current.append(bar,layout);
     function display(row) {
@@ -215,6 +298,7 @@ window.FieldGuide = (() => {
     function search() {
       const text = query.value.toLowerCase().trim().replace(/^#/,"");
       const result = Object.values(tables[kind]).filter(row => {
+        if (!GuideFilters.matches(kind,row,predicates)) return false;
         if (path.value && sitePaths[row.path] !== path.value && !magic(row,kind).some(k => k.startsWith(path.value)) &&
             !random(row).some(s => s.includes(path.value))) return false;
         if (extra.value === "random" ? !random(row).length : extra.value && (!row[extra.value] || row[extra.value] === "0")) return false;
@@ -237,12 +321,17 @@ window.FieldGuide = (() => {
       });
       more.click();
       records.scrollTop = 0;
+      if (number != null && !result.some(r => r.id === number)) {
+        if (result.length) display(result[0]);
+        else panel.replaceChildren(element("p","没有匹配记录. 请调整筛选条件."));
+      } else if (number != null) detail(tables,kind,tables[kind][number],panel);
     }
     showRecord = (next, key, save = true) => {
       if (save && number != null && (kind !== next || String(number) !== String(key))) history.push([kind,number]);
       kind = filter.value = next;
       number = null;
       back.disabled = !history.length;
+      makeFilters();
       path.value = extra.value = query.value = "";
       search();
       const row = key == null ? Object.values(tables[kind])[0] : tables[kind][key];
@@ -292,22 +381,43 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   header.append(browse,title,action("万物图鉴", () => FieldGuide.open()),launch,skyBtn,dark);
   const tools = node("div","bar");
-  tools.append(find,action("浏览全部",() => id("find-game").click()),
-    action("回合档案",() => id("open-library").click()),action("历史测试",() => id("open-tests").click()));
-  browser.append(tools,gamesPanel);
+  const resume = action("继续上次战役", () => {
+    id("game").value = resume.dataset.game;
+    chooseGame("player", games[resume.dataset.game]?.includes(resume.dataset.file) ? resume.dataset.file : undefined)
+      .catch(error => status(error.message));
+  });
+  resume.className = "primary";
+  const special = node("div","bar guide-special");
+  const links = [["载入历史 .trn","archive"],["回合档案","open-library"],["历史测试","open-tests"],
+    ["战前方案","open-studio"],["路径设置","settings"]];
+  for (const [label, key] of links) special.append(action(label,() => id(key).click()));
+  tools.append(find,resume,action("浏览全部",() => id("find-game").click()));
+  browser.append(tools,gamesPanel,special);
   home.append(header,browser,sky);
   document.querySelector(".masthead").after(home);
   let selected;
   function refresh() {
-    const current = turns.player, query = find.value.toLowerCase().trim();
+    const current = turns.player ?? turns.enemy, query = find.value.toLowerCase().trim();
+    document.body.classList.toggle("campaign-empty", !current);
+    browse.hidden = !current;
+    if (!current) browser.hidden = false;
     if (current?.id !== selected) {
       selected = current?.id;
       browser.hidden = !!current;
     }
-    title.textContent = current ? (current.game || current.filename || id("game").value) + " · T" + current.turn : "选择战役";
+    title.textContent = current ? (current.game || id("game").value || current.filename) + " · T" + current.turn : "选择战役";
     gamesPanel.replaceChildren();
-    let recent;
-    try { recent = localStorage.getItem("dom6.game"); } catch {}
+    let recent = id("game").dataset.resume, file = "";
+    try {
+      const last = localStorage.getItem("dom6.game");
+      if (games[last]?.length) recent = last;
+      if (last === recent) file = localStorage.getItem("dom6.file") || "";
+    } catch {}
+    resume.hidden = !games[recent]?.length || !!query;
+    resume.dataset.game = recent || "";
+    resume.dataset.file = file;
+    resume.textContent = "继续 · " + (recent || "");
+    for (const link of special.children) link.hidden = !link.textContent.toLowerCase().includes(query);
     const list = Object.entries(games).filter(([key,files]) => [key,...files].some(text => text.toLowerCase().includes(query)))
       .sort(([a],[b]) => (b === recent) - (a === recent));
     for (const [name,files] of list.slice(0,8)) {
@@ -321,9 +431,13 @@ document.addEventListener("DOMContentLoaded", () => {
       gamesPanel.append(game);
     }
     if (list.length > 8) gamesPanel.append(element("small","另有 " + (list.length - 8) + " 局, 可继续搜索."));
-    if (!list.length && query) gamesPanel.append(element("small","未找到对应存档."));
+    if (!list.length && !special.querySelector("button:not([hidden])")) gamesPanel.append(element("small","未找到匹配的战役或入口."));
+    if (!Object.keys(games).length && !query) gamesPanel.append(element("p","当前目录没有可读取的战役. 可载入历史回合或更改路径."));
   }
   find.oninput = refresh;
+  find.onkeydown = event => {
+    if (event.key === "Enter") (gamesPanel.querySelector("button:enabled") ?? special.querySelector("button:not([hidden])"))?.click();
+  };
   const observer = new MutationObserver(refresh);
   for (const key of ["source-view","game"]) observer.observe(id(key),{childList:true});
   refresh();
@@ -395,9 +509,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const y = Math.floor(event.offsetY * plane.height / thumb.clientHeight);
     const target = plane.pixels[y*plane.width+x];
     if (target > 0 && target <= plane.anchors.length) {
-      id("province-id").value = plane.first + target - 1;
-      id("province-id").setCustomValidity("");
-      id("province-search").requestSubmit();
+      locateProvince(plane.first + target - 1).catch(error=>status(error.message));
       id("workspace").scrollIntoView();
     }
   };

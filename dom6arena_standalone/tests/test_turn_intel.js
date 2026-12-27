@@ -35,6 +35,30 @@ test("An empty latest battle leaves old leads dated and rehosts separate", () =>
   assert.match(index.get(3)[1].label, /T6 仅旧战报/);
 });
 
+test("site history matches each occurrence separately when one copy disappears",()=>{
+  const {TurnIntel}=harness();
+  const source={turn:3,turn_hash:"now",provinces:{4:{sites:[]}}};
+  const history={reports:[{turn:1,turn_hash:"one",province:4,sites:[11,11]},
+    {turn:2,turn_hash:"two",province:4,sites:[11]}]};
+  const items=TurnIntel.siteIndex(source,history).get(4);
+  assert.deepEqual(Array.from(items,s=>s.state),["latest","past"]);
+  assert.deepEqual(Array.from(items,s=>[...s.turns]),[[2,1],[1]]);
+  source.provinces[4].sites=[11];
+  assert.deepEqual(Array.from(TurnIntel.siteIndex(source,history).get(4),s=>s.state),["current","past"]);
+});
+
+test("scout shares disclose contradictions and models are proportional and bounded",()=>{
+  const {TurnIntel}=harness();
+  const report={total:15,units:[{count:10},{count:14}]};
+  assert.deepEqual({...TurnIntel.scoutShares(report)},{denominator:24,remainder:-9,accounted:24});
+  assert.equal(TurnIntel.scoutShares({...report,total:31}).remainder,7);
+  const ranks=TurnIntel.modelRanks([[5,4],[6,10],[7,30]],128,4);
+  assert.equal(ranks.length,24);
+  assert.equal(ranks.filter(n=>n===7).length,18);
+  assert.equal(ranks.includes(5),false);
+  assert.equal(TurnIntel.modelRanks([[5,4]],32,16).length,2);
+});
+
 test("Merged picker uses the exact observer and turn without changing map intelligence", () => {
   const c = harness();
   const src = {id:"first", turn_hash:"abcde", turn:3, signature:{campaign:"world"}, provinces:{1:{own_units:4}},

@@ -1739,6 +1739,27 @@ def _province_records(raw: bytes, provinces: list[int],
             if r['nation'] == nation and r['province'] in wanted]
 
 
+def _families(parents):
+    """Group linked bodies by root, retaining each immediate link in the source.
+
+    A positive link alone does not identify a mount. A rider can be a
+    passenger, and children can precede their parents. Only follow chains
+    rooted in this selection, ignoring orphans and cycles.
+    """
+    children = {}
+    for uid, parent in parents.items():
+        if parent > 0:
+            children.setdefault(parent, []).append(uid)
+    families = {}
+    for root, parent in parents.items():
+        if parent > 0 or root not in children:
+            continue
+        group = families[root] = list(children[root])
+        for uid in group:
+            group.extend(children.get(uid, ()))
+    return families
+
+
 def _army_unitspecs(raw: bytes, records: list[dict], orders=None) -> list[dict]:
     """Turn source .trn records into write-specs for :func:`_write_nation_army`.
 
@@ -1750,7 +1771,7 @@ def _army_unitspecs(raw: bytes, records: list[dict], orders=None) -> list[dict]:
       remap mount chains (a mount's master points at its rider's source uid,
       which must become the rider's *new* target uid).
     - ``master`` — ``-2`` = rider, ``-1`` = unmounted
-      unit, positive int = mount whose master has that source uid (written
+      unit, positive int = linked body whose parent has that source uid (written
       at +81 by :func:`_apply_master_chain`).
     - ``rider`` — 1 when the rider bit (+25:7) must be set in ftherlnd.
     """
@@ -1768,6 +1789,7 @@ def _army_unitspecs(raw: bytes, records: list[dict], orders=None) -> list[dict]:
             'src_uid': r['uid'],
             'master': master,
             'rider': rider,
+            'mount': raw[pos + 30] & 1,
             'hp': r['hp'],
             'xp': r.get('xp'),
             'state': unit_state.current(raw, pos + 4, orders),
@@ -3428,7 +3450,8 @@ def _scan_vcr_snapshots(raw: bytes, vcr_start: int, bcd_start: int,
                         'state': unit_state.read(seg, pos),
                         'unresolved': personal_effects.unresolved(seg, pos),
                         'master': master,
-                        'rider': 1 if (seg[pos + 25] & 0x80) else 0}
+                        'rider': 1 if (seg[pos + 25] & 0x80) else 0,
+                        'mount': seg[pos + 26] & 1}
     return out
 
 
@@ -3473,19 +3496,25 @@ def _copy_report_mounts(raw: bytes, entries: list[dict], specs: list[dict],
     linked = set()
     for entry in entries:
         snapshots = _selected_snapshots(raw, entry)
-        for uid, info in snapshots.items():
-            master = info['master']
-            if master <= 0 or master not in copied or uid in linked:
+        parents = {uid: info['master'] for uid, info in snapshots.items()}
+        for uid in copied:
+            parents.setdefault(uid, -1)
+        for root, children in _families(parents).items():
+            if root not in copied:
                 continue
-            rider = copied[master]
-            mount = copied.get(uid)
-            if mount is None:
-                mount = {'type': info['type'], 'hp': info['hp'], 'xp': info.get('xp'),
-                         'state': info.get('state')}
-                specs.append(mount)
-            rider.update(src_uid=master, master=-2, rider=1)
-            mount.update(src_uid=uid, master=master, rider=0)
-            linked.add(uid)
+            copied[root].update(src_uid=root, master=-2, rider=1)
+            for uid in children:
+                if uid in linked:
+                    continue
+                info = snapshots[uid]
+                part = copied.get(uid)
+                if part is None:
+                    part = {'type': info['type'], 'hp': info['hp'], 'xp': info.get('xp'),
+                            'state': info.get('state')}
+                    specs.append(part)
+                part.update(src_uid=uid, master=info['master'], rider=info.get('rider', 0),
+                            mount=info.get('mount'))
+                linked.add(uid)
     if linked:
         print(f'  linked {len(linked)} battle report mount(s)')
 
@@ -3729,10 +3758,8 @@ def _visible_enemy_units(raw: bytes, province: int,
     Returns ``(specs, orphan mounts)`` in the shape :func:`_write_nation_army`
     takes, so the rider/mount pair survives the copy:
 
-    - a mount is a record whose ``master`` is positive (it points at its
-      rider's uid); it is kept with ``master = <rider src_uid>`` and
-      :func:`_apply_master_chain` rewrites that to the rider's new ftherlnd
-      uid, while ``+26:0`` marks it as a mount.
+    - mounted groups keep the immediate parent UID of each linked body.
+      The rider and mount bits distinguish passengers from mounts.
     - a rider is any unit a kept mount points at, or one already flagged
       ``+25:7``; ``master = -2`` and ``+25:7`` are exactly what the engine
       writes for its own mounted pairs, so a mounted *troop* goes in as ``-2``
@@ -3767,10 +3794,12 @@ def _visible_enemy_units(raw: bytes, province: int,
             'xp': record.get('xp'),
             'master': struct.unpack_from('<i', raw, pos + 81)[0],
             'rider': 1 if (raw[pos + 25] & 0x80) else 0,
+            'mount': raw[pos + 26] & 1,
         })
-    uids = {spec['src_uid'] for spec in picked}
+    families = _families({s['src_uid']: s['master'] for s in picked})
+    linked = {uid for children in families.values() for uid in children}
     specs = [spec for spec in picked
-             if spec['master'] <= 0 or spec['master'] in uids]
+             if spec['master'] <= 0 or spec['src_uid'] in linked]
     orphans = len(picked) - len(specs)
     mounted = {spec['master'] for spec in specs if spec['master'] > 0}
     for spec in specs:
@@ -4317,13 +4346,8 @@ def _contract_slots(raw, base, stride, count):
     result = {off for off in range(base, base + count * stride, stride)
               if struct.unpack_from('<H', raw, off + 64)[0] == 2
               and struct.unpack_from('<H', raw, off + 38)[0] == unit_state.MERCENARY_ORIGIN}
-    if result:
-        for rider, mount in _mount_pairs(raw, base, stride, count):
-            if 1 <= rider <= count and 1 <= mount <= count:
-                pair = {base + (uid - 1) * stride for uid in (rider, mount)}
-                if pair & result:
-                    result.update(pair)
-    return result
+    # Include the entire family even when a passenger precedes its parent.
+    return _keep_offsets(raw, base, stride, count, set(), reserved=result) if result else result
 
 
 def _clear_independents(raw: bytearray, base: int, stride: int, count: int,
@@ -4561,19 +4585,15 @@ def _write_nation_army(raw: bytearray, base: int, stride: int, count: int,
     for off in [god_off] + slots:
         struct.pack_into('<i', raw, off + 66, -1)
 
-    # Rider flag (bit 0x80 of +25) — written here, not in _apply_master_chain,
-    # because it only depends on whether this unit IS a rider.  The mount
-    # flag (bit 0x01 of +26) is likewise decided by the spec: only a unit that
-    # points at its rider (master > 0) is a mount.  Inherited arena records
-    # can be mounts themselves, and leaving that bit on a plain troop makes
-    # the host abort with "bc: mount with master -1".
+    # A passenger links to another body and carries the rider bit. Only
+    # linked non-riders get the mount bit. Clear both inherited donor bits.
     for off, spec in zip(slots, specs):
         flags = raw[off + 25]
         if spec.get('rider', 0):
             raw[off + 25] = flags | 0x80
         else:
             raw[off + 25] = flags & ~0x80
-        if spec.get('master', -1) > 0:
+        if spec.get('master', -1) > 0 and not spec.get('rider'):
             raw[off + 26] |= 0x01
         else:
             raw[off + 26] &= 0xFE
@@ -4666,7 +4686,7 @@ def _copy_god_record(raw: bytearray, off: int, src_raw: bytes, rec: dict,
 
 
 def _keep_offsets(raw: bytes, base: int, stride: int, count: int,
-                  keep_types: set[int]) -> set[int]:
+                  keep_types: set[int], *, reserved=()) -> set[int]:
     """Offsets of unit records that must survive the army rewrite untouched.
 
     ``keep_types`` names unit types (e.g. the debug mod's commanders, which
@@ -4674,7 +4694,7 @@ def _keep_offsets(raw: bytes, base: int, stride: int, count: int,
     (+81 = -2) drags its mount (+81 = rider uid) into the set and vice versa,
     so mounted commanders are never split apart.
     """
-    keep: set[int] = set()
+    keep: set[int] = set(reserved)
     uid_at: dict[int, int] = {}
     for k in range(count):
         off = base + k * stride
@@ -4970,13 +4990,9 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     # not part of the copied set -- it fell this turn, it is another nation's
     # unit, or it is the pretender record handled separately -- copying the
     # mount would leave a dangling reference. Drop only those orphan mounts.
-    uids = {r['uid'] for r in src_units}
-    kept = []
-    for r in src_units:
-        master = struct.unpack_from('<i', units_raw, r['pos'] + 85)[0]
-        if master > 0 and master not in uids:
-            continue
-        kept.append(r)
+    parents = {r['uid']: struct.unpack_from('<i', units_raw, r['pos'] + 85)[0] for r in src_units}
+    linked = {uid for children in _families(parents).values() for uid in children}
+    kept = [r for r in src_units if parents[r['uid']] <= 0 or r['uid'] in linked]
     if len(kept) < len(src_units):
         print(f'  dropped {len(src_units) - len(kept)} orphan mount(s) '
               f'whose rider is not in the copied army')
@@ -5742,9 +5758,10 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
 
     # A god has a separate arena slot. Its mount still belongs in the army
     # array, with a pointer to the allocated god, never the campaign UID.
-    for rider, god_off, slots, specs in ((player_report_god, p_god, p_slots, src_specs),
-                                         (enemy_report_god, e_god, e_slots, enemy_specs)):
-        if rider and "spec" in rider:
+    enemy_state = enemy_report_god if enemy_god_index is not None else None
+    for rider, god_off, slots, specs in ((player_state, p_god, p_slots, src_specs),
+                                         (enemy_state, e_god, e_slots, enemy_specs)):
+        if rider and rider.get("uid") is not None:
             for off, spec in zip(slots, specs, strict=True):
                 if spec.get("master", -1) > 0 and spec["master"] == rider["uid"]:
                     raw[god_off + 25] |= 0x80
@@ -5808,7 +5825,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         raw, base, stride,
         ((own_nation, p_slots, src_specs), (enemy_nation.id, e_slots, enemy_specs)),
         ((own_nation, p_god, player_state),
-         (enemy_nation.id, e_god, enemy_report_god if enemy_god_index is not None else None)))
+         (enemy_nation.id, e_god, enemy_state)), warn=warn)
     for uid, entry in expected_units.items():
         if entry.god:
             unit_state.write(raw, base + (uid - 1) * stride, entry.state, warn=warn)

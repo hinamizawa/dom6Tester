@@ -78,6 +78,7 @@ def _create(output, source, name, meta, settings, game, batch, *, archive=None, 
             cleaned[side].setdefault("research", {})
             if cleaned[side]["nation"] != meta[side]:
                 raise ValueError("测试世界的国家与来源不符")
+        cleaned["campaign_id"] = library.campaign_id(settings)
         plan = dict(id=identifier, name=_label(name), head=1, world=meta, settings=cleaned,
                     batch=batch, source_game=game, parent=parent, mods_hash=mods,
                     versions=[_version(files, meta, digest, None)])
@@ -108,7 +109,7 @@ def recover(job, name):
 
 
 def fork(output, data):
-    path, plan, ref = worlds.snapshot(output, data["id"], data["version"])
+    path, plan, ref = worlds.selected(output, data)
     return _create(output, path.parent, data["name"], plan["world"], plan["settings"],
                    plan["source_game"], plan["batch"], archive=(path, ref["sha256"]),
                    parent=ref, mods_hash=plan["mods_hash"])
@@ -200,8 +201,8 @@ def _view_turn(root, key, session):
 def _launch(server, output, engine, data):
     edit = data["op"] == "edit"
     if edit:
-        path, plan, ref = worlds.snapshot(output, data["id"])
-        if ref["version"] != data["version"]:
+        path, plan, ref = worlds.selected(output, data)
+        if ref["version"] != plan["head"]:
             raise ValueError("仅编辑当前版本，如需编辑旧版本请先建立分支")
         key = path.parent
         if key in _SESSIONS:
@@ -261,6 +262,18 @@ def catalog(output):
                 continue
             try:
                 _, plan, _ = worlds.snapshot(output, child.name)
+                if not isinstance(plan["settings"]["player"], dict) or not isinstance(plan["versions"], list):
+                    raise ValueError("方案记录不完整")
+                for i, version in enumerate(plan["versions"], 1):
+                    if not re.fullmatch("[0-9a-f]{64}", version["sha256"]):
+                        raise ValueError(f"v{i} 的校验记录无效")
+                    if type(version.get("time")) not in (int, float):
+                        warnings.append(f"{child.name} v{i} 缺少保存时间")
+                        version["time"] = 0
+                    checks = version.get("checks")
+                    if not isinstance(checks, dict) or not all(isinstance(checks.get(s), dict) for s in worlds.SIDES):
+                        warnings.append(f"{child.name} v{i} 缺少原始兵力统计，请在重测时核对")
+                        version["checks"] = {s: {} for s in worlds.SIDES}
                 plans.append(dict(plan, editing=child in _SESSIONS, message=_MESSAGES.get(child)))
             except _ERRORS as exc:
                 warnings.append(f"{child.name} 无法读取 ({exc})")
@@ -268,8 +281,8 @@ def catalog(output):
 
 
 def request(output, engine, archive, data):
-    path, plan, ref = worlds.snapshot(output, data["id"], data["version"])
-    if backup._digest(path) != ref["sha256"] or data.get("sha256", ref["sha256"]) != ref["sha256"]:
+    path, plan, ref = worlds.selected(output, data)
+    if backup._digest(path) != ref["sha256"]:
         raise ValueError("方案版本内容已变化")
     count = data["count"]
     if type(count) is not int or not 1 <= count <= 500:
@@ -291,6 +304,49 @@ def request(output, engine, archive, data):
     return result
 
 
+def preflight(handler, output, items, engine, archive, saves):
+    """Inspect independent inputs without adding archive entries or starting jobs."""
+    results = []
+    for item in items:
+        notes = []
+        try:
+            if item.get("ref"):
+                ref = item["ref"]
+                path, plan, actual = worlds.selected(output, ref)
+                if not ref.get("sha256"):
+                    raise ValueError("所选版本校验值已变化")
+                with tempfile.TemporaryDirectory(dir=output) as tmp:
+                    root = Path(tmp)
+                    files = arena_storage.unpack(path, actual["sha256"], root, plan["world"], plan["settings"])
+                    worlds.copy_mods(path.parent, root, plan["settings"]["mods"], files["ftherlnd"], plan["mods_hash"])
+            else:
+                job = handler.batch(item["batch"])
+                settings = library._settings(job)[0]
+                sources, warnings = library.source_files(job, settings, archive, engine, saves, preview=True)
+                notes.extend(warnings)
+                for path in dict.fromkeys(sources):
+                    raw = path.read_bytes()
+                    backend.map_assets(path.parent, raw, engine)
+                    backend.turn_mods(path, raw, engine)
+        except _ERRORS as exc:
+            results.append(dict(ready=False, notes=[str(exc)]))
+        else:
+            results.append(dict(ready=True, notes=notes))
+    return results
+
+
+def estimate(sources, output, engine):
+    """Scale by the selected inputs and a working allowance for two arena copies."""
+    paths = {path for path, _ in sources.values()}
+    for turn in list(paths):
+        raw = turn.read_bytes()
+        paths.update(backend.turn_mods(turn, raw, engine))
+        for asset in backend.map_assets(turn.parent, raw, engine):
+            paths.update(Path(asset[k]) for k in ("map", "image"))
+    size = sum(path.stat().st_size for path in paths)
+    return dict(inputs=size, estimate=2 * size + 16 * 1024**2, free=shutil.disk_usage(output).free)
+
+
 def dispatch(handler, data):
     from . import desktop_web as web
     server = handler.server
@@ -305,12 +361,17 @@ def dispatch(handler, data):
     backup._check_path(output)
     output.mkdir(parents=True, exist_ok=True)
     with _LOCK:
+        if op == "estimate":
+            return estimate(handler.sources(data), output, web.engine_file(engine))
+        if op == "preflight":
+            return preflight(handler, output, data["items"], web.engine_file(engine), archive,
+                             web.entered_path(server.paths["root"]))
         if op == "create":
             return recover(handler.batch(data["batch"]), data["name"])
         if op == "fork":
             return fork(output, data)
         if op == "undo":
-            path, plan, ref = worlds.snapshot(output, data["id"])
+            path, plan, ref = worlds.selected(output, data)
             if path.parent in _SESSIONS or data["version"] != plan["head"] or not plan.get("undo"):
                 raise ValueError("当前版本无法撤销")
             plan["head"] = plan.pop("undo")

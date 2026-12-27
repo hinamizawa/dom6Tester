@@ -69,6 +69,26 @@ class WebIntegrationTests(unittest.TestCase):
                 job.assert_called_once()
                 self.assertIs(server.job, job.return_value)
 
+    def test_portable_campaign_defaults_do_not_expose_local_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "defaults.json"
+            with patch.object(web.config, "CONFIG_PATH", path):
+                for wrap in ("repeat", "single", "map"):
+                    path.write_text(json.dumps(dict(web_defaults=dict(map_wrap=wrap, model_density=4,
+                        research_view="queue", campaign_home=False, nation_borders=False, engine="private"))))
+                    defaults = web.web_defaults()
+                    self.assertEqual(defaults["map_wrap"], wrap)
+                    self.assertEqual(defaults["model_density"], 4)
+                    self.assertEqual(defaults["research_view"], "queue")
+                    self.assertFalse(defaults["campaign_home"])
+                    self.assertFalse(defaults["nation_borders"])
+                    self.assertNotIn("engine", defaults)
+                path.write_text(json.dumps(dict(web_defaults=dict(map_wrap="x", model_density=0, research_view="x"))))
+                defaults = web.web_defaults()
+                self.assertTrue(defaults["campaign_home"])
+                self.assertTrue(defaults["nation_borders"])
+                self.assertFalse({"map_wrap", "model_density", "research_view"}.intersection(defaults))
+
     def test_cli_and_module_share_entry_point(self):
         with patch.object(web, 'serve') as start:
             self.assertEqual(cli.main(['web', '--game', 'My Test', '--no-browser']), 0)
@@ -98,13 +118,14 @@ class WebIntegrationTests(unittest.TestCase):
     def test_bundled_page_and_session(self):
         with tempfile.TemporaryDirectory() as folder, local_server(Path(folder)) as (server, url):
             for name in ('', 'app.css', 'app.js', 'views.js', 'options.js', 'roster.js', 'equipment.js',
-                         'research-points.js', 'research.js', 'research.css', 'roster.css', 'map-tools.js', 'library.js', 'library.css',
+                         'guide-filters.js', 'field-guide.js', 'research-points.js', 'research.js', 'research.css', 'roster.css', 'map-tools.js', 'library.js', 'library.css',
                          'tests-library.js', 'tests-library.css', 'reuse.js', 'strategy.js', 'analysis.js', 'analysis.css'):
                 with self.subTest(asset=name), urlopen(url + name, timeout=5) as reply:
                     self.assertEqual(reply.read(), (web.STATIC / web.ASSETS[name][0]).read_bytes())
             with urlopen(url + 'settings', timeout=5) as reply:
                 paths = json.load(reply)
             self.assertEqual(paths['preferred'], 'Demo')
+            self.assertTrue(paths['requested_game'])
             self.assertEqual(paths['forest'], (web.STATIC / 'forest.jpg').is_file())
             self.assertEqual(paths['flags'], sorted(int(p.stem) for p in web.FLAGS.glob('*.png')
                                                     if p.stem.isascii() and p.stem.isdecimal()))

@@ -102,7 +102,9 @@ def find(raw: bytes, nation: int, orders: bytes | None = None, *, units=None, de
         raise ValueError('无法识别神明形态, 请检查本回合使用的 Mod')
     uid = unit['uid']
     spec, = build._army_unitspecs(raw, [unit])
-    mounts = [r for r in own if struct.unpack_from('<i', raw, r['pos'] + 85)[0] == uid]
+    families = build._families({r['uid']: struct.unpack_from('<i', raw, r['pos'] + 85)[0] for r in own})
+    linked = set(families.get(uid, ()))
+    mounts = [r for r in own if r['uid'] in linked]
     if (spec['rider'] or spec['master'] == -2) and not mounts:
         from .trial_errors import notice
         notice('神明带有骑乘标记但没有对应的坐骑记录, 请核对实际参战状态.')

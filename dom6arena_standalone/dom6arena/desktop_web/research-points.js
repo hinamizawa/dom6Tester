@@ -38,7 +38,26 @@ const ResearchPoints = (() => {
     return {gains, total, average: total === null ? null : total / turns};
   }
 
-  return {school, snapshot, change};
+  function targets(profile, queue, difficulty, labels) {
+    if (!profile || profile.queue_conflict || !Array.isArray(queue)) return null;
+    const levels = {...profile.levels}, items=[];
+    for (const key of queue) {
+      if (!Object.hasOwn(labels,key) || !Number.isInteger(levels[key]) || levels[key]>=9) return null;
+      items.push(labels[key]+(++levels[key]));
+    }
+    return {next:items[0]??null, later:items.slice(1).join(" → "),
+      remaining:items.length ? school(profile,queue[0],difficulty)?.remaining ?? null : null};
+  }
+
+  function schedule(values, selected, manual) {
+    const known = new Set(values.filter(Number.isInteger));
+    if (known.size>1) return {price:null, warning:"科研难度不同，未估算区间增量"};
+    if (values.some(v=>!Number.isInteger(v)) && !manual)
+      return {price:null, warning:"科研难度不明，手动选择后可估算"};
+    return {price:manual ? selected : values[0], warning:""};
+  }
+
+  return {school, snapshot, change, targets, schedule};
 })();
 
 if (typeof module !== "undefined") module.exports = ResearchPoints;

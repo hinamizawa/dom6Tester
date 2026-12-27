@@ -62,10 +62,17 @@ def groups(library, data):
                 and all(isinstance(m, str) and re.fullmatch(
                     r"(player|enemy)/[a-f0-9]{64}/[0-9]+/[0-9]+/[0-9]+/[01]", m) for m in members)):
             raise ValueError("需要组名以及已核对的来源身份")
+        events = {"fought", "dead", "cast", "script", "retreated", "circle"}
+        if ("event" in data and data["event"] not in events or
+                data.get("second", "") not in events | {""} or
+                data.get("match", "contains") not in {"contains", "exact", "id"}):
+            raise ValueError("追踪条件无效")
         folder.mkdir(exist_ok=True)
         with (folder / (secrets.token_hex(12) + ".json")).open("x", encoding="utf8") as handle:
             group = dict(name=name, members=members)
-            if isinstance(data.get("spell"), str) and data["spell"].strip():
+            if "event" in data:
+                group.update(event=data["event"], second=data.get("second", ""), match=data.get("match", "contains"))
+            if ("event" not in data or "cast" in (group["event"], group["second"])) and isinstance(data.get("spell"), str) and data["spell"].strip():
                 group["spell"] = data["spell"].strip()[:160]
             json.dump(group, handle, ensure_ascii=False)
     items = []

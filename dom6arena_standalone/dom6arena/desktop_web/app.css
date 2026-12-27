@@ -50,6 +50,9 @@ main {
 .map-flag { width: 22px; height: 17px; object-fit: contain; }
 .map-swatch { display: inline-block; flex: none; width: 14px; height: 12px; border: 1px solid #31424750; border-radius: 2px; }
 .map-selection-key .map-swatch { background: #26343b; border-width: 2px; }
+.border-key { display: inline-block; width: 22px; height: 5px; border-radius: 2px;
+  background: linear-gradient(#211d29 30%, #fff9e7 30% 70%, #211d29 70%); }
+.border-key.uncertain { height: 3px; mask: repeating-linear-gradient(90deg,#000 0 5px,transparent 5px 8px); }
 .map-selection-key .player-mark { border-color: var(--player-mark); }
 .map-selection-key .enemy-mark { border-color: var(--enemy-mark); }
 .hint, small { color: var(--muted); }

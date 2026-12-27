@@ -199,11 +199,12 @@ def _same_branch(first, second):
 def _summary(raw):
     from . import turn_intel
     sites = turn_intel.observations(raw)
+    difficulty = research.difficulty(raw)
     try:
         record = research.find_turn_research(raw)
     except ValueError:
-        return dict(sites=sites)
-    return dict(sites=sites, profile=dict(source="turn", levels=dict(zip(research.ALIASES, record.levels)),
+        return dict(sites=sites, difficulty=difficulty)
+    return dict(sites=sites, difficulty=difficulty, profile=dict(source="turn", levels=dict(zip(research.ALIASES, record.levels)),
                                          queue=record.queue, points=dict(zip(research.ALIASES, record.points))))
 
 
@@ -238,13 +239,13 @@ def intelligence(root, key):
                     raise ValueError("档案说明与内容不符")
             else:
                 data, entry = raw, active
-            if cached is None:
+            content = json.loads(cached) if cached is not None else {}
+            if "difficulty" not in content:
                 content = _summary(data)
                 updates.append((digest, json.dumps(content, ensure_ascii=False)))
-            else:
-                content = json.loads(cached)
             if "profile" in content and digest != key:
                 profiles.append(dict(turn=entry["turn"], nation=entry["nation"], turn_hash=digest,
+                                     difficulty=content["difficulty"],
                                      profile=dict(content["profile"], file=entry["filename"], sha256=digest)))
             if entry["nation"] == active["nation"]:
                 revisions.setdefault(entry["turn"], []).append((digest, content["sites"]))

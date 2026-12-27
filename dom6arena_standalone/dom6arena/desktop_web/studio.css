@@ -22,3 +22,13 @@
   #studio[open] { display: block; }
   #studio .studio-tree { overflow: visible; }
 }
+
+#studio .studio-branches { margin: .65rem 0 0 .7rem; }
+#studio .studio-branches summary { margin-bottom: .5rem; color: var(--accent); }
+#studio .studio-picks button { font-size: .85rem; padding: .2rem .5rem; }
+#opening-reminder { display: block; color: var(--muted); }
+
+#studio label.check, #studio-storage label.check { display: inline-flex; align-items: center; gap: .35rem; }
+#studio input[type=checkbox], #studio-storage input[type=checkbox] { width: 16px; height: 16px; min-height: 16px; margin: 0; }
+#studio .studio-picks:empty { display: none; }
+#studio .studio-log { flex-shrink: 0; }

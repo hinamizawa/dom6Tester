@@ -12,7 +12,7 @@ globalThis.TurnIntel = (() => {
   const layerList = layerMenu.querySelector("div");
   for (const [key, text] of Object.entries({
     banners:"逐省旗帜和要塞", counts:"兵力数字", models:"放大显示代表兵种", landmarks:"首都和王座",
-    artwork:"地点图片", grain:"地形插画与水系", relief:"迷雾下显示原始地形"
+    sites:"地点 · 当前槽位", leads:"地点 · 战报线索", artwork:"详情中显示地点图片", grain:"地形插画与水系", relief:"迷雾下显示原始地形"
   })) {
     const label = element("label"), input = element("input");
     input.type = "checkbox";
@@ -64,17 +64,28 @@ globalThis.TurnIntel = (() => {
     const keys = new Set([...Object.keys(source.provinces).map(Number), ...past.keys()]);
     for (const num of keys) {
       const p = source.provinces[num] ?? {}, reports = past.get(num) ?? [];
-      const active = p.sites ?? [], found = new Set(active);
-      const entries = active.map(site => ({site, label:"本回合槽位 · 发现状态未核实"}));
-      for (let i = reports.length - 1; i >= 0; i--) {
-        const row = reports[i], prior = new Set(found);
-        for (const site of row.sites) {
-          if (prior.has(site)) continue;
-          found.add(site);
-          entries.push({site, label:"T" + row.turn + (i === reports.length-1 ? " 最近战报" : " 仅旧战报")
-            + " · " + row.turn_hash.slice(0, 7) + " · 线索"});
+      const entries = [], found = new Map();
+      function observe(ids, row, recent) {
+        const copies = new Map();
+        for (const site of ids) {
+          const occurrence = (copies.get(site) ?? 0) + 1, key = site+"."+occurrence;
+          copies.set(site,occurrence);
+          if (!found.has(key)) {
+            const item = {site, occurrence, state:!row?"current":recent?"latest":"past", turns:[], reports:0,
+              label:!row?"本回合槽位 · 发现状态未核实":"T"+row.turn+(recent?" 最近战报":" 仅旧战报")+
+                " · "+row.turn_hash.slice(0,7)+" · 线索"};
+            entries.push(item);
+            found.set(key,item);
+          }
+          if (row) {
+            const item=found.get(key);
+            if (item.turns.at(-1)!==row.turn) item.turns.push(row.turn);
+            item.reports++;
+          }
         }
       }
+      observe(p.sites ?? []);
+      for (let i=reports.length-1;i>=0;i--) observe(reports[i].sites,reports[i],i===reports.length-1);
       for (const item of entries) {
         const data = source.site_data?.[item.site] ?? archive.site_data?.[item.site];
         item.mod = Boolean(data?.mod);
@@ -84,6 +95,12 @@ globalThis.TurnIntel = (() => {
       if (entries.length) byProvince.set(num, entries);
     }
     return byProvince;
+  }
+
+  function scoutShares(report) {
+    const total=report.total ?? 0;
+    const accounted=report.units.reduce((sum,u)=>sum+(u.count ?? 0),0);
+    return {accounted,denominator:Math.max(accounted,total),remainder:total-accounted};
   }
 
   let indexed, sites = new Map(), warnings = [];
@@ -98,6 +115,7 @@ globalThis.TurnIntel = (() => {
         warnings = archive.warnings ?? [];
         sites = siteIndex(current, archive);
         refresh();
+        if (plane && layers.leads) render();
         if (finder.open) find();
       });
     }
@@ -110,29 +128,31 @@ globalThis.TurnIntel = (() => {
       list.length && (list.length + " 条地点记录")].filter(Boolean).join(" · ");
     body.replaceChildren(element("small", "T" + info.turn + " · " + info.filename + " · " + info.turn_hash.slice(0, 10)));
     tooltip(body, p, province, true);
-    for (const {site, name, label, mod} of list) {
+    for (const {site, name, label, mod, reports, turns, occurrence} of list) {
       const line = element("div");
       const open = mod ? element("strong", name) : button(name, () => globalThis.FieldGuide?.open("site", site));
       if (!mod && layers.artwork && globalThis.FieldGuide?.portrait) open.prepend(FieldGuide.portrait("site", site, name));
-      line.append(open, " · " + label);
+      line.append(open, occurrence>1?" · 同编号第 "+occurrence+" 处":"", " · " + label);
+      if (reports) line.append(element("small", "战报 "+reports+" 场 · "+turns.map(n=>"T"+n).join("、")));
       body.append(line);
     }
     if (report) {
       body.append(element("blockquote", report.text || "侦察原文不可用"));
-      let accounted = 0;
+      const {denominator,accounted}=scoutShares(report);
+      body.append(element("small","报告总数 "+(report.total ?? "未知")+" · 各项合计 "+accounted+
+        " (含推算)"+(denominator?" · 占比按 "+denominator+" 人计算":"")));
       for (const unit of report.units) {
         const count = unit.count;
-        accounted += count ?? 0;
         const line = element("div");
         line.append(unit.id ? button(unit.name, () => globalThis.FieldGuide?.open("unit", unit.id)) : unit.name,
           " · " + (unit.estimated ? "推算约 " : "报告 ") + (count ?? "?") +
-          (report.total && count != null ? " · 约 " + (100 * count / report.total).toFixed(1) + "%" : ""));
+          (denominator && count != null ? " · 约 " + (100 * count / denominator).toFixed(1) + "%" : ""));
         body.append(line);
       }
       for (const leader of report.leaders ?? []) body.append(element("div", "指挥官 · " + leader.name + " " + leader.personal));
       if (report.unmatched.length) body.append(element("small", "未匹配 · " + report.unmatched.join("、")));
       if (report.total && report.total !== accounted)
-        body.append(element("div", accounted < report.total ? "与约数相差 " + (report.total-accounted) + " 名，未分配" :
+        body.append(element("div", accounted < report.total ? "与约数相差 " + (report.total-accounted) + " 名, 兵种未知, 未分配" :
           "各项合计高于报告约数，保留原记录"));
       if (!p.owner && globalThis.FieldGuide?.plan)
         body.append(button("推演独立军", () => FieldGuide.plan(info, province)));
@@ -156,7 +176,12 @@ globalThis.TurnIntel = (() => {
     if (p.population) target.append(element("div", "人口 " + p.population));
     if (p.besieged && p.fort?.owner === info.nation) target.append(element("div",
       "城方现有 " + (p.own_units ?? "?") + " · 城外估计 " + (p.scout_report?.total ?? "?")));
-    if (!expanded && sites.has(num)) target.append(element("div", "地点 · " + sites.get(num).length + " 条记录"));
+    if (!expanded && sites.has(num)) {
+      const rows=sites.get(num);
+      target.append(element("div", "地点 · " + rows.length + " 条记录"));
+      for (const item of rows.slice(0,4)) target.append(element("div",item.name+" · "+item.label));
+      if (rows.length>4) target.append(element("small","还有 "+(rows.length-4)+" 条, 点击省份查看详情"));
+    }
   }
 
   const finder = element("dialog"), query = element("input"), results = element("div");
@@ -194,8 +219,7 @@ globalThis.TurnIntel = (() => {
       results.append(button(label, () => {
         finder.close();
         details.open = true;
-        id("province-id").value = num;
-        id("locate").click();
+        return locateProvince(num);
       }));
     }
     if (!results.querySelector("button")) results.append(element("p", "没有匹配记录"));
@@ -303,13 +327,23 @@ globalThis.TurnIntel = (() => {
   }
 
   const models = new Map();
+  function modelRanks(types, total, density) {
+    const ranks=types.filter(([id,count])=>id && count>0).sort((a,b)=>b[1]-a[1]).slice(0,2);
+    if (!ranks.length || !Number.isInteger(total) || total<1) return [];
+    const size=Math.min(24,Math.max(1,Math.round(total/density)));
+    const sum=ranks.reduce((n,[,count])=>n+count,0);
+    const first=Math.round(size*ranks[0][1]/sum);
+    return Array.from({length:size},(_,i)=>ranks[i<first?0:1][0]);
+  }
   function marker(x, y, num, numbered) {
     const p = info.provinces[num];
     if (!p || p.hidden) return;
     const counts = layers.counts && view.scale >= .22;
-    if (!counts && !layers.models && !layers.landmarks && !(layers.flags && layers.banners)) return;
+    const records=sites.get(num) ?? [];
+    if (!counts && !layers.models && !layers.landmarks && !(layers.flags && layers.banners) && !records.length) return;
+    const hit=(dx,dy,w,h,kind)=>globalThis.mapHit?.(num,x+dx-w/2,y+dy-h/2,w,h,kind);
     context.save();
-    const chip = (label, dx, dy, color) => {
+    const chip = (label, dx, dy, color,kind="caption") => {
       context.fillStyle = "#172a26ed";
       const w = context.measureText(label).width + 6;
       context.beginPath();
@@ -317,11 +351,13 @@ globalThis.TurnIntel = (() => {
       context.fill();
       context.fillStyle = color;
       context.fillText(label, x + dx, y + dy);
+      hit(dx,dy,w,16,kind);
     };
     const flag = (country, dx) => {
       if (!country) return;
       const icon = nationFlag(country), colors = info.flag_colors?.[country];
       if (colors) {
+        hit(dx,-20,20,16,"flag");
         const rgb = a => "rgb(" + a.join(",") + ")";
         context.fillStyle = rgb(colors.color ?? [38,55,53]);
         context.fillRect(x+dx-10,y-28,20,16);
@@ -334,13 +370,14 @@ globalThis.TurnIntel = (() => {
         context.fillStyle = "#fff";
         context.fillText(String(country), x+dx, y-20);
       } else if (icon?.naturalWidth) {
+        hit(dx,-22,28,28,"flag");
         context.save();
         context.shadowColor = "#181603b0";
         context.shadowBlur = 2;
         context.shadowOffsetY = 1;
         context.drawImage(icon, x+dx-14, y-36, 28, 28);
         context.restore();
-      } else chip(String(country), dx, -19, "#fff");
+      } else chip(String(country), dx, -19, "#fff","flag");
     };
     if (layers.flags && layers.banners && (view.scale>=.35 || p.fort || p.capital || p.besieged)) {
       // Center only the flags we can identify. The fort owner may be
@@ -351,6 +388,7 @@ globalThis.TurnIntel = (() => {
       const offset = i => (i - (slots - 1) / 2) * 30;
       flags.forEach((country, i) => flag(country, offset(i)));
       if (p.fort) {
+        hit(offset(flags.length),-21,21,19,"fort");
         context.save();
         context.translate(x + offset(flags.length), y-19);
         const keep = new Path2D("M-9 6V-5H-6V-3H-3V-10H-1V-8H1V-10H3V-3H6V-5H9V6Z");
@@ -373,6 +411,7 @@ globalThis.TurnIntel = (() => {
       context.lineWidth=3.2;
       context.lineJoin="round";
       const badge = (symbol, dx) => {
+        hit(dx,0,18,18,"landmark");
         context.strokeText(symbol,x+dx,y);
         context.fillStyle="#ffdc81";
         context.fillText(symbol,x+dx,y);
@@ -382,28 +421,50 @@ globalThis.TurnIntel = (() => {
       context.restore();
     }
     const bottom = numbered ? 36 : 18;
-    if (counts) {
+    if (counts && !(layers.models && view.scale>=.55)) {
       const values = [];
       if (layers.own && p.own_units) values.push((p.besieged && p.fort?.owner === info.nation ? "内" : "") + p.own_units);
       if (layers.scout && p.scout) values.push((p.besieged ? "外" : "") + "≈" + (p.scout === true ? "?" : p.scout));
       if (values.length) chip(values.join(" / "), 0, bottom, "#fff2d9");
     }
+    if (records.length && (layers.sites || layers.leads) && (view.scale>=.25 || num===province)) {
+      const n=state=>records.filter(r=>r.state===state).length;
+      const text=[layers.sites && n("current") && "◆"+n("current"),
+        layers.leads && n("latest") && "◇"+n("latest"),layers.leads && n("past") && "◌"+n("past")].filter(Boolean);
+      if (text.length) chip(text.join(" "),0,layers.flags && layers.banners && (p.owner || p.fort)?-48:-20,"#b5f4dc","site");
+    }
     if (layers.models && view.scale >= .55 && globalThis.FieldGuide?.portrait) {
-      const own = layers.own ? p.own_types ?? [] : [];
-      const types = layers.scout && p.scout_report && p.owner !== info.nation ?
-        p.scout_report.units.filter(u => u.id).slice(0,2).map(u => [u.id]) : own;
-      types.forEach(([type], i) => {
-        if (!models.has(type)) {
-          const img = FieldGuide.portrait("unit", type, "");
-          img.loading = "eager";
-          img.addEventListener("load", render, {once:true});
-          models.set(type, img);
-        }
-        const img = models.get(type);
-        if (img.naturalWidth) context.drawImage(img, x + 18 + 23*i, y+4, 23, 23);
-      });
+      const density=Number(id("model-density").value);
+      function group(types,total,sign) {
+        const ranked=modelRanks(types,total,density);
+        const offset=numbered?18:0, start=sign*22;
+        ranked.forEach((type, i) => {
+          if (!models.has(type)) {
+            const img = FieldGuide.portrait("unit", type, "");
+            img.loading = "eager";
+            img.addEventListener("load", render, {once:true});
+            models.set(type, img);
+          }
+          const img = models.get(type);
+          const dx=start+sign*(i%6)*10, dy=offset+Math.floor(i/6)*9;
+          if (img.naturalWidth) {
+            context.drawImage(img,x+dx-10,y+dy-11,20,22);
+            hit(dx,dy,20,22,"model");
+          }
+        });
+        const siege=p.besieged ? (sign<0?"外":p.fort?.owner===info.nation?"内":"") : "";
+        chip(siege+(sign<0?"≈":"")+(total || "?"),start+sign*10,
+          offset+19+Math.max(0,Math.floor((ranked.length-1)/6))*9,sign<0?"#ffd478":"#65ecdc");
+      }
+      if (layers.own && p.own_units) group(p.own_types ?? [],p.own_units,1);
+      if (layers.scout && p.scout_report) {
+        const report=p.scout_report;
+        const totals=new Map();
+        for (const u of report.units) if (u.id) totals.set(u.id,(totals.get(u.id)??0)+(u.count??1));
+        group([...totals],report.total ?? scoutShares(report).accounted,-1);
+      }
     }
     context.restore();
   }
-  return {marker, refresh, tooltip, merge, sourceBadge, history, siteIndex};
+  return {marker, refresh, tooltip, merge, sourceBadge, history, siteIndex, scoutShares, modelRanks};
 })();

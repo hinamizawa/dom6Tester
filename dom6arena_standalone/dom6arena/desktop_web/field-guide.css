@@ -2,6 +2,17 @@
 .guide-nav strong { margin-right: auto; font: 600 16px var(--title); overflow-wrap: anywhere; }
 .guide-nav button, .guide-home .bar button { font-size: 13px; }
 .guide-browser { padding: 10px 0; }
+.campaign-empty :is(.top, #workspace, .masthead a[href="#workspace"]),
+.campaign-empty:not(:has(#results td:not([colspan]), #run-log[open], #batch-warnings:not([hidden]))) :is(#reports, .masthead a[href="#reports"]) { display: none; }
+.campaign-empty .guide-home { margin: clamp(20px,7vh,90px) auto; max-width: 980px; padding: clamp(14px,3vw,36px); border: 1px solid var(--line); border-radius: 8px; }
+.campaign-empty .guide-nav strong { font-size: 24px; }
+.campaign-empty .guide-games { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(210px,100%),1fr)); gap: 10px; margin: 10px auto 18px; }
+.campaign-empty .guide-games button { padding: 12px; }
+.guide-special { margin-top: 10px; }
+.source-more { position: relative; }
+.source-more summary { cursor: pointer; padding: 6px; }
+.source-more .bar { position: absolute; z-index: 20; right: 0; top: 100%; background: var(--paper); padding: 12px; border: 1px solid var(--line); width: min(370px,90vw); }
+@media (max-width: 760px) { .source-more[open] { flex-basis: 100%; } .source-more .bar { position: static; } }
 .guide-browser input { width: min(100%, 310px); }
 .guide-games { padding-top: 8px; }
 .guide-games button { text-align: left; border-left: 3px solid var(--gold); overflow-wrap: anywhere; }
@@ -77,3 +88,12 @@ body.guide-dark { --ink: #f2ebd5; --muted: #c1c7be; --line: #53675e; --page: #11
   .guide-filters label { max-width: 150px; }
   .guide-filters select { max-width: 100%; }
 }
+
+.guide-facets select { max-width: min(14rem, 77vw); }
+.guide-grid dt details small { display: block; font-weight: normal; }
+.guide-fallback { min-width: 32px; font-variant-numeric: tabular-nums; }
+.guide-results button:focus-visible, .guide-link:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.guide-portrait.guide-missing { display: inline-grid; place-items: center; color: var(--muted); font-size: 11px; background: var(--page); border: 1px solid var(--line); border-radius: 4px; }
+.guide-compare { width: 100%; table-layout: fixed; font-size: 13px; overflow-wrap: anywhere; }
+.guide-sheet .guide-compare :is(td,th) { white-space: normal; text-align: left; }
