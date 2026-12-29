@@ -89,6 +89,10 @@ for (const [side, label] of [["player", "我方"], ["enemy", "敌方"]]) {
   field.querySelector("legend").append(flag, label, role, stamp);
   const nation = field.querySelector(".nation");
   const list = field.querySelector(".picks");
+  const custom = element("button", "＋ 自建军");
+  custom.className = "custom-open";
+  list.before(custom);
+  on(custom, "click", () => CustomUnits.open(side));
   const inputs = {};
   for (const [name, title] of Object.entries(schools)) {
     const labelNode = element("label", title);
@@ -101,7 +105,7 @@ for (const [side, label] of [["player", "我方"], ["enemy", "敌方"]]) {
     field.querySelector(".research").append(labelNode);
     inputs[name] = input;
   }
-  armies[side] = { side, nation, list, inputs, label, stamp, role, source: field.querySelector(".research-source"),
+  armies[side] = { side, nation, list, custom, inputs, label, stamp, role, source: field.querySelector(".research-source"),
     pretender: setupPretender(side, label, field) };
   on(nation, "change", () => {
     fillResearch(armies[side]);
@@ -246,6 +250,7 @@ async function showSource({prepared} = {}) {
   options(id("source-view"), choices.map((t, i) => [t.id,
     (i ? "历史" : "主回合") + " · T" + t.turn + " · " + t.filename + " · " + t.turn_hash.slice(0, 6)]));
   id("source-view").value = active?.id ?? "";
+  globalThis.WorldIntel?.view(active);
   id("source-view").disabled = choices.length < 2;
   id("append-turn").disabled = !turns[key];
   id("drop-turn").hidden = !active || active === turns[key];
@@ -257,11 +262,14 @@ async function showSource({prepared} = {}) {
   }
   refreshResearch();
   if (info === active && plane) {
+    globalThis.TurnOrders?.switchView();
     refreshProvince();
+    render();
     return;
   }
   ++planeLoad;
   info = active;
+  globalThis.TurnOrders?.switchView();
   clearMap(info ? "正在绘制地图…" : "请先选择" + armies[side()].label + "来源");
   refreshProvince();
   if (!info) return;
@@ -534,6 +542,7 @@ function selectedProvinces() {
   for (const [side, picks] of Object.entries(selections)) {
     const god = armies[side].pretender.selected;
     for (const {province} of god ? [...picks, god] : picks) {
+      if (!province) continue;
       if (!selected.has(province)) selected.set(province, []);
       if (!selected.get(province).includes(side)) selected.get(province).push(side);
     }
@@ -581,6 +590,8 @@ function render() {
   const markers = selectedProvinces();
   Atlas.highlight(markers,w,h);
   context.restore();
+  globalThis.TurnOrders?.drawMap(context,plane,view,w,h);
+  globalThis.Geography?.draw(plane,projection,context,view);
   if (paintByOwner() && layers.flags && !layers.banners) {
     const drawn = [];
     for (const [nation, [ax, ay], num] of plane.flags) {
@@ -669,6 +680,9 @@ function side() {
 
 function refreshProvince() {
   choices = [];
+  globalThis.TurnOrders?.refreshProvince();
+  globalThis.Geography?.refresh(info);
+  globalThis.WorkspaceNav?.refresh(info);
   globalThis.TurnIntel?.refresh();
   if (province === null || !info || !plane) {
     id("province").textContent = "点选地图上的省份";
@@ -736,11 +750,12 @@ async function refreshOrders() {
   const before = original(), follow = id("follow-orders").checked;
   const updateGod = Number(panel.nation.value) === primary.nation;
   refreshingOrders = true;
+  globalThis.TurnOrders?.invalidate(primary);
   refreshArmies();
   status("正在读取我方主回合命令…");
   try {
     const payload = selectedPicks("player").filter(p => p.kind === "own" && p.sourceId === primary.id);
-    const data = await api("refresh-orders", null, {id:primary.id, picks:payload});
+    const data = await api("refresh-orders", null, {id:primary.id, picks:payload, ledger:true});
     if (turns.player !== primary || before !== original() || running || id("roster-dialog").open ||
         id("gear-dialog").open || picks.some((p, i) => p !== orderPicks()[i]))
       return status("刷新期间选择有变化, 已保留原名单, 请重新刷新");
@@ -755,6 +770,7 @@ async function refreshOrders() {
     if (updateGod) reset += panel.pretender.updateOrders(data.god, data.reason);
     selections.player = next;
     const pruned = pruneAdjustments(next, panel.pretender.selected, false);
+    globalThis.TurnOrders?.apply(primary, data.ledger);
     const transfers = changes.reduce((n, item) => n + item.transfers, 0);
     status([data.orders_hash ? "已刷新我方 .2h · " + data.orders_hash.slice(0, 10) :
       (data.stale_orders ? "命令不匹配" : "未找到命令") + ", 已回退到 .trn 回合初记录",
@@ -762,6 +778,7 @@ async function refreshOrders() {
       reset ? `原装备已变化, 已撤销 ${reset} 处换装, 请复核` : "",
       pruned ? `已清除 ${pruned} 处不再适用的装备调整` : ""].filter(Boolean).join(" · "));
   } finally {
+    globalThis.TurnOrders?.finish(primary);
     refreshingOrders = false;
     refreshArmies();
   }
@@ -782,12 +799,15 @@ function refreshArmies() {
     }
     panel.list.replaceChildren();
     const picks = selections[side];
+    panel.custom.disabled = !info || !!info.map_error || !panel.nation.value;
+    panel.custom.textContent = picks.some(p=>p.kind === "custom") ? "编辑自建军" : "＋ 自建军";
     panel.pretender.refresh(info?.map_error ? null : info, panel.nation.value);
     pruneAdjustments(picks, panel.pretender.selected);
     const counts = panel.list.parentElement.querySelector(".circle-counts");
     const members = Strategy.projected(picks, rosterSelection(picks).known, panel.pretender.selected);
     if (panel.pretender.selected) members.push([panel.pretender.selected, panel.pretender.request()]);
     const forecast = Strategy.totals(members);
+    globalThis.WorkspaceNav?.summarize(panel,picks,members);
     counts.hidden = !forecast;
     counts.textContent = forecast ? "预计出战 · " + forecast : "";
     const note = panel.list.nextElementSibling;
@@ -806,7 +826,8 @@ function refreshArmies() {
       const removed = pick.excluded.length ? ` · 已移除 ${pick.excluded.length}` : "";
       const title = pick.kind === "own" ? `现有军队 · ${pick.units.length} 个可选` : pick.title;
       const edited = pick.adjustments?.length ? ` · 已调整 ${pick.adjustments.length} 人` : "";
-      item.append(element("span", `T${pick.turn} · 省 ${pick.province} · ${title}${phase}${removed}${edited}`));
+      const source = pick.kind === "custom" ? `自建军 · ${pick.units.length} 人` : `T${pick.turn} · 省 ${pick.province} · ${title}`;
+      item.append(element("span", source + phase + removed + edited));
       const edit = element("button", "筛选");
       on(edit, "click", () => editRoster(side, pick));
       item.append(edit);
@@ -820,10 +841,12 @@ function refreshArmies() {
     }
   }
   battleOptions.refresh(turns.enemy);
+  globalThis.FortBattle?.refresh();
+  globalThis.BattleEffects?.refresh();
   const ready = turns.player && turns.enemy && !turns.player.map_error && !turns.enemy.map_error;
   id("preview").disabled = !ready || !Object.values(armies).some(a => selections[a.side].length || a.pretender.selected);
   id("refresh-orders").disabled = refreshingOrders || running || !turns.player || turns.player.archive ||
-    turns.player.map_error != null || (!orderPicks().length && !armies.player.pretender.selected);
+    turns.player.map_error != null;
   id("start").disabled = running || refreshingOrders || !ready || !battleOptions.hasForce("player") || !battleOptions.hasForce("enemy");
   render();
 }
@@ -863,11 +886,12 @@ async function addPick(key, candidate = null, source = info, phase = id("phase")
     throw new Error("本方在该战报中没有战后存活部队");
   }
   const pick = { ...choice, phase, sourceId: source.id, turn: source.turn, excluded: [] };
+  let changedOrders = false;
   addingPick = true;
   refreshPhase();
   if (!candidate) status("正在核对部队名单…");
   try {
-    const {units, rosterHash, stale_orders, with_orders} = await api("roster", null,
+    const {units, rosterHash, stale_orders, with_orders, orders_hash} = await api("roster", null,
       { id: source.id, primaryId: turns[key].id, side: key, pick });
     if (!active() || picks !== selections[key] || !pickInfo(pick)) return;
     if (previous && !picks.includes(previous)) return;
@@ -877,6 +901,8 @@ async function addPick(key, candidate = null, source = info, phase = id("phase")
     pick.units = units;
     pick.rosterHash = rosterHash;
     pick.with_orders = with_orders;
+    changedOrders = key === "player" && source === turns.player && !source.archive &&
+      pick.kind === "own" && globalThis.TurnOrders?.hasChanged(source, orders_hash, stale_orders);
     pick.excluded = units.filter(u => u.uid != null && excluded.has(Strategy.identity(u))).map(u => u.key);
     let reset = 0;
     if (previous) {
@@ -898,6 +924,8 @@ async function addPick(key, candidate = null, source = info, phase = id("phase")
     fillResearch(panel);
   }
   refreshArmies();
+  // The player may have saved new orders after the map opened.
+  if (changedOrders) await refreshOrders();
 }
 
 canvas.addEventListener("pointerdown", event => {
@@ -922,6 +950,10 @@ canvas.addEventListener("pointermove", event => {
 canvas.addEventListener("pointerup", event => {
   if (pointer && !pointer.moved && plane) {
     const hit = plane.projection?.hit(event.offsetX, event.offsetY);
+    if (!hit?.kind && globalThis.TurnOrders?.selectRoute(event.offsetX,event.offsetY)) {
+      pointer = null;
+      return;
+    }
     const target = hit?.num;
     if (target && plane.anchors[target-plane.first][2][0] !== "wall") {
       province = target;
@@ -947,7 +979,14 @@ function request(mode = id("mode").value) {
     count: mode === "batch" ? Number(id("count").value) : 1 };
   if (!body.engine) throw new Error("请在路径设置中填写 Dominions 6 游戏程序");
   if (!Number.isInteger(body.count) || body.count < 1 || body.count > 500) throw new Error("场数须为 1–500");
-  body.pd = battleOptions.pd();
+  const fort = FortBattle.request();
+  const effects = globalThis.BattleEffects?.request();
+  if (effects) body.world_options = effects;
+  if (fort) {
+    if (body.mode === "prebattle") throw Error("要塞战请使用自动或批量结算. 战前存档仅适用于野战.");
+    body.fort_battle = fort;
+  }
+  body.pd = fort ? 0 : battleOptions.pd();
   const assumptions = battleOptions.assumptions();
   for (const [side, panel] of Object.entries(armies)) {
     const nation = Number(panel.nation.value);
@@ -962,7 +1001,7 @@ function request(mode = id("mode").value) {
     }
     const pretender = panel.pretender.request();
     const additional = side === "enemy" && (assumptions.extra.length || Object.keys(assumptions.counts).length);
-    if (!pretender && !(body.pd && side !== body.attacker) && !additional &&
+    if (!pretender && !((body.pd || fort?.mode === "storm") && side !== body.attacker) && !additional &&
         selections[side].length && !selections[side].some(pick => pick.excluded.length < pick.units.length)) {
       throw new Error(panel.label + "已移除全部单位，请重新筛选或移除部队来源");
     }
@@ -989,6 +1028,7 @@ on(id("show-result-stats"), "change", event => {
 });
 
 function drawResults(rows, nations, itemNames, batch = "") {
+  FortBattle.summary(rows);
   const track = id("track-units");
   track.disabled = !rows.some(row => row.sides);
   track.onclick = () => Analysis.track(batch, rows, nations, itemNames);
@@ -1014,6 +1054,7 @@ function drawResults(rows, nations, itemNames, batch = "") {
       tr.append(element("td", value));
     }
     tr.cells[1].title = Metrics.winnerName(result, nations);
+    FortBattle.annotate(tr, result, nations);
     const extra = result.native_retreat_losses;
     if (extra?.units || extra?.mount_bodies) {
       tr.cells[result.enemy === 0 ? 4 : 3].append(element("small",
@@ -1121,7 +1162,7 @@ function drawBatchSummary(summary, request, nations, completed) {
   label.scope = "row";
   other.append(label);
   cells(other, [third, percent.format(third / completed), "—", "—"]);
-  id("batch-control").textContent = Metrics.controlText(summary.control, completed);
+  id("batch-control").textContent = Metrics.controlText(summary.control, completed, request.fort_battle);
   const aftermath = id("batch-aftermath");
   aftermath.textContent = Metrics.aftermathText(summary);
   aftermath.hidden = !aftermath.textContent;
@@ -1164,6 +1205,23 @@ function showLossTables(battle) {
     const leaders = battle.result.participants?.[side];
     if (leaders?.length) wrapper.append(gearReport(leaders, battle.itemNames));
     container.append(wrapper);
+  }
+  const fort = battle.result.fort_battle;
+  if (fort?.guards?.troops_by_type || fort?.guards?.commanders_by_type) {
+    const table = element("table"), names = new Map((battle.data.participants ?? []).filter(p => p.starting)
+      .map(p => [p.type_id,p.type]));
+    table.createCaption().textContent = (battle.nations[fort.holder] ?? "#" + fort.holder) + " · 要塞自动守卫 (单独统计)";
+    cells(table.createTHead().insertRow(), ["守卫兵种", "身份", "战前", "战斗结束", "战斗损失"], true);
+    const body = table.createTBody();
+    for (const [key, role] of [["troops_by_type","士兵"], ["commanders_by_type","指挥官"]]) {
+      for (const unit of fort.guards[key] ?? []) {
+        const row = body.insertRow();
+        const label = (names.get(unit.id) ?? "") + " #" + unit.id;
+        row.insertCell().append(window.FieldGuide?.link("unit", unit.id, label) ?? label);
+        cells(row, [role, unit.start, unit.start - unit.lost, unit.lost]);
+      }
+    }
+    id("pd-details").append(table);
   }
   const pd = battle.result.pd;
   if (pd?.level && pd.troops && pd.commanders) {
@@ -1211,6 +1269,8 @@ async function showBattle(result, nations, index, itemNames, batch = "") {
   id("download-log").href = battleLogURL(result, batch);
   id("loss-tables").replaceChildren(element("p", "正在读取战斗详情…"));
   id("pd-details").replaceChildren();
+  if (result.fort_battle) id("pd-details").append(element("p", FortBattle.describeTrial(result, nations)));
+  if (result.world_effects) id("pd-details").append(element("p", BattleEffects.trial(result.world_effects)));
   id("view-timeline").disabled = true;
   id("view-combat").disabled = true;
   id("combat-details").replaceChildren();
@@ -1324,7 +1384,8 @@ async function run(modeOverride) {
   };
   let settings = [`我方 ${turnSummary("player")} · 敌方 ${turnSummary("enemy")}`,
     body.conditions.dominion_nation ? "神域 #" + body.conditions.dominion_nation + " × " + body.dominion : dominionLabel(body.dominion),
-    body.terrain + " · 测试省防 " + body.pd, id("assumption-summary").textContent,
+    body.terrain + " · " + (body.fort_battle ? FortBattle.describe(body.fort_battle) : "测试省防 " + body.pd),
+    id("assumption-summary").textContent,
     mode === "batch" && body.count > 1 ? id("retention").selectedOptions[0].text : ""].filter(Boolean).join(" · ");
   running = true;
   id("start").disabled = true;
@@ -1674,6 +1735,12 @@ document.addEventListener("DOMContentLoaded", () => api("settings").then(setting
   id("close-tabs").checked = settings.close_tabs === "on";
   const defaults = settings.web_defaults ?? {};
   Atlas.defaults(defaults);
+  globalThis.TurnOrders?.defaults(defaults);
+  globalThis.Geography?.defaults(defaults);
+  globalThis.WorkspaceNav?.defaults(defaults);
+  Siege.defaults(defaults);
+  FortBattle.init(settings.fort_types, defaults.storm_retreat);
+  globalThis.BattleEffects?.init(defaults);
   showCampaignHome = !settings.requested_game && defaults.campaign_home !== false;
   id("research-view").value = defaults.research_view || "levels";
   if (defaults.retention) id("retention").value = defaults.retention;

@@ -82,7 +82,7 @@ function rosterLines(matches, pick) {
   for (const row of matches) {
     const {unit, group} = row;
     if (unit.commander) continue;
-    const key = [unit.leader, unit.squad, unit.id, unit.uid != null, group.winner === pick].join("/");
+    const key = [unit.custom_group, unit.leader, unit.squad, unit.id, unit.uid != null, group.winner === pick].join("/");
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
@@ -123,6 +123,7 @@ function matchingTeams(matches, byKey, teams) {
 }
 
 function rosterSourceLabel(source) {
+  if (source.kind === "custom") return "自建军 · "+source.groups.length+" 组";
   const file=typeof pickInfo==="function" ? pickInfo(source) : null;
   const observer=source.observer ?? file?.nation;
   const kind=source.kind==="own" ? (source.with_orders?"本国现有军队和匹配命令":"本国现有军队") :
@@ -134,22 +135,43 @@ function rosterSourceLabel(source) {
 function editRoster(side, pick) {
   const dialog = id("roster-dialog"), list = id("roster-list");
   const query = id("roster-query"), role = id("roster-role"), type = id("roster-type"), squad = id("roster-squad");
-  const {rows, apply} = rosterSelection(selections[side], pick);
+  const {rows, apply, known} = rosterSelection(selections[side], pick);
   const god = armies[side].pretender.selected;
   const independent = row => Strategy.sameGod(row.unit, god);
   const included = row => independent(row) || !row.group.excluded;
   const adopted = row => row.group.winner === pick && included(row) && !independent(row);
   const byKey = new Map(rows.map(row => [row.unit.key, row]));
   const teams = new Map();
-  for (const [index, row] of rows.entries()) {
-    row.number = index + 1;
-    const leader = byKey.get(row.unit.leader);
-    if (!leader) continue;
-    if (!teams.has(leader)) teams.set(leader, [leader]);
-    teams.get(leader).push(row);
+  const custom = pick.kind === "custom";
+  const captains = custom ? CustomUnits.available(side, known) : [];
+  const groups = custom && new Map(pick.groups.map((g,i)=>[g.id,i+1]));
+  const original = custom ? CustomUnits.assignments(pick.groups, pick.units, captains) : null;
+  // Keep original formation buttons available when a whole group is excluded.
+  // Never mutate the saved pick while editing or on Cancel.
+  function regroup() {
+    teams.clear();
+    const active = custom && CustomUnits.assignments(pick.groups, rows.filter(adopted).map(r=>r.unit), captains);
+    for (const [index, row] of rows.entries()) {
+      row.number = index + 1;
+      if (custom) {
+        const u=pick.units[index];
+        row.unit={...u,slots:[]};
+        if (!u.commander) {
+          const link=active.get(u.custom_group) ?? (!included(row) && original.get(u.custom_group));
+          row.unit.leader=link?.key;
+          row.unit.captain=link?.label;
+          row.unit.formed=original.has(u.custom_group);
+        }
+      }
+      const leader = byKey.get(row.unit.leader);
+      if (!leader) continue;
+      if (!teams.has(leader)) teams.set(leader, [leader]);
+      teams.get(leader).push(row);
+    }
   }
   function unassigned(row) {
     if (row.unit.commander) return false;
+    if (custom) return !row.unit.captain;
     return !hasRosterLeader(byKey.get(row.unit.leader), pick, god, turns[side]?.id);
   }
   const hasTroops = row => teams.get(row)?.some(member => member !== row && adopted(member));
@@ -189,15 +211,21 @@ function editRoster(side, pick) {
   const types = new Map(), squads = new Map();
   for (const {unit} of rows) {
     types.set(unit.id, `${unit.name} · ${unit.id}`);
+    if (custom && !unit.commander) {
+      squads.set(unit.custom_group, original.get(unit.custom_group)?.label);
+      continue;
+    }
+    if (custom) continue;
     if (unit.squad != null && !squads.has(unit.squad)) squads.set(unit.squad, "");
     for (const slot of unit.slots ?? []) squads.set(slot, unit.commander);
   }
   const phase = pick.kind === "battle" ? (pick.phase === "before" ? " · 战前" : " · 战后") : "";
   id("roster-source").textContent = `${armies[side].label} · 第 ${pick.turn} 回合 · 省 ${pick.province} · ${pick.title}${phase}`;
+  if (pick.kind === "custom") id("roster-source").textContent = armies[side].label+" · "+rosterSourceLabel(pick);
   query.value = role.value = "";
   options(type, [...types].sort((a, b) => a[1].localeCompare(b[1])), "全部兵种");
-  options(squad, [...squads].sort((a, b) => a[0] - b[0]).map(([key, name]) =>
-    [key, `小队 ${key}${name ? " · " + name : ""}`]), "全部小队");
+  options(squad, [...squads].sort((a, b) => custom ? groups.get(a[0])-groups.get(b[0]) : a[0]-b[0]).map(([key, name]) =>
+    [key, (custom ? "自建军第 "+groups.get(key)+" 组" : "小队 "+key)+(name ? " · "+name : "")]), "全部小队");
   squad.disabled = !squads.size;
 
   // Bulk actions cover every matching page. Keep changes inside the dialog
@@ -224,7 +252,7 @@ function editRoster(side, pick) {
     }
     if (removed.some(row => row.unit.commander)) notes.push("排除指挥官不会排除其士兵。");
     if (!contributing.length) notes.push("合并后本来源未加入任何单位。");
-    if (loose.length) notes.push(`${loose.length} 名未编队士兵随军出战，站位由游戏决定。`);
+    if (loose.length) notes.push(`${loose.length} 名未编队士兵，站位由游戏决定，进攻时可能留守。`);
     id("roster-note").textContent = notes.join(" ");
     id("roster-include").disabled = id("roster-exclude").disabled = !matches.some(row => !independent(row));
     id("roster-only").disabled = id("roster-include").disabled;
@@ -239,7 +267,7 @@ function editRoster(side, pick) {
   }
 
   function changed() {
-    if (["excluded", "edited", "standalone", "loose"].includes(role.value)) filter(page, list.scrollTop);
+    if (custom || ["excluded", "edited", "standalone", "loose"].includes(role.value)) filter(page, list.scrollTop);
     else summary();
   }
 
@@ -259,7 +287,10 @@ function editRoster(side, pick) {
     const roles = Strategy.roleText(unit, adjustments.get(unit.key));
     if (roles) info.push(roles);
     if (names.get(unit.commander)?.size > 1) info.push("同名，ID 不同");
-    if (unit.squad != null) info.push(`小队 ${unit.squad}`);
+    if (custom) {
+      info.push("第 "+groups.get(unit.custom_group)+" 组");
+      if (!unit.commander) info.push(unit.captain||"未编队");
+    } else if (unit.squad != null) info.push(`小队 ${unit.squad}`);
     if (unit.slots?.length) info.push(`统领小队 ${unit.slots.join("、")}`);
     label.append(element("small", info.join(" · ")));
     const details = !locked && stats(unit);
@@ -327,7 +358,8 @@ function editRoster(side, pick) {
     checkbox.type = "checkbox";
     checkbox.onchange = () => change(members, !checkbox.checked);
     const leader = byKey.get(unit.leader);
-    const scope = leader ? `${leader.unit.commander} · 小队 ${unit.squad}` :
+    const scope = custom ? "第 "+groups.get(unit.custom_group)+" 组 · "+(unit.captain||"未编队") :
+      leader ? `${leader.unit.commander} · 小队 ${unit.squad}` :
       unit.uid == null && pick.kind === "scout" ? "侦察估计" : "未编队";
     const label = element("span", unit.name);
     label.append(element("small", `${scope} · 兵种 ${unit.id}`));
@@ -383,6 +415,8 @@ function editRoster(side, pick) {
   }
 
   function filter(index = 0, position = 0) {
+    regroup();
+    id("roster-formed").disabled = !rows.some(row => row.unit.formed);
     const text = query.value.trim().toLowerCase();
     matches = rows.filter(row => {
       const {unit, group} = row;
@@ -401,7 +435,8 @@ function editRoster(side, pick) {
       if (role.value === "edited" && !adjustments.has(unit.key)) return false;
       if ((role.value === "commander" && !unit.commander) || (role.value === "troop" && unit.commander)) return false;
       if ((role.value === "duplicate" && group.records < 2) || (role.value === "excluded" && included(row))) return false;
-      if ((type.value && String(unit.id) !== type.value) || (squad.value && String(unit.squad) !== squad.value)) return false;
+      if ((type.value && String(unit.id) !== type.value) ||
+          (squad.value && String(custom ? unit.custom_group : unit.squad) !== squad.value)) return false;
       if (!text || String(unit.id) === text || String(unit.uid ?? "") === text) return true;
       if (/^\d+$/.test(text)) return false;
       const spells = unit.script?.slots.map(slot => slot.name) || [];
@@ -462,7 +497,6 @@ function editRoster(side, pick) {
     for (const row of rows) if (!independent(row)) row.group.excluded = false;
     refilter();
   });
-  id("roster-formed").disabled = !rows.some(row => row.unit.formed);
   bind(id("roster-formed"), "click", () => {
     for (const row of rows) if (!independent(row)) row.group.excluded = !row.unit.formed;
     refilter();

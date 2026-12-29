@@ -18,6 +18,8 @@ def fingerprint(pick, turn_hash, orders_hash=None):
     """
     identity = [pick.get(k) for k in ("kind", "province", "nation", "copy", "seq", "seed", "phase")]
     identity.extend([turn_hash, orders_hash if pick["kind"] == "own" else None])
+    if pick["kind"] == "custom":
+        identity.append(json.dumps(pick["groups"], sort_keys=True))
     if "formation" in pick:
         identity.append(json.dumps(pick["formation"], sort_keys=True))
     digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
@@ -245,6 +247,9 @@ def _battle(raw, pick):
 
 
 def records(raw, pick, orders=None):
+    if pick["kind"] == "custom":
+        from . import custom_units
+        return custom_units.records(pick)
     if pick["kind"] == "battle":
         return _battle(raw, pick)
     if pick["kind"] in ("own", "observed") or is_visible_scout(raw, pick):
@@ -291,6 +296,7 @@ def describe(raw, pick, orders=None, *, planes=()):
         if com and (row.get("uid") is not None or "formation" in pick):
             tail = com["tail"]
             public["equipment"] = equipment.describe(row["id"], tail)
+            public["free_slots"] = [i for i, squad in enumerate(com["slots"]) if squad == 0xffffffff]
             public["gems"] = list(tail[141:150])
             public["paths"] = list(tail[build.T_PATHS:build.T_PATHS + 10])
             public["script"] = battle_scripts.describe(com, state)

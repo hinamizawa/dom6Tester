@@ -12,18 +12,25 @@
 <link rel="stylesheet" href="analysis.css">
 <link rel="stylesheet" href="workbench.css">
   <script defer src="strategy.js"></script>
+  <link rel="stylesheet" href="turn-orders.css">
+  <script defer src="order-ledger.js"></script>
+  <script defer src="marches.js"></script>
   <script defer src="options.js"></script>
   <script defer src="equipment.js"></script>
   <script defer src="roster.js"></script>
+  <link rel="stylesheet" href="custom.css">
+  <script defer src="custom.js"></script>
   <script defer src="app.js"></script>
   <script defer src="research-points.js"></script>
   <script defer src="research.js"></script>
   <script defer src="library.js"></script>
   <script defer src="reuse.js"></script>
+  <script defer src="retest.js"></script>
   <script defer src="tests-library.js"></script>
   <script defer src="map-tools.js"></script>
   <script defer src="cartography.js"></script>
   <script defer src="views.js"></script>
+<script defer src="order-comparison.js"></script>
 <script defer src="analysis.js"></script>
 <script defer src="workbench.js"></script>
 <script defer src="combat-metrics.js"></script>
@@ -31,19 +38,32 @@
   <link rel="stylesheet" href="field-guide.css">
   <link rel="stylesheet" href="turn-intel.css">
   <link rel="stylesheet" href="studio.css">
+  <link rel="stylesheet" href="geography.css">
   <script defer src="independent_rules.js"></script>
   <script defer src="independent_scout.js"></script>
   <script defer src="guide-filters.js"></script>
   <script defer src="field-guide.js"></script>
   <script defer src="muster.js"></script>
+  <script defer src="fort-battle.js"></script>
+  <link rel="stylesheet" href="world.css">
+  <script defer src="battle-effects.js"></script>
+  <script defer src="world.js"></script>
+  <script defer src="siege.js"></script>
+  <script defer src="turn-orders.js"></script>
   <script defer src="turn-intel.js"></script>
   <script defer src="studio.js"></script>
   <script defer src="session.js"></script>
+  <script defer src="map-analysis.js"></script>
+  <script defer src="geography.js"></script>
+  <script defer src="navigation.js"></script>
 </head>
 <body class="campaign-empty">
 <header class="masthead"><div class="heading-lockup">
   <span class="standard" aria-hidden="true">✦</span><div><div class="brand">DOM6TESTER</div><h1>战争推演室</h1></div></div>
   <nav aria-label="工作区"><a href="#workspace">战场配置</a><a href="#reports">战报簿</a>
+    <button id="open-ledger" type="button" aria-haspopup="dialog" disabled>回合命令</button>
+    <button id="open-world" type="button" aria-haspopup="dialog" disabled>世界情报</button>
+    <button id="open-geography" type="button" aria-haspopup="dialog" disabled>地图分析</button>
     <button id="open-research" type="button" aria-haspopup="dialog" disabled>诸国科研</button>
     <button id="open-library" type="button" aria-haspopup="dialog" disabled>存档管理</button>
     <label class="replay-option" title="用回合内战斗记录补充诸国科研和测试等级，可能含未参战国家的情报，请遵守多人局约定"><input type="checkbox" id="replay-research" autocomplete="off" checked>读取回放科研</label>
@@ -188,6 +208,7 @@
       <button id="test-reset" type="button">重置筛选</button>
       <button id="test-refresh" type="button">刷新</button>
       <button id="compare-tests" type="button" disabled>比较配置 (0)</button>
+      <button id="retest-selected" type="button" disabled>按最新命令复测 (0)</button>
       <button id="clear-tests" type="button" hidden>清空比较</button>
     </div>
     <div id="test-status" role="status"></div>
@@ -210,6 +231,8 @@
         <div class="bar">
           <button id="test-reports" class="primary" type="button">查看战报</button>
           <button id="test-reuse" type="button">复制配置</button>
+          <button id="retest-current" type="button">按最新命令复测</button>
+          <button id="retest-compare-previous" type="button" hidden>比较原批次与复测</button>
         </div>
         <details id="test-settings">
           <summary>原始战斗设置</summary>
@@ -301,6 +324,8 @@
           <label><input type="checkbox" id="layer-selected" checked>已选部队来源</label>
           <label><input type="checkbox" id="layer-flags" checked>国家旗帜</label>
           <label><input type="checkbox" id="layer-borders" checked>国界与归属未明边缘</label>
+          <label><input type="checkbox" id="show-marches" checked>我方行军</label>
+          <small id="march-legend">红实线 · 移动, 银虚线 · 潜行, 蓝实线 · 移动后巡逻. 箭头只连接起点与终点.</small>
           <label><input type="checkbox" id="layer-ids" checked>省份编号</label>
           <small id="flag-coverage"></small>
           <label>地图边缘
@@ -322,6 +347,7 @@
         </div>
       </details>
       <button id="preview" type="button" disabled>预览布阵</button>
+      <button id="siege" type="button" title="在地图上选择要塞, 或使用已选部队试算">围城计算</button>
     </div>
     <div class="bar map-toolbar">
       <select id="planes" aria-label="地图位面" disabled></select>
@@ -343,6 +369,8 @@
       <button type="button" id="append-turn" disabled>＋ 追加回合</button>
       <button type="button" id="drop-turn" title="仅从当前配置移除此来源，保留原件和备份" hidden>移出本次配置</button>
     </div>
+    <div class="geo-overview bar" id="geo-overview" hidden></div>
+    <div id="geo-walk" class="bar" hidden></div>
     <div id="viewport">
       <canvas id="map" tabindex="0" aria-label="省份地图, 方向键平移, 加减键缩放, 0 键适合窗口"></canvas>
       <div class="map-navigation" hidden>
@@ -356,6 +384,7 @@
     </div>
     <div class="map-info">
       <span id="province">点选地图上的省份</span>
+      <button type="button" id="province-ledger" hidden>本省军令</button>
       <span class="hint">悬停查看 · 滚轮缩放 · 拖动平移</span>
     </div>
     <div id="map-key" class="map-key" hidden>
@@ -445,10 +474,27 @@
         <small id="plan-note" role="status"></small>
       </details>
       <div class="test-settings">
+        <label>战斗类型
+          <select id="battle-type">
+            <option value="field">野战</option><option value="storm">强攻城堡</option>
+            <option value="breakout">突围</option><option value="relief">解围</option>
+            <option value="combined">联合解围</option>
+          </select>
+        </label>
+        <label>进攻方 <select id="attacker"><option value="player">我方</option><option value="enemy">敌方</option></select></label>
+        <div id="fort-options" hidden>
+          <label>要塞类型 <select id="fort-type"></select></label>
+          <label>剩余城墙 <input id="fort-wall" type="number" min="0" max="32767" placeholder="未知"></label>
+          <button type="button" id="fort-read">从选中省份带入</button>
+          <label id="fort-retreat-group">攻城方撤退
+            <select id="fort-retreat"><option value="arena">按测试地图</option><option value="none">无友方退路</option></select>
+          </label>
+          <div id="fort-inside" hidden></div>
+          <small id="fort-note" role="status"></small>
+        </div>
         <label>战场地形
           <select id="terrain"><option value="plains">平原</option><option value="forest">森林</option><option value="mountains">山地</option><option value="swamp">沼泽</option><option value="waste">荒地</option><option value="farm">农田</option><option value="sea">海洋</option></select>
         </label>
-        <label>进攻方 <select id="attacker"><option value="player">我方</option><option value="enemy">敌方</option></select></label>
         <label>战场神域
           <select id="dominion-side" aria-describedby="dominion-help">
             <option value="0">中立</option><option value="1">我方</option><option value="-1">敌方</option>
@@ -456,7 +502,14 @@
         </label>
         <label>蜡烛数 <select id="dominion-candles" disabled></select></label>
         <small id="dominion-help">整批固定。神明只在己方神域内自动受祝福。</small>
-        <div class="pd-settings">
+        <details id="battle-effects">
+          <summary id="effects-summary">王座祝福与全球结界</summary>
+          <label>全球结界 <select id="global-source"><option value="player">我方主回合</option><option value="enemy">敌方主回合</option><option value="none">关闭</option><option value="legacy">旧方案设置</option></select></label>
+          <label><input type="checkbox" id="inherit-thrones" checked> 双方各自继承主回合的王座祝福</label>
+          <div id="effects-choices"></div>
+          <small>仅带入可核实的战斗效果. 取消勾选可模拟移除效果. 已购买及国家固有祝福保持独立. 沿用旧方案时不额外重建世界效果.</small>
+        </details>
+        <div id="pd-settings" class="pd-settings">
           <label>省份防御 <input id="pd" type="number" min="0" max="125" value="0" required></label>
           <span id="pd-presets" role="group" aria-label="常用省防等级"></span>
           <small id="pd-defender" role="status"></small>
@@ -509,6 +562,7 @@
     <summary></summary>
     <ul></ul>
   </details>
+  <p id="fort-summary" hidden></p>
   <div id="batch-summary" hidden>
     <table>
       <caption id="batch-summary-title">批量汇总</caption>
@@ -528,7 +582,7 @@
     <div class="bar chart-probe"><label for="chart-trial">查看场次</label><input id="chart-trial" type="range" min="1" value="1"><output id="chart-values" for="chart-trial"></output></div>
   </section>
   <div class="table-scroll">
-    <table id="result-table"><thead><tr><th scope="col">场次</th><th scope="col">战果</th><th scope="col">战后省份控制</th><th scope="col">我方战损 / 其中指挥官</th><th scope="col">敌方战损 / 其中指挥官</th><th scope="col">省防损失（士兵 / 指挥官）</th><th scope="col">估计金币损失（我方 / 敌方）</th><th scope="col">回放种子</th><th scope="col">存档</th></tr></thead>
+    <table id="result-table"><thead><tr><th scope="col">场次</th><th scope="col">战果</th><th scope="col">战后省份控制</th><th scope="col">我方战损 / 其中指挥官</th><th scope="col">敌方战损 / 其中指挥官</th><th scope="col" id="pd-loss-title">省防损失（士兵 / 指挥官）</th><th scope="col">估计金币损失（我方 / 敌方）</th><th scope="col">回放种子</th><th scope="col">存档</th></tr></thead>
       <tbody id="results"><tr><td colspan="9">等待生成测试</td></tr></tbody>
     </table>
   </div>

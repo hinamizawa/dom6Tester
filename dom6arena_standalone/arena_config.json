@@ -7,6 +7,13 @@
     "battlefield": "auto",
     "map_wrap": "repeat",
     "nation_borders": true,
+    "march_arrows": true,
+    "compact_navigation": true,
+    "map_statistics": true,
+    "global_source": "player",
+    "inherit_thrones": true,
+    "siege_deadline": 1,
+    "storm_retreat": "arena",
     "model_density": 8,
     "research_view": "levels",
     "campaign_home": true,
@@ -24,6 +31,8 @@
     "era": 2,
     "_era说明": "工具始终加载内置 OneAge_EAMALA（全时代合并到 MA），所以固定填 2；填错引擎会报 no players"
   },
+  "mute_game_windows": true,
+  "_mute_game_windows说明": "从测试器打开回放、历史回合或战前方案时默认静音. 设为 false 可恢复声音, 下次打开游戏窗口时生效.",
   "game_dir": "../Dominions6.exe",
   "_game_dir说明": "不要改，除非工具没有放在dom6游戏目录下面",
   "player": {

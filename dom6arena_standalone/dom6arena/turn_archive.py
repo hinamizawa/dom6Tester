@@ -196,6 +196,45 @@ def _same_branch(first, second):
             and first.get("planes") and dependencies(first) == dependencies(second))
 
 
+def previous_wall(root, key, province, fort):
+    """Compare only consecutive, unambiguous records from one verified observer."""
+    from . import battlefield, desktop_map
+    active, path = _record(root, key)
+    if active.get("version") != 641 or not fort.get("owner"):
+        return None
+    current = _header(_verified_bytes(path, key), path, key)
+    if current["status"] == "damaged" or any(
+            current[k] != active[k] for k in ("campaign", "nation", "turn", "version")):
+        raise ValueError("本回合档案说明与内容不符")
+
+    def eligible(entry):
+        return (entry.get("turn") == active["turn"] - 1 and entry.get("nation") == active["nation"]
+                and _same_branch(active, entry))
+
+    with _index(root) as db:
+        matches = [digest for digest, text in db.execute("SELECT id, data FROM turns")
+                   if eligible(json.loads(text))]
+    if len(matches) != 1:
+        return None
+    digest, = matches
+    entry, older = _record(root, digest)
+    raw = _verified_bytes(older, digest)
+    check = _header(raw, older, digest)
+    if not eligible(entry) or check["status"] == "damaged" or any(
+            check[k] != entry[k] for k in ("campaign", "nation", "turn", "version")):
+        raise ValueError("上回合档案说明与内容不符")
+    for plane in archived_assets(older)[0]:
+        if plane["first"] <= province <= plane["last"]:
+            anchor = desktop_map.terrain_anchors(plane["image"], plane["map"], plane["first"]).get(province)
+            if anchor is None:
+                return None
+            land = battlefield.current_land(raw, province, trn_parse.vcr_ranges(raw), anchor)
+            old = (land or {}).get("fort", {})
+            if old.get("id") == fort["id"] and old.get("owner") == fort["owner"] and "wall" in old:
+                return dict(turn=entry["turn"], turn_hash=digest, wall=old["wall"])
+    return None
+
+
 def _summary(raw):
     from . import turn_intel
     sites = turn_intel.observations(raw)

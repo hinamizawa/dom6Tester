@@ -183,6 +183,7 @@ function describeProvince(num) {
 const mapTip = id("map-tip");
 canvas.addEventListener("pointerleave", () => { mapTip.hidden = true; });
 function showIntel(x, y) {
+  if (!plane?.projection?.hit(x,y)?.kind && globalThis.TurnOrders?.tooltip(x,y,mapTip)) return;
   const num = provinceAt(x, y);
   if (!num) {
     mapTip.hidden = true;

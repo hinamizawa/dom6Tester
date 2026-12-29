@@ -28,7 +28,8 @@ function setupBattleOptions() {
   const defender = () => id("attacker").value === "player" ? "enemy" : "player";
   function hasForce(side) {
     return Boolean(armies[side].nation.value && (selections[side].length || armies[side].pretender.selected ||
-      (side === defender() && pdInput.validity.valid && pdInput.valueAsNumber > 0)));
+      (side === defender() && (id("battle-type").value === "storm" ||
+        id("battle-type").value === "field" && pdInput.validity.valid && pdInput.valueAsNumber > 0))));
   }
 
   for (const level of [0, 1, 6, 11, 16, 20, 30]) {
@@ -65,7 +66,8 @@ function setupBattleOptions() {
       button.setAttribute("aria-pressed", Number(button.textContent) === pdInput.valueAsNumber);
     }
     for (const [key, army] of Object.entries(armies)) {
-      army.list.classList.toggle("pd-only", key === side && only);
+      army.list.classList.toggle("pd-only", key === side && only && id("battle-type").value === "field");
+      army.list.classList.toggle("guards-only", key === side && only && id("battle-type").value === "storm");
     }
   }
 

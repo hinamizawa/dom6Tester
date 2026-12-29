@@ -10,6 +10,7 @@ const Workbench = (() => {
     highland:"高地", farm:"农田", mountains:"山地", cave:"洞穴", freshwater:"淡水"};
   const inherit = {xp:"经验", health:"生命与伤病", hero:"英雄能力"};
   let stamp = "", sources = [], queue = false, cancelled = false, fallback = false;
+  let fortSource;
   function button(label, action) {
     const b = element("button", label);
     b.type = "button";
@@ -157,6 +158,8 @@ const Workbench = (() => {
         reference:JSON.stringify([side,p.sourceId,p.province]),
         label:`${armies[side].label} T${p.turn} 省 ${p.province} · 当前省份`});
     }
+    if (fortSource && !loadedTurns().includes(fortSource.source)) fortSource = null;
+    if (fortSource) sources.push(fortSource);
     sources.sort((a,b) => a.rank - b.rank);
     options(id("field-source"), [["auto","自动匹配"],["manual","手动设置"],...sources.map((s,i) => [i,s.label])]);
     const names = Object.assign({}, ...loadedTurns().map(source => source.nations));
@@ -169,6 +172,16 @@ const Workbench = (() => {
     if (mode === "manual") return manual();
     const index = selected ? sources.findIndex(s => s.reference === selected) : -1;
     if (index >= 0) id("field-source").value = String(index);
+    readField();
+  }
+  function fortField(land, label) {
+    // Include the target even for a guards-only storm, without inventing a troop source.
+    fortSource = {...land, label, rank:4, source:info, reference:"fort"};
+    const manual = id("field-source").value === "manual";
+    stamp = "";
+    refresh();
+    if (manual) return;
+    id("field-source").value = String(sources.indexOf(fortSource));
     readField();
   }
   function restore(settings) {
@@ -409,7 +422,7 @@ const Workbench = (() => {
     id("design-dialog").showModal();
   }
   on(id("designs"),"click",designs);
-  return {refresh, apply, restore, terrainOption, preferred, sameReport, keepChanges, editMark, resetUndo, previewPicks, formationList,
+  return {refresh, apply, restore, fortField, terrainOption, preferred, sameReport, keepChanges, editMark, resetUndo, previewPicks, formationList,
     queued:()=>queue, stop:()=>{ cancelled = true; }};
 })();
 window.workbench = Workbench;

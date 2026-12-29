@@ -17,7 +17,7 @@ from tempfile import NamedTemporaryFile
 from threading import RLock
 import zlib
 
-from . import assumptions, config, recruitment_cost
+from . import assumptions, config, recruitment_cost, siege_stats
 from .muster import book
 
 _TABLES = dict(unit="BaseU", spell="spells", item="BaseI", weapon="weapons", armor="armors", site="MagicSites")
@@ -175,8 +175,7 @@ def refresh(engine=None):
         return guide["manifest"]
 
 
-@lru_cache(maxsize=1)
-def _catalogue():
+def _source_catalogue():
     messages = []
     saved = _snapshot()
     if saved.is_file():
@@ -193,6 +192,25 @@ def _catalogue():
         except (ValueError, OSError, KeyError, csv.Error):
             messages.append("Inspector 资料不全.")
     return dict(_build(None), warnings=messages + ["使用随附资料, 仅有部分法术和地点信息. 武器、护甲、完整图鉴及图片需要本地 dom6inspector."])
+
+
+@lru_cache(maxsize=1)
+def _catalogue():
+    # Derive the displayed estimates from the guide's own rows. This works
+    # with older snapshots and cannot mix a modded army into a vanilla card.
+    guide = _source_catalogue()
+    for row in guide.get("tables", {}).get("unit", {}).values():
+        try:
+            attack, repair = siege_stats.points10(
+                int(row["str"]), flight=bool(int(row.get("flying", 0))),
+                mindless=int(row["mor"]) == 50,
+                animal_without_hands=int(row.get("animal", 0)) and not int(row["hand"]),
+                undisciplined=bool(int(row.get("undisciplined", 0))),
+                siegebonus=int(row.get("siegebonus", 0)), castledef=int(row.get("castledef", 0)))
+        except (KeyError, TypeError, ValueError):
+            continue
+        row["siege"] = dict(attack10=attack, repair10=repair)
+    return guide
 
 
 def catalogue():

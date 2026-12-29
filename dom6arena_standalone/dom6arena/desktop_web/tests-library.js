@@ -12,6 +12,8 @@ const testLibrary = (() => {
   function updateComparison() {
     id("compare-tests").textContent = `比较配置 (${comparing.size})`;
     id("compare-tests").disabled = comparing.size < 2;
+    id("retest-selected").textContent = "按最新命令复测 (" + comparing.size + ")";
+    id("retest-selected").disabled = running || !comparing.size;
     id("clear-tests").hidden = !comparing.size;
   }
 
@@ -81,6 +83,8 @@ const testLibrary = (() => {
       ["生成日期", new Date(entry.time * 1000).toLocaleString("zh-CN")],
       ["战场", [choice("terrain", settings.terrain), settings.attacker && choice("attacker", settings.attacker) + "进攻",
         dominionLabel(settings.dominion), settings.pd != null ? "省防 " + settings.pd : ""].filter(Boolean).join(" · ")],
+      ["战斗类型", FortBattle.describe(settings.fort_battle)],
+      ["世界效果", globalThis.BattleEffects?.describe(settings.world_options) ?? "旧方案"],
       ["存档策略", choice("retention", settings.retention) || "旧版记录"],
       ["Mod 顺序", Array.isArray(settings.mods) ? settings.mods.join(" → ") : settings.mods]
     ];
@@ -128,7 +132,7 @@ const testLibrary = (() => {
       modes[modeOf(entry)], states[entry.status], rate(entry) === "—" ? "" : "我方战斗胜率 " + rate(entry),
       entry.summary?.third_party_wins ? "第三方胜 " + entry.summary.third_party_wins + " 场" : "",
       entry.mode === "auto" ? "尝试 " + entry.attempted + " 场，计分 " + entry.scored + " 场" : "",
-      entry.mode === "auto" && entry.scored ? Metrics.controlText(entry.summary?.control, entry.scored) : "",
+      entry.mode === "auto" && entry.scored ? Metrics.controlText(entry.summary?.control, entry.scored, entry.settings?.fort_battle) : "",
       entry.retained + " 份存档", entry.can_recover ? "可恢复开局" : "", size(entry.size)
     ].filter(Boolean).join(" · ");
     showSettings(entry);
@@ -143,6 +147,9 @@ const testLibrary = (() => {
     ].filter(Boolean).join(" ");
     id("test-reports").disabled = running || isRunning || !entry.rows.length;
     id("test-reuse").disabled = running || isRunning;
+    id("retest-current").disabled = running || isRunning || Boolean(entry.plan);
+    id("retest-current").title = entry.plan ? "请从战前方案与存储重测" : "";
+    id("retest-compare-previous").hidden = isRunning || !entries.some(e => e.batch === entry.settings?.retest_of);
     id("test-reuse").textContent = entry.plan ? "从战前方案重新配置" : "复制配置";
     id("test-name").value = entry.name;
     id("test-note").value = entry.note;
@@ -306,6 +313,9 @@ const testLibrary = (() => {
     updateComparison();
   };
   id("compare-tests").onclick = () => Analysis.compare([...comparing]);
+  id("retest-current").onclick = () => perform(() => Retest.open([detail.batch], refresh));
+  id("retest-compare-previous").onclick = () => Analysis.compare([detail.settings.retest_of, detail.batch]);
+  id("retest-selected").onclick = () => perform(() => Retest.open([...comparing], refresh));
   id("test-reset").onclick = () => { reset(); draw(); };
   search.oninput = campaign.onchange = mode.onchange = date.onchange = favorites.onchange = () => draw();
   target.onchange = showTarget;

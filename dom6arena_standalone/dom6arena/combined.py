@@ -145,9 +145,12 @@ def _normalize(rows):
         if row['mounts']:
             spec.update(master=-2, rider=1)
         record = dict(uid=uid, source_uid=row.get('uid'), source_index=source, type=unit.id, hp=spec.get('hp'), pos=row.get('pos'),
-                      report_squad=squad(source, row.get('squad')), com=com, spec=spec)
+                      report_squad=squad(row.get("squad_source", source), row.get('squad')), com=com, spec=spec)
+        if "custom_group" in row:
+            record["custom"] = dict(group=row["custom_group"], inside=row["inside"],
+                                    explicit_gems=row["explicit_gems"], captain=row.get("captain_ref"))
         if not com and row.get("squad") not in (None, EMPTY):
-            record["original_leader"] = expected.get((source, row["squad"]))
+            record["original_leader"] = expected.get((row.get("squad_source", source), row["squad"]))
         if 'real_god' in row:
             record['real_god'] = row['real_god']
         if 'intent' in row:
@@ -167,6 +170,11 @@ def _normalize(rows):
 
 
 def prepare(side, primary, orders=None, model=None, *, read_turn=None, allow_empty=False):
+    rows, stats = select(side, primary, orders, model, read_turn=read_turn, allow_empty=allow_empty)
+    return _normalize(rows), stats
+
+
+def select(side, primary, orders=None, model=None, *, read_turn=None, allow_empty=False):
     """Resolve each pick in its staged source using the roster editor's rules."""
     from . import roster
 
@@ -198,6 +206,11 @@ def prepare(side, primary, orders=None, model=None, *, read_turn=None, allow_emp
     if '_pretender' in side or any(p.get('adjustments') for p in picks):
         from . import participants
         participants.apply_selection(rows, picks, side, primary, orders, read_turn=read_turn)
+    if any(p["kind"] == "custom" for p in picks):
+        from . import custom_units
+        import hashlib
+        custom_units.bind(rows, picks, [hashlib.sha256((read_turn or Path.read_bytes)(Path(p["_source"]))).hexdigest()
+                                        for p in picks])
     if model and model.get("extra"):
         for addition in model["extra"]:
             unit = gamedata.units()[addition["id"]]
@@ -211,7 +224,7 @@ def prepare(side, primary, orders=None, model=None, *, read_turn=None, allow_emp
             return [], stats
         if not allow_empty:
             raise ValueError('排除单位后部队为空, 请调整选择')
-        notice('筛选后守方没有常备军, 仅使用指定的省防.')
+        notice('筛选后守方没有常备军, 仅使用设置的自动防御部队.')
         return [], stats
     if side.get('_independent'):
         for row in rows:
@@ -241,10 +254,11 @@ def prepare(side, primary, orders=None, model=None, *, read_turn=None, allow_emp
             if spec.get("unresolved"):
                 pairs = ", ".join(f"#{k}={v}" for k,v in spec["unresolved"])
                 notice(f"来源单位 {spec.get('src_uid', row.get('uid'))} 有未确认的效果 {pairs}, 未按个人效果移植.")
-        unit_state.inherit(row, side.get('inherit', {}))
+        if "custom_group" not in row:
+            unit_state.inherit(row, side.get('inherit', {}))
         if row.get('com') and row['com'].get('synthetic') and not row['com'].get('planned'):
             notice('存在仅确认身份类别的指挥官, 按重建的指挥官随军出战, 未还原个人命令.')
-    return _normalize(rows), stats
+    return rows, stats
 
 
 def assign_god_squads(raw, base, stride, count, com, rows, slots):

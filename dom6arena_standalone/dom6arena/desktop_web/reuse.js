@@ -64,7 +64,10 @@ const reuseBatch = (() => {
     requireValue(Array.isArray(excluded) && Array.isArray(adjustments),
       "省 " + province + " 的历史筛选或装备记录无效");
     const pick = {kind, province, phase, copy, nation, excluded, turn: source.turn, sourceId: source.id};
-    if (kind === "battle") {
+    if (kind === "custom") {
+      pick.groups = structuredClone(saved.groups);
+      pick.title = "自建军";
+    } else if (kind === "battle") {
       const report = source.reports[province]?.find(r => r.seq === saved.seq && r.seed === saved.seed &&
         r.copy === copy && r.nation === nation);
       requireValue(report, "省 " + province + " 找不到同一份战报");
@@ -140,7 +143,7 @@ const reuseBatch = (() => {
     const removed = pruneAdjustments(picks, god, false);
     if (removed) warnings.push(`${armies[side].label}有 ${removed} 项换装对应的单位已被排除或合并, 已跳过这些调整。`);
     requireValue(god || picks.some(p => p.excluded.length < p.units.length) ||
-      (side !== settings.attacker && settings.pd > 0) ||
+      (side !== settings.attacker && (settings.fort_battle?.mode === "storm" || settings.pd > 0)) ||
       (side === "enemy" && (saved.assumptions?.extra?.length || Object.keys(saved.assumptions?.counts ?? {}).length)),
       armies[side].label + "缺少可用的参战单位");
     preview[side] = picks.map(({units, ...pick}) => pick);
@@ -160,6 +163,7 @@ const reuseBatch = (() => {
       dialog.append(element("p", [armies[side].label, sources.find(s => s.nations[nation])?.nations[nation] ?? nation, "T" + main.turn, units].join(" · ")));
     }
     const terrain = [...id("terrain").options].find(o => o.value === settings.terrain).text;
+    if (settings.fort_battle) dialog.append(element("p", FortBattle.describe(settings.fort_battle)));
     const mode = settings.mode === "prebattle" ? "战前存档" : (settings.count ?? 1) + " 场测试";
     dialog.append(element("p", [terrain, armies[settings.attacker].label + "进攻",
       dominionLabel(settings.dominion ?? 0), "省防 " + (settings.pd ?? 0), mode].join(" · ")));
@@ -209,6 +213,7 @@ const reuseBatch = (() => {
     requireValue(!running, "请先完成或取消当前测试");
     const {settings, sources, warnings = []} = recipe ?? await api("test-reuse", null, {batch, keep: keepIds()});
     Workbench.terrainOption(settings.terrain);
+    const fort = settings.fort_battle ? FortBattle.settings(settings.fort_battle) : null;
     const {attacker, terrain, pd = 0, dominion = 0, count = 1, mode, retention = "all"} = settings;
     requireValue(option("attacker", attacker) && option("terrain", terrain) && option("retention", retention) &&
       integer(dominion, -10, 10) && integer(pd, 0, 125) && integer(count, 1, 500) &&
@@ -253,7 +258,8 @@ const reuseBatch = (() => {
     loadArmy("player", draft.player);
     loadArmy("enemy", draft.enemy);
     Workbench.restore(settings);
-    refreshArmies();
+    FortBattle.restore(fort);
+    globalThis.BattleEffects?.restore(settings.world_options);
     battleOptions.restore(enemy);
     await showSource({prepared});
     status("历史配置已载入，尚未生成测试。请先核对双方设置并预览布阵。" +

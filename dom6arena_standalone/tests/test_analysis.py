@@ -173,6 +173,10 @@ class TrackingTests(unittest.TestCase):
             data = dict(settings=settings, battles=dict(test=trials))
             (job / "batch_results.json").write_text(json.dumps(data), encoding="utf-8")
             result = tracking.summarize(job)
+            fates = tracking.summarize(job, commander_fates=True)
+            self.assertEqual(fates["total"], result["total"])
+            self.assertEqual(fates["warnings"], result["warnings"])
+            self.assertEqual(fates["actors"][0]["trials"], [dict(state="alive", death=False)])
             self.assertEqual((result["total"], len(result["warnings"])), (3, 3))
             tracked, = result["actors"]
             observed, = tracked["trials"]

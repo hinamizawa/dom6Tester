@@ -317,6 +317,11 @@ def describe(job, *, active=False, details=True):
                  retained=sum(r["retained"] for r in rows), time=timestamp, size=_bytes(job), status=status, **notes)
     if settings.get("series_key"):
         entry["series"] = settings["series_key"]
+    if not details and settings.get("turn_hash") and not settings.get("_arena_plan"):
+        entry["order_source"] = dict(turn=settings["turn_hash"], orders=settings.get("orders_hash"),
+                                     provinces=[p.get("province") for p in settings["player"].get("picks", [])
+                                                if p.get("kind") == "own" and not p.get("file_index")],
+                                     god=bool(settings["player"].get("pretender")))
     if isinstance(settings.get("_arena_plan"), dict):
         entry["plan"] = {k: settings["_arena_plan"][k] for k in ("id", "version", "sha256")}
     if any(r.get("deployment") and r.get("retained") for r in rows) or (
@@ -328,6 +333,10 @@ def describe(job, *, active=False, details=True):
             entry["enemy"] = 0
             entry["nations"][0] = "独立军"
     if details:
+        settings.pop("order_snapshot", None)
+        if settings.get("order_snapshot_sha256"):
+            from . import order_snapshot
+            settings["order_snapshot"] = order_snapshot.load(job, settings["order_snapshot_sha256"])
         with (config.DATA_DIR / "items.csv").open(encoding="utf-8-sig") as handle:
             items = {r["id"]: r["name"] for r in csv.DictReader(handle, delimiter="\t")}
         entry.update(rows=rows, settings=settings, failures=data.get("failures", []), warnings=warnings,

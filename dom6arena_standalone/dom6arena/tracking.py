@@ -86,6 +86,13 @@ def sources(values, prepared, orders, moved, attacker, warn):
                                name=row["commander"] or row["name"], source_uid=original, source_nation=owner,
                                source_leader=row.get("source_leader"), source_slot=row.get("source_slot"),
                                pick=index, digest=digest, province=province, sent=nation != attacker or uid in moved))
+            custom = prepared.get("custom", {}).get(side, {}).get(original)
+            if custom:
+                actor = actors[-1]
+                actor.update(custom_group=custom["group"], inside=custom["inside"],
+                             source_leader=None, source_slot=None)
+                if custom["captain"]:
+                    actor["leader_pick"], actor["source_leader"], actor["source_slot"] = custom["captain"]
         if ambiguous:
             warn(f"{side} 有 {ambiguous} 个来源身份或兵种无法核对, 已跳过个人追踪")
     return actors
@@ -109,6 +116,9 @@ def verify_links(raw, report, actors, nation, units, warn):
     for a in linked:
         key = a["digest"], a["pick"], a["source_leader"]
         leader = leaders.get(key, leaders.get((key[0], -1, key[2])))
+        if "leader_pick" in a:
+            leader = next((v for (_, i, uid), v in leaders.items()
+                           if i == a["leader_pick"] and uid == a["source_leader"]), None)
         if leader is None:  # An explicitly excluded or held commander.
             continue
         if leader not in slots:
@@ -306,7 +316,7 @@ def _casts_complete(detail):
     return all(p.get("casts", []) == linked[i] for i, p in enumerate(people))
 
 
-def summarize(job):
+def summarize(job, *, commander_fates=False):
     """Aggregate only this manifest's verified detail files. Never follow paths inside a report."""
     settings, data, _ = test_library._settings(job)
     groups, warnings = {}, []
@@ -322,7 +332,7 @@ def summarize(job):
                 detail = json.load(stream)
             if not matches_trial(detail, trial):
                 raise ValueError("战斗详情与试验记录不符")
-            entries = loss_rows(trial, detail)
+            entries = [] if commander_fates else loss_rows(trial, detail)
             counts = Counter((r["side"], r["kind"], r["leader"]) for r in entries)
             if any(n > 1 for n in counts.values()):
                 warnings.append(f"试验 {trial['attempt']} · 同方兵种与身份重复, 跳过重复项")
@@ -341,7 +351,7 @@ def summarize(job):
                 item["unpriced"] += row["lost"] if row["gold"] is None else 0
             if not detail.get("tracking"):
                 raise ValueError("缺少可核对的个人记录")
-            casts_known = _casts_complete(detail)
+            casts_known = not commander_fates and _casts_complete(detail)
             observed, linked = {}, set()
             for actor in detail["tracking"]:
                 key = tuple(actor[k] for k in ("side", "digest", "source_nation", "source_uid", "type_id", "commander", "pick"))
@@ -361,6 +371,12 @@ def summarize(job):
                                        casts_known=casts_known)
                 observed[key] = (actor, observation)
             for key, (actor, observation) in observed.items():
+                # Keep all source and participant checks above. When comparing
+                # many batches, avoid buffering every soldier and every cast.
+                if commander_fates:
+                    if not actor["commander"]:
+                        continue
+                    observation = dict(state=actor["state"], death=bool(observation.get("death")))
                 if key not in groups:
                     groups[key] = {k: v for k, v in actor.items() if k not in ("index", "uid", "sent", "state")}
                     groups[key]["trials"] = []

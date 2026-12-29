@@ -59,6 +59,7 @@ class State(NamedTuple):
     effects: tuple
     special_origin: int | None = None
     conservative: bool = False
+    barding: int | None = None
 
 
 def read(raw, off):
@@ -72,7 +73,9 @@ def read(raw, off):
                  raw[off + 75], raw[off + 15] & 2, raw[off + 17] & 0x20,
                  personal_effects.read(raw, off),
                  origin if origin == MERCENARY_ORIGIN else None,
-                 bool(raw[off + 23] & CONSERVATIVE_GEMS))
+                 bool(raw[off + 23] & CONSERVATIVE_GEMS),
+                 (struct.unpack_from('<H', raw, off + 77)[0] or None)
+                 if len(raw) >= off + 85 and struct.unpack_from('<i', raw, off + 81)[0] > 0 else None)
 
 
 def current(raw, off, orders=None):
@@ -98,6 +101,8 @@ def write(buf, off, state, *, warn=None):
     # status, not a province. Losing it breaks valid squads during hosting.
     if state.special_origin == MERCENARY_ORIGIN:
         struct.pack_into('<H', buf, off + 38, MERCENARY_ORIGIN)
+    if state.barding is not None:
+        struct.pack_into('<H', buf, off + 77, state.barding)
     if state.effects or personal_effects.read(buf, off):
         try:
             personal_effects.write(buf, off, state.effects)

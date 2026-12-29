@@ -1,0 +1,34 @@
+.custom-open { margin: 5px 0 2px; font-size: 12px; }
+dialog.custom-army { width: min(1020px, calc(100% - 28px)); max-height: 94vh; padding: 16px; }
+.custom-army h2 { margin: 0 0 12px; font-size: 18px; }
+.custom-body { display: grid; grid-template-columns: minmax(195px, 24%) minmax(0,1fr); gap: 16px; }
+.custom-body aside, .custom-body section { min-width: 0; overflow-y: auto; max-height: 69vh; }
+.custom-body section { padding: 0 12px 10px; border-left: 1px solid var(--line); }
+.custom-body aside > div, .custom-line, .custom-army footer { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.custom-body aside > div { margin: 8px 0; }
+.custom-body .custom-list button { text-align: left; width: 100%; height: auto; overflow-wrap: anywhere; white-space: normal; }
+.custom-list button[aria-pressed="true"] { color: white; background: #325549; }
+.custom-list small { display: block; font-weight: normal; }
+.custom-list button[aria-pressed="true"] small { color: #efffef; }
+.custom-body section .custom-line { align-items: flex-end; gap: 5px 8px; margin-bottom: 10px; }
+.custom-body .custom-line > strong { margin-right: auto; align-self: center; }
+.custom-line label { min-width: 0; flex: 1 1 90px; margin: 0; font-size: 12px; }
+.custom-line label:has(.custom-type) { flex-grow: 2; }
+.custom-line label:has(input[type=checkbox]) { display: flex; align-items: center; flex: 0 1 auto; }
+.custom-line label input:not([type=checkbox]), .custom-line select { width: 100%; min-width: 0; }
+.custom-line label small { overflow-wrap: anywhere; font-size: 11px; }
+.custom-body section .custom-vector { align-items: center; }
+.custom-vector label { flex: 1 1 43px; max-width: 64px; }
+.custom-vector input { padding: 2px 3px; }
+.custom-army footer { justify-content: flex-end; padding-top: 10px; border-top: 1px solid var(--line); }
+.custom-army footer button:nth-last-child(2) { margin-left: auto; }
+.custom-body details { padding: 7px; margin-bottom: 6px; background: #efe9d9; }
+.custom-body summary { cursor: pointer; }
+.custom-body details .custom-line { margin-top: 8px; }
+.custom-notice { color: #823d25; padding: 6px 0; overflow-wrap: anywhere; }
+.custom-body small { line-height: 1.5; }
+@media (max-width: 720px) {
+  .custom-body { grid-template-columns: 1fr; gap: 10px; }
+  .custom-body aside { max-height: 19vh; }
+  .custom-body section { border-left: none; padding: 0; max-height: 47vh; }
+}

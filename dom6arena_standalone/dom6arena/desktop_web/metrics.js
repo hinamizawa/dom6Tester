@@ -43,6 +43,7 @@ const Metrics = (() => {
 
   function landLabel(row, names) {
     if (row.mode === "prebattle") return "—";
+    if (row.fort_battle) return validNation(row.province_owner) ? "城外控制 · " + sideName(row.province_owner, names) : "城外归属未知";
     if (!validNation(row.province_owner)) return "归属未知";
     const action = {attacker:"进攻方占领", defender:"防守方守住", third_party:"其他势力控制"};
     return (action[row.control] ?? "战后控制") + " · " + sideName(row.province_owner, names);
@@ -62,11 +63,17 @@ const Metrics = (() => {
     return {player, enemy, third, control};
   }
 
-  function controlText(counts, total) {
+  function comparisonRows(values) {
+    return [...new Set(values.flatMap(value => Object.keys(value)))].map(key =>
+      [key, ...values.map(value => value[key] ?? "—")]);
+  }
+
+  function controlText(counts, total, fort) {
     const known = total - (counts?.unknown ?? (counts ? 0 : total));
-    if (!known) return "战后省份归属未知";
+    if (!known) return fort ? "城外归属未知" : "战后省份归属未知";
     const part = n => (n ?? 0) + "/" + known + " (" + pct(n ?? 0, known) + ")";
-    return ["进攻方占领 " + part(counts.attacker), "防守方守住 " + part(counts.defender),
+    return [(fort ? "进攻方控制城外 " : "进攻方占领 ") + part(counts.attacker),
+      (fort ? "防守方控制城外 " : "防守方守住 ") + part(counts.defender),
       counts.third_party && "其他势力控制 " + part(counts.third_party),
       counts.unknown && "归属未知 " + counts.unknown + " 场"].filter(Boolean).join(" · ");
   }
@@ -458,6 +465,6 @@ const Metrics = (() => {
     panel.append(bar,actions,output);
     return {panel,update};
   }
-  return {scoredRows,warningTitle,chartReady,interval,economy,actorKey,star,validNation,resultLabel,winnerName,landLabel,outcomes,controlText,aftermathText,godText,advanced,show,damage,index,tsv,happened,conditional,groups,download,logExport,groupFilter,resolveGroup,predicates};
+  return {scoredRows,warningTitle,chartReady,interval,economy,actorKey,star,validNation,resultLabel,winnerName,landLabel,outcomes,controlText,comparisonRows,aftermathText,godText,advanced,show,damage,index,tsv,happened,conditional,groups,download,logExport,groupFilter,resolveGroup,predicates};
 })();
 if (typeof module !== "undefined") module.exports = Metrics;

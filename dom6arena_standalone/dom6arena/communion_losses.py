@@ -101,6 +101,16 @@ def retreat_marker(lines, index):
     death = DEATH.match(lines[index].strip())
     if not death or int(death[3]) > 0:
         return None
+    # A failed retreat can lead directly to a lethal 999 HP deduction.
+    # Require the same individual and a completed destination decision,
+    # not an earlier attempt, a homonym, or an unrelated later death.
+    if index:
+        previous = lines[index - 1].strip()
+        if previous.startswith("flee: unit ") and re.search(r", smart [01], lnr \d+, dest -?\d+$", previous):
+            target = DEATH.match("expirebattleenches " + previous[len("flee: unit "):])
+            if (target and target.group(1, 2) == death.group(1, 2)
+                    and int(target[3]) > 0 and int(target[3]) - int(death[3]) == 999):
+                return index - 1, True
     separated = set()
     for previous in range(index - 1, max(-1, index - 17), -1):
         line = lines[previous].strip()

@@ -79,6 +79,8 @@ def stage(job, request):
         copy_mods(archive.parent, job, request["mods"], files["ftherlnd"], record["mods_hash"])
         turns = national(files["ftherlnd"].parent)
         plan["turn_hashes"] = {s: backup._digest(turns[plan["world"][s]]) for s in SIDES}
+        from . import order_snapshot
+        order_snapshot.save(job, request, private_turns=turns)
     (job / "source").mkdir()
     request["source_game"] = record["source_game"]
     request["campaign_id"] = library.campaign_id(record["settings"])
@@ -196,6 +198,10 @@ def prepare(job, data, request):
     prepared = scenario(meta)
     prepared.update(origins={}, plan_orders={}, expected_units={})
     warnings = prepared["warnings"] = []
+    if meta.get("effects"):
+        from . import world_effects
+        prepared["world_check"] = world_effects.opening_check(meta["effects"])
+        warnings.extend(meta["effects"].get("notes", ()))
     raw = bytearray((save / "ftherlnd").read_bytes())
     armies = battle_roster.standing(raw, prepared)
     units = arena_build._ftherlnd_unit_table(raw)
@@ -294,7 +300,14 @@ def rebuild(handler, output, data):
             path, plan, ref = selected(output, choice)
             meta = plan["world"]
             config = plan["settings"]
+            if config[side].get("has_custom") or any(p.get("kind") == "custom" for p in config[side].get("picks", [])):
+                label = "我方" if side == "player" else "敌方"
+                warnings.append(label + "自建军已在该版本的竞技场内，重建时只提取一次，沿用竞技场身份。要继续编辑原组，请载入原配置。")
             if side == "player":
+                if config.get("world_options"):
+                    # Original exclusions are already reflected in each extracted turn.
+                    settings["world_options"] = dict(source="player", thrones=True)
+                    warnings.append("重建时从双方战前回合读取已保留的王座, 全球结界取我方战前世界. 请核对来源.")
                 settings.update({k: config[k] for k in ("terrain", "conditions", "dominion", "pd", "attacker")
                                  if k in config})
             elif config[side].get("source_nation") == 0:

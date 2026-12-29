@@ -70,12 +70,14 @@ def _create(output, source, name, meta, settings, game, batch, *, archive=None, 
             digest = arena_storage.pack(source, meta, settings, frozen)
         files = arena_storage.unpack(frozen, digest, Path(staging), meta, settings)
         mods = worlds.copy_mods(source, root, settings["mods"], files["ftherlnd"], mods_hash)
-        cleaned = {k: settings[k] for k in ("attacker", "terrain", "dominion", "pd", "conditions", "mods")
+        cleaned = {k: settings[k] for k in ("attacker", "terrain", "dominion", "pd", "conditions", "mods", "world_options")
                    if k in settings}
         for side in worlds.SIDES:
             cleaned[side] = {k: settings[side][k] for k in ("nation", "source_nation", "research", "turn")
                              if k in settings[side]}
             cleaned[side].setdefault("research", {})
+            if settings[side].get("has_custom") or any(p.get("kind") == "custom" for p in settings[side].get("picks", ())):
+                cleaned[side]["has_custom"] = True
             if cleaned[side]["nation"] != meta[side]:
                 raise ValueError("测试世界的国家与来源不符")
         cleaned["campaign_id"] = library.campaign_id(settings)
@@ -226,7 +228,7 @@ def _launch(server, output, engine, data):
         run = session / "run"
         run.mkdir()
         process = subprocess.Popen(
-            [str(engine), "--window", "--nosteam", "--nocredits", "--dbgfile", "-d", name],
+            backend.viewer_command(engine, name),
             cwd=run, env=backend.native_environment(session, engine, run), start_new_session=os.name != "nt",
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     except Exception:
@@ -291,10 +293,10 @@ def request(output, engine, archive, data):
     if series and not re.fullmatch("[a-zA-Z0-9_-]{1,64}", series):
         raise ValueError("系列名称无效")
     settings = plan["settings"]
-    result = {k: settings[k] for k in ("attacker", "terrain", "conditions", "dominion", "mods", "pd")
+    result = {k: settings[k] for k in ("attacker", "terrain", "conditions", "dominion", "mods", "pd", "world_options")
               if k in settings}
     for side in worlds.SIDES:
-        result[side] = {k: settings[side][k] for k in ("nation", "source_nation", "research", "turn")
+        result[side] = {k: settings[side][k] for k in ("nation", "source_nation", "research", "turn", "has_custom")
                         if k in settings[side]}
         result[side]["picks"] = []
     result.update(mode="auto", count=count, retention=data.get("retention", "all"), turn=str(path),

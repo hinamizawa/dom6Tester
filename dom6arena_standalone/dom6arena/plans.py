@@ -26,8 +26,11 @@ def manage(library: Path, data):
                 and all(isinstance(h, str) and re.fullmatch("[a-f0-9]{64}", h) for h in hashes)):
             raise ValueError("方案需要双方完整的来源指纹")
         settings = {k: data["settings"][k] for k in (
-            "player", "enemy", "conditions", "attacker", "pd", "dominion", "terrain",
-            "mode", "journal", "count", "retention", "recheck_orders") if k in data["settings"]}
+            "player", "enemy", "conditions", "attacker", "pd", "dominion", "terrain", "fort_battle",
+            "mode", "journal", "count", "retention", "recheck_orders", "world_options") if k in data["settings"]}
+        if "world_options" in settings:
+            from . import world_effects
+            settings["world_options"] = world_effects.options(settings["world_options"])
         for side in ("player", "enemy"):
             for p in settings[side]["picks"]:
                 p.pop("sourceId", None)

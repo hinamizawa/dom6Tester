@@ -1,0 +1,306 @@
+// Explicit, per-observer access to extended information. Never persist this view in a plan.
+globalThis.WorldIntel = (() => {
+  const dialog = element("dialog"), open = id("open-world");
+  dialog.id = "world-dialog";
+  dialog.setAttribute("aria-labelledby","world-title");
+  document.body.append(dialog);
+  const node = (type, text, cls) => {
+    const e = element(type, text);
+    if (cls) e.className=cls;
+    return e;
+  };
+  const button = (label, click) => {
+    const b = element("button",label);
+    b.type="button";
+    b.onclick=async () => {
+      try { await click(); } catch(error) { notice.textContent=error.message; }
+    };
+    return b;
+  };
+  const tabs=["国力","外交","神祇与先知","英雄榜","王座","神器与装备","佣兵","全球结界"];
+  const metrics=["省份","要塞","月收入","宝石收入","血奴收入","科研分","神域","军力","飞升点","国库"];
+  const colors=["#036a67","#b45526","#475ad1","#9a3776","#4d772c","#624344"];
+  const title=node("h2","世界情报"), header=node("div",null,"wi-head"), pages=node("div",null,"wi-tabs");
+  title.id="world-title";
+  const content=node("div",null,"wi-content"), tools=node("div",null,"wi-tools"), notice=node("div",null,"wi-note");
+  notice.setAttribute("role","status");
+  const search=element("input"), filter=element("select"), metric=element("select");
+  search.type="search"; search.placeholder="搜索国家、人物或记录"; search.setAttribute("aria-label",search.placeholder);
+  filter.setAttribute("aria-label","筛选国家"); metric.setAttribute("aria-label","对比指标");
+  options(metric,metrics.map((m,i)=>[i,m]));
+  header.append(title,button("关闭",()=>dialog.close()));
+  dialog.append(header,pages,tools,notice,content);
+  let src=null, data=null, selected=[], page=0, revision=0;
+  const fmt = v=>v==null?"—":String(v);
+  const nation = n=>n===0?"独立军":n>0?(data.names[n] || src.nations[n] || "国家")+" #"+n:"—";
+  const claimant = n=>n===0?"未宣称":nation(n);
+  const unit = n=>data.units[n] || "兵种 #"+n;
+  const item = n=>data.catalogue[n]?.name || src.catalog?.find(r=>r.id===n)?.name || "物品 #"+n;
+  const countries = ()=>Object.values(data.countries);
+  const matches = (...ids)=>filter.value==="" || ids.includes(Number(filter.value));
+  const location = n=>{
+    if (!n || n<0 || n===65535) return "—";
+    if (!src.provinces?.[n]) return "#"+n;
+    return button("#"+n,async ()=>{
+      if (src!==info) throw Error("地图视角已更换, 请重开情报.");
+      dialog.close();
+      await locateProvince(n);
+    });
+  };
+  const line = (...parts)=>{
+    const root=element("div");
+    for (const p of parts) if (p!=null && p!=="") root.append(p,document.createTextNode(" "));
+    return root;
+  };
+  function table(head,rows) {
+    const box=node("div",null,"wi-table"), t=element("table"), tr=t.createTHead().insertRow();
+    head.forEach(h=>tr.append(element("th",h)));
+    const body=t.createTBody();
+    for(const values of rows) {
+      const row=body.insertRow();
+      for (const v of values) row.insertCell().append(v instanceof Node?v:fmt(v));
+      row.hidden=!row.textContent.toLowerCase().includes(search.value.trim().toLowerCase());
+    }
+    if (![...body.rows].some(r=>!r.hidden)) {
+      const cell=body.insertRow().insertCell();
+      cell.colSpan=head.length; cell.textContent="此视角与筛选下没有可核实的记录";
+    }
+    box.append(t); content.append(box);
+  }
+  const series=(c,i)=>i===9?data.history.rows.map(r=>[r.turn,r.countries[c.id]?.[0]??null]):
+    c.scores.map(row=>[row[0],row[i+1]]);
+  function replayMoney(entries){
+    if(!entries.length) return "—";
+    const amounts=new Set(entries.map(r=>r[1]));
+    const details=element("details");
+    details.append(element("summary",[...amounts].join(" / ")+" 金 · "+entries.length+" 份"),
+      line(...entries.map(([i,v])=>"战 "+i+" · "+v+" 金")));
+    return details;
+  }
+  function chart() {
+    const bars=node("div",null,"wi-legend"), add=element("select");
+    add.setAttribute("aria-label","加入国力对比");
+    options(add,countries().filter(c=>!selected.includes(c.id)).map(c=>[c.id,nation(c.id)]),"加入对比 · 最多六国");
+    add.disabled=selected.length>=6;
+    add.onchange=()=>{if(add.value && selected.length<6) selected.push(Number(add.value)); render();};
+    bars.append(add);
+    const idx=Number(metric.value);
+    const points=selected.map(n=>series(data.countries[n],idx).filter(([t,v])=>v!=null));
+    const values=points.flat().map(q=>q[1]), max=Math.max(1,...values), end=data.turn;
+    const start=Math.min(end-1,...points.flat().map(q=>q[0]));
+    const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+    svg.setAttribute("viewBox","0 0 940 204");
+    svg.setAttribute("aria-label",metrics[idx]+" · 实线仅连接相邻回合");
+    svg.setAttribute("role","img"); svg.classList.add("wi-chart");
+    function draw(tag,props,label,at=svg){
+      const e=document.createElementNS(svg.namespaceURI,tag);
+      for(const [k,v] of Object.entries(props))e.setAttribute(k,v);
+      if(label!=null)e.textContent=label;
+      at.append(e); return e;
+    }
+    const x=t=>68+837*(t-start)/(end-start), y=v=>167-143*v/max;
+    for(const v of new Set([0,Math.round(max/2),max])){
+      draw("path",{d:"M68 "+y(v)+"H906",stroke:"#d6e2de"});
+      draw("text",{x:58,y:y(v)+4,"text-anchor":"end"},v.toLocaleString());
+    }
+    for(const t of new Set(Array.from({length:Math.min(7,end-start+1)},(_,i)=>
+      start+Math.round(i*(end-start)/Math.min(6,end-start))))) draw("text",{x:x(t),y:191,"text-anchor":"middle"},"T"+t);
+    selected.forEach((n,j)=>{
+      const key=button(nation(n)+" ×",()=>{selected.splice(j,1);render();});
+      key.style.borderLeft="5px solid "+colors[j]; bars.append(key);
+      let prev;
+      for (const [t,v] of points[j]) {
+        if (prev && t===prev[0]+1) draw("path",{d:"M"+x(prev[0])+" "+y(prev[1])+"L"+x(t)+" "+y(v),
+          fill:"none",stroke:colors[j],"stroke-width":2});
+        const dot=draw("circle",{cx:x(t),cy:y(v),r:points[j].length>80?2.5:3.8,fill:colors[j]});
+        draw("title",{},nation(n)+" · T"+t+" · "+v,dot); prev=[t,v];
+      }
+    });
+    if (!values.length) draw("text",{x:470,y:85,"text-anchor":"middle"},"此视角暂无所选指标");
+    content.append(bars,svg);
+    content.append(node("small","仅连相邻回合. 国库取同一视角的回合初快照. 其他指标来自当前回合内的历史统计, 隐藏值留空."));
+    const visible=countries().filter(c=>matches(c.id));
+    table(["国家","首都","状态",...metrics,"科研等级","战斗时金币"],visible.map(c=>[
+      button(nation(c.id),()=>{filter.value=String(c.id);select(2);}),location(c.capital),
+      c.status<0?"已灭亡":"存续",...metrics.map((m,i)=>series(c,i).find(r=>r[0]===end)?.[1]),
+      src.research?.[c.id]?.levels?Object.values(src.research[c.id].levels).join(" / "):"—",
+      replayMoney(c.replayGold)]));
+  }
+  function diplomacy(){
+    const rows=[];
+    let last=new Map();
+    function relation(a,b) {
+      if(a===b && a<0) return a===-99?"共奉同神":a<-10?"互不侵犯 "+(-10-a)+" 回合":"解约倒计时 "+(-a)+" 回合";
+      return "记录值 "+fmt(a)+" / "+fmt(b);
+    }
+    for(const view of data.history.rows){
+      if(view.warnings.some(w=>w.includes("外交") || w.includes("国力统计"))) continue;
+      const now=new Map(view.relations.map(([a,b,f,r])=>[a+"-"+b,relation(f,r)]));
+      for(const key of new Set([...last.keys(),...now.keys()])){
+        const [a,b]=key.split("-").map(Number);
+        if(matches(a,b) && (view.turn===data.turn || now.get(key)!==last.get(key)))
+          rows.push(["T"+view.turn,nation(a),nation(b),now.get(key) || "无记录",last.get(key)]);
+      }
+      last=now;
+    }
+    table(["回合","甲方","乙方","关系 · 甲→乙 / 乙→甲","前一份可用记录"],rows.reverse());
+  }
+  const paths=(a=[],keys="FAWESDNGBH")=>a.map((v,i)=>v?keys[i]+v:"").filter(Boolean).join(" ")||"—";
+  function profile(p){
+    if (!p?.type) return "未确认";
+    const d=element("details");
+    d.append(element("summary",(p.name||unit(p.type))+" · #"+p.uid),
+      line(unit(p.type),"HP "+fmt(p.hp),"经验 "+p.xp,"击杀 "+p.kills),
+      line("魔法",paths(p.paths),"宝石",paths(p.gems)),line("装备",p.equipment.map(item).join("、")||"—"),
+      line("伤病",p.injuries.join("、")||"—"),line("脚本编号",p.orders.join(" / "),"位置",p.xy.join(", ")));
+    return d;
+  }
+  async function importGod(c,boost) {
+    const source=src, panel=armies.enemy, record=c.god, token=revision;
+    const valid=()=>token===revision && source===src && source===turns.enemy && !running && dialog.open &&
+      c.id!==Number(armies.player.nation.value) && selections.enemy.every(p=>p.nation===c.id) &&
+      (!panel.pretender.selected || panel.pretender.selected.uid===record.uid);
+    if (!valid()) throw Error("请先选择匹配的敌方主回合与国家. 已保留原有部队和神祇.");
+    const {god,reason}=await api("pretender",null,{id:source.id,side:"enemy",nation:c.id});
+    if (!valid() || !god || god.uid!==record.uid || god.id!==record.type)
+      throw Error(reason || "神祇身份已变化, 请重新载入.");
+    if (![...panel.nation.options].some(o=>o.value===String(c.id))) throw Error("该国不在当前可选名单中.");
+    if (Number(panel.nation.value)!==c.id) {
+      panel.nation.value=String(c.id);
+      fillResearch(panel);
+    }
+    if (!panel.pretender.selected) panel.pretender.restore(source,{nation:c.id},god);
+    if (boost) {
+      for(const field of Object.values(panel.inputs))field.value=Math.max(8,Number(field.value)||0);
+      syncResearch(panel);
+    }
+    refreshProvince(); refreshArmies(); dialog.close();
+    status("已加入敌方神祇 "+record.name+(boost?" · 假设敌方各系科研至少 8 级":" · 保留所选国家科研设置"));
+  }
+  function gods(){
+    const boost=element("input"); boost.type="checkbox";
+    const label=element("label");label.append(boost," 假设导入后敌方每系科研至少 8 级 (仅模拟)");
+    content.append(label);
+    const states={"-1":"死亡",0:"苏醒",1:"沉睡",2:"囚禁"};
+    table(["国家","神祇","状态","位置","先知","先知位置","召回进度","加入假想敌"],countries().filter(c=>matches(c.id)).map(c=>{
+      const reason=c.blocked || (src!==turns.enemy?"请选择敌方主回合":c.id===Number(armies.player.nation.value)?"当前我方":null);
+      return [nation(c.id),profile(c.god),states[c.state],location(c.god?.province),profile(c.prophet),
+        location(c.prophet?.province),c.prayers,reason||button("导入敌神",()=>importGod(c,boost.checked))];
+    }));
+  }
+  function others(){
+    if(page===3) table(["排名","英雄","国家","位置","状态","经验","击杀","英雄能力 · 编号 / 数值","伤病","装备"],
+      data.heroes.filter(p=>matches(p.nation)).map(p=>[p.rank,profile(p),nation(p.nation),location(p.province),
+        p.dead?"死亡":p.hp?"在场":"未确认",p.xp,p.kills,p.hero?.join(" / "),p.injuries?.join("、")||"—",p.equipment?.map(item).join("、")||"—"]));
+    if(page===4){
+      content.append(node("p","飞升所需点数 "+fmt(data.required)+" · 已确认王座 "+data.thrones.length));
+      table(["王座","地点","等级 / 点数","省份控制","要塞控制","宣称者","围城"],
+        data.thrones.filter(t=>matches(t.owner,t.claimant,t.fort)).map(t=>[t.name,location(t.province),t.level,
+          nation(t.owner),nation(t.fort),claimant(t.claimant),t.siege?"围城中":"—"]));
+    }
+    if(page===5) table(["物品","类型","编号","本回合计数","已确认在场持有者"],Object.values(data.catalogue)
+      .filter(r=>(r.artifact || data.items[r.id]>0) && (filter.value==="" || r.holders.some(p=>matches(p.nation))))
+      .sort((a,b)=>Number(b.artifact)-Number(a.artifact) || a.id-b.id)
+      .map(r=>[r.name,(r.artifact?"神器 · ":"")+r.slot,r.id,data.items[r.id]===-98?"特殊记录":data.items[r.id],
+        r.holders.length?line(...r.holders.map(p=>line(nation(p.nation),p.name,"#"+p.uid,"×"+p.count,location(p.province)))):"—"]));
+    if(page===6) table(["佣兵团","雇主","报价 / 金","剩余回合","首领","位置","可核实兵员","坐骑"],
+      data.mercenaries.filter(m=>matches(m.employer)).map(m=>{
+        const counts=v=>Object.entries(v||{}).map(([k,n])=>unit(k)+" × "+n).join("、")||"—";
+        return [m.name,nation(m.employer),m.price,m.turns,profile(m.captain),location(m.captain?.province),counts(m.troops),counts(m.mounts)];
+      }));
+    if(page===7) {
+      content.append(node("p","仅显示本视角可确认的施法者和己方维持强度. 战斗设置可按主回合选择结界."));
+      table(["全球结界","所属国","施法者","来源省份","强度","战斗继承"],data.globals.filter(g=>matches(g.nation))
+        .map(g=>[(g.name||"结界")+" #"+g.spell,nation(g.nation),profile(g.caster),location(g.origin),g.strength,g.combat?"可带入":"—"]));
+    }
+  }
+  function changes(){
+    if(page<2 || data.history.rows.length<2) return;
+    const rows=[], views=data.history.rows;
+    const keys={2:"countries",3:"heroes",4:"thrones",5:"items",6:"mercenaries",7:"globals"};
+    if(!keys[page] || (page===5 && filter.value!=="")) return;
+    for(let i=1;i<views.length;i++){
+      const prev=views[i-1], cur=views[i], k=keys[page];
+      if((prev.warnings.length || cur.warnings.length) && page!==2) continue;
+      const a=prev[k], b=cur[k], notes=[];
+      if(page===2) {
+        for(const n of Object.keys(b)) if(matches(Number(n)) && a[n]){
+          if(a[n][2]!=null && b[n][2]!=null && a[n][2]!==b[n][2])notes.push(nation(n)+" 神祇状态变化");
+          if(a[n][3]!==b[n][3])notes.push(nation(n)+" 先知记录变化");
+        }
+      } else if(page===4) {
+        for(const n of Object.keys(b)) if(a[n] && matches(...a[n],...b[n])) {
+          ["省份","要塞","宣称者"].forEach((label,j)=>{
+            if(a[n][j]!=null && b[n][j]!=null && a[n][j]!==b[n][j])
+              notes.push("#"+n+" "+label+" "+(j===2?claimant:nation)(a[n][j])+" → "+(j===2?claimant:nation)(b[n][j]));
+          });
+        }
+      } else if(page===5) {
+        for(const n of new Set([...Object.keys(a),...Object.keys(b)]))
+          if(a[n]!==b[n]) notes.push(item(n)+" "+fmt(a[n])+" → "+fmt(b[n]));
+      } else {
+        const name=v=>page===3?nation(v[1])+" · 英雄 UID "+fmt(v[0]):page===6?v[0]+" · "+nation(v[1])+" · "+v[2]+" 回合":nation(v[0])+" · 结界 #"+v[1];
+        // The archive has no per-holder history. Never attribute a worldwide
+        // inventory or an unidentified hero change to the selected nation.
+        const include=v=>page===3 ? matches(v[1]) : matches(v[page===6?1:0]);
+        const left=new Set(a.filter(include).map(name)), right=new Set(b.filter(include).map(name));
+        for(const v of left) if(!right.has(v)) notes.push("前次 "+v);
+        for(const v of right) if(!left.has(v)) notes.push("本次 "+v);
+      }
+      if(notes.length) rows.push(["T"+prev.turn+" → T"+cur.turn,notes.join(" / ")]);
+    }
+    if(rows.length) table(["档案间隔","同视角记录变化"],rows.reverse());
+  }
+  function render(){
+    if (!data) return;
+    content.replaceChildren(); metric.hidden=page!==0;
+    [...pages.children].forEach((b,i)=>b.setAttribute("aria-pressed",String(i===page)));
+    if (page===0) chart(); else if(page===1) diplomacy(); else if(page===2) gods(); else others();
+    changes();
+  }
+  function select(i){page=i;search.value="";content.scrollTop=0;render();}
+  function clear(){
+    revision++;data=null;
+    pages.replaceChildren();tools.replaceChildren();content.replaceChildren();notice.textContent="";
+  }
+  function view(active){
+    if (active!==src) { if(dialog.open) dialog.close();clear();src=active; }
+    open.disabled=!active;
+  }
+  async function load(){
+    const token=++revision;
+    content.replaceChildren(element("p","正在核对回合、观察者与本地档案…"));
+    try {
+      const v=await api("world",null,{id:src.id});
+      if(token!==revision || !dialog.open || src!==info) return;
+      data=v;
+      selected=[v.observer,...countries().filter(c=>c.id!==v.observer).slice(0,2).map(c=>c.id)];
+      options(filter,countries().map(c=>[c.id,nation(c.id)]),"全部国家");
+      pages.append(...tabs.map((t,i)=>button(t,()=>select(i))));
+      tools.append(metric,filter,search,button("隐藏情报",cover));
+      notice.textContent=["同视角快照 "+v.history.rows.length+" 份","— 表示未核实或未公开",
+        v.history.skipped.length?"已跳过冲突或异常回合 "+v.history.skipped.join("、"):"",...v.warnings].filter(Boolean).join(" · ");
+      select(0);
+    } catch(e) {
+      if(token===revision){cover();notice.textContent=e.message;}
+    }
+  }
+  function cover(){
+    clear();
+    const box=node("div",null,"wi-cover");
+    box.append(element("h3","查看本回合的扩展情报"),
+      element("p","包括其他国家的国库、外交、神祇与装备等文件记录. 这些内容可能超出游戏界面可见范围. 请按本局约定使用."),
+      element("p","仅在本机读取当前观察者与同一分支的历史档案. 关闭后再次查看需要重新启用."),
+      button("仅本次查看",load));
+    content.append(box);
+  }
+  open.onclick=()=>{
+    view(info);
+    if(!src)return;
+    title.textContent="世界情报 · "+(src.game||src.filename)+" · T"+src.turn+" · "+(src.nations[src.nation]||"#"+src.nation);
+    cover();dialog.showModal();
+  };
+  metric.onchange=filter.onchange=search.oninput=render;
+  dialog.onclose=()=>{if(!dialog.open)clear();};
+  return {view};
+})();

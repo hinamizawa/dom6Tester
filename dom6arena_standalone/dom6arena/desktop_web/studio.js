@@ -34,6 +34,10 @@ globalThis.Studio = (() => {
   const reminder = element("small");
   reminder.id = "opening-reminder";
   function remind() {
+    if (keep.box.disabled) {
+      reminder.textContent = "要塞战可保存配置方案和选定回放, 不另存战前世界.";
+      return;
+    }
     reminder.textContent = id("mode").value === "prebattle" ? "生成可编辑的战前存档." :
       keep.box.checked ? "将另存首个已核对开局, 可在历史测试中恢复方案." :
         "当前未另存开局. 如需从战报恢复战前方案, 请展开存储设置勾选另存.";
@@ -76,7 +80,7 @@ globalThis.Studio = (() => {
   id("start").after(create);
   function options(body) {
     if (body.mode === "auto") {
-      body.keep_opening = keep.box.checked;
+      body.keep_opening = !body.fort_battle && keep.box.checked;
       body.compress_replays = series ? zip.box.checked : compress.box.checked;
       body.record_inventory = true;
     }

@@ -1,0 +1,14 @@
+#orders-ledger {
+  width: min(1110px, 96vw); height: min(850px, 94vh); padding: 16px; color: var(--ink);
+  border: 1px solid var(--line); border-radius: 10px; overflow: auto;
+}
+#orders-ledger[open] { display: flex; flex-direction: column; gap: 10px; }
+#orders-ledger .ledger-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+#orders-ledger h2 { margin: 0 10px 0 0; font-size: 19px; }
+#orders-ledger input[type=search] { flex: 1; min-width: 160px; }
+#orders-ledger button[aria-pressed=true] { background: var(--accent); color: white; }
+#orders-ledger .ledger-list { overflow: auto; flex: 1; min-height: 160px; border-top: 1px solid var(--line); }
+#orders-ledger article { padding: 12px; line-height: 1.65; overflow-wrap: anywhere; }
+#orders-ledger article:nth-child(odd) { background: var(--page); }
+#orders-ledger article strong { color: var(--accent); }
+#orders-ledger article .ledger-buttons { margin-top: 6px; }

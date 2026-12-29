@@ -4,7 +4,7 @@
 // back to the runner, and strings from logs and archives are always text.
 const Analysis = (() => {
   const sideName = {player: "我方", enemy: "敌方"};
-  const states = {alive: "在场生还", retreated: "撤出生还", dead: "阵亡", lost: "下落不明",
+  const states = {alive: "同省生还", retreated: "异省生还", dead: "阵亡", lost: "下落不明",
     unknown: "战后不明", held: "留守", unmatched: "开战未确认"};
   const dialog = id("analysis-dialog"), content = id("analysis-content");
   let revision = 0;
@@ -88,6 +88,9 @@ const Analysis = (() => {
     const pair = key => ["player", "enemy"].map(side => typical(scored, side, key)).join(" / ");
     const fields = {
       "游戏": entry.game,
+      "战斗类型": FortBattle.describe(s.fort_battle),
+      "世界效果": globalThis.BattleEffects?.describe(s.world_options) ?? "旧方案",
+      ...FortBattle.statistics(scored),
       "状态": ({complete:"已完成", partial:"未完成", running:"进行中", failed:"失败"})[entry.status],
       "计分 / 目标": entry.mode === "prebattle" ? "战前存档" : scored.length + " / " + entry.count,
       "尝试 / 有记录": entry.attempted + " / " + entry.completed,
@@ -99,7 +102,7 @@ const Analysis = (() => {
       "已计金币交换比 · 敌损 / 我损": cost?.ratio != null ? cost.ratio.toFixed(2) : "—",
       "敌方战斗胜率": scored.length ? percent.format(enemy / scored.length) : "—",
       "第三方战斗胜率": scored.length ? percent.format(third / scored.length) : "—",
-      "战后省份控制": scored.length ? Metrics.controlText(control, scored.length) : "—",
+      "战后省份控制": scored.length ? Metrics.controlText(control, scored.length, s.fort_battle) : "—",
       "撤退损失与神明": Metrics.aftermathText(entry.summary) || "—",
       "警告场次": warnings.length,
       "排除 / 未核实": entry.mode === "prebattle" ? "—" : entry.failures.length + " / " + (entry.rows.length - scored.length),
@@ -227,7 +230,7 @@ const Analysis = (() => {
       } catch (error) { content.append(note(batches[i] + " · " + error.message, true)); }
     }
     if (!values.length) return;
-    const rows = Object.keys(values[0]).map(key => [key, ...values.map(value => value[key])]);
+    const rows = Metrics.comparisonRows(values);
     const frame = grid(headings, rows, "compare-grid");
     frame.firstChild.style.minWidth = (120 + values.length * 242) + "px";
     const differences = element("input"), label = element("label");
@@ -247,7 +250,9 @@ const Analysis = (() => {
       panel.replaceChildren(target);
       render(entries,target).catch(e=>{target.textContent=e.message;});
     }
-    content.append(tools(label,button("跨批比较追踪组",()=>inspect(groupComparison)),button("比较兵种战损",()=>inspect(lossComparison))),
+    content.append(tools(label,button("布阵与命令对比",()=>inspect(OrderComparison.compare)),
+      button("比较指挥官伤亡",()=>inspect(OrderComparison.casualties)),
+      button("跨批比较追踪组",()=>inspect(groupComparison)),button("比较兵种战损",()=>inspect(lossComparison))),
       panel, frame, note("科研顺序为 " + Object.values(schools).join(" / ") +
       ". 请核对来源、阵营、警告和完成场数. 旧批次中未记录的值显示 —. 同时改变多个条件时不能把结果差异归因于其中一项."));
   }

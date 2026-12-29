@@ -60,12 +60,36 @@ def preview(turn, query, engine=None):
     installed = {path.name: [path] for path in mods}
     moddata.apply(names, installed)
     equipment.configure(mods)
+    if query.get("custom_catalog"):
+        from . import custom_units
+        return custom_units.catalog()
     build.ITEM_MAX_ID = build._item_max_from_mods(names, installed)
+    if "comparison" in query:
+        from . import order_snapshot
+        return order_snapshot.read(turn, raw, query)
+    if "map_siege" in query:
+        from .siege import province_estimate
+        return province_estimate(raw, digest=query["hash"], **query["map_siege"])
+    if query.get("siege"):
+        from .siege import army
+        underwater = query.get("siege_water") is True
     own = (query.get("describe", {}).get("kind") == "own" or
            any(p["kind"] == "own" for p in query.get("player", ())))
-    need_orders = query.get("use_orders", True) and (own or "god" in query or query.get("refresh"))
+    need_orders = query.get("use_orders", True) and (own or "god" in query or query.get("refresh") or query.get("ledger"))
     orders, stale_orders = paired_orders(turn, raw) if need_orders else (None, False)
     orders_hash = hashlib.sha256(orders).hexdigest() if orders else None
+    ledger = None
+    if query.get("ledger"):
+        from . import order_report
+        try:
+            ledger = order_report.report(raw, orders, stale_orders, query["planes"])
+            if target := query.get("ledger_fort"):
+                ledger["projection"] = order_report.projected_siege(
+                    raw, orders, ledger, target, query.get("ledger_water", False))
+        except (ValueError, IndexError, KeyError, struct.error) as exc:
+            ledger = dict(status="unavailable", reason=str(exc))
+        if not query.get("refresh"):
+            return ledger
     if query.get("refresh"):
         # All provinces and the god must describe one immutable read of .2h.
         groups = []
@@ -76,7 +100,7 @@ def preview(turn, query, engine=None):
             groups.append(dict(province=pick["province"],
                                rosterHash=roster.fingerprint(current, query["hash"], orders_hash),
                                units=roster.describe(raw, current, orders, planes=query["planes"])))
-        return dict(groups=groups, orders_hash=orders_hash, stale_orders=stale_orders,
+        return dict(groups=groups, orders_hash=orders_hash, stale_orders=stale_orders, ledger=ledger,
                     **participants.describe_god(raw, query["refresh"], orders))
     if "god" in query:
         choice = query["god"]
@@ -84,7 +108,11 @@ def preview(turn, query, engine=None):
             return dict(participants.describe_god(raw, choice, orders), stale_orders=stale_orders)
         side = query["side"]
         god = participants.current_god(raw, choice["nation"], orders)
-        participants.check_god(god, choice)
+        intent = participants.check_god(god, choice)
+        if query.get("siege"):
+            group = army([god], gear={god["key"]: intent["items"]}, underwater=underwater)
+            return {side: [dict(group, province=god["province"], pretender=True)],
+                    "god_type": god["id"], "stale_orders": stale_orders}
         group = placements([(god["id"], dict(god["com"], name=god["commander"], deploy=True,
                                               state=god["spec"].get("state")), None)],
                            0, god["province"], side == query["attacker"])
@@ -94,7 +122,7 @@ def preview(turn, query, engine=None):
         fingerprint = roster.fingerprint(pick, query["hash"], orders_hash)
         return {"units": roster.describe(raw, pick, orders, planes=query["planes"]),
                 "rosterHash": fingerprint, "with_orders": bool(orders_hash and pick["kind"] == "own"),
-                "stale_orders": stale_orders}
+                "stale_orders": stale_orders, "orders_hash": orders_hash}
     result = {"stale_orders": stale_orders}
     for side in ("player", "enemy"):
         sources = []
@@ -107,6 +135,7 @@ def preview(turn, query, engine=None):
                       and participants.same_god(row, pick["_god_uid"], pick.get("_god_type", row["id"]))}
             excluded.update(copies)
             kept = [row for row in rows if row["key"] not in excluded]
+            gear = {}
             if pick.get("adjustments"):
                 commanders = {row["key"]: row for row in kept if row.get("com")}
                 for edit in pick["adjustments"]:
@@ -115,11 +144,18 @@ def preview(turn, query, engine=None):
                     selected = commanders.pop(edit.get("key"), None)
                     if not selected:
                         raise ValueError("无法确认指挥官，请重新核对装备")
-                    participants._intent(selected, edit)
+                    gear[selected["key"]] = participants._intent(selected, edit)["items"]
+            if query.get("siege"):
+                sources.append(dict(province=province, kind=pick["kind"], nation=pick["nation"],
+                                      **army(kept, gear=gear, underwater=underwater)))
+                continue
             if pick["kind"] == "scout" and not any("spec" in row for row in rows):
                 sources.append(dict(province=province, scout=True, marks=[], unknown=len(kept)))
                 continue
             records = []
+            if pick["kind"] == "custom":
+                from . import custom_units
+                records.extend(custom_units.preview(kept, pick))
             # The independent marker already represents the god. Still group
             # troops from its own current province under its original orders.
             if pick.get("_god_current") and copies:
@@ -131,7 +167,7 @@ def preview(turn, query, engine=None):
                 squad = row["squad"]
                 if squad is None and row["uid"] is not None and not row["commander"]:
                     squad = 0xffffffff
-                com = dict(row["com"], roster_key=row["key"],
+                com = dict(row["com"], roster_key=row["key"], name=row["commander"],
                            state=row.get("spec", {}).get("state")) if row.get("com") else None
                 records.append((row["id"], com, squad))
             placement = placements(records, 0, province, attacking)

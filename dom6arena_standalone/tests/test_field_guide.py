@@ -25,12 +25,26 @@ class TestGuide(unittest.TestCase):
         result = guide.catalogue()
         self.assertEqual(result["manifest"]["source"], "bundled")
         self.assertTrue(result["tables"]["unit"]["1"]["recruit"])
+        units = result["tables"]["unit"]
+        self.assertTrue(all("siege" in row for row in units.values()))
+        self.assertEqual(units["749"]["siege"], {"attack10":62, "repair10":6})
+        self.assertEqual(units["1072"]["siege"], {"attack10":260, "repair10":130})
         self.assertIn("name",result["tables"]["spell"]["1"])
         self.assertTrue(guide.site_metadata()[1332]["throne"])
         self.assertEqual(guide.portrait("unit",1), b"")
         self.assertFalse(self.snapshot.exists())
         with self.assertRaises(ValueError):
             guide.refresh()
+
+    def test_siege_uses_the_displayed_snapshot(self):
+        # Same model number as Militia but different stats in the snapshot.
+        rows = {"18":{"str":"20","mor":"50","flying":"1","siegebonus":"5","castledef":"3"},
+                "19":{"mor":"10"}, "20":{"str":"?","mor":"10"}}
+        with patch.object(guide, "_source_catalogue", return_value={"tables":{"unit":rows}}):
+            units = guide.catalogue()["tables"]["unit"]
+            self.assertEqual(units["18"]["siege"], {"attack10":130, "repair10":20})
+            self.assertNotIn("siege", units["19"])
+            self.assertNotIn("siege", units["20"])
 
     def test_validated_publish_and_rollback(self):
         guide._inspector.return_value = self.root

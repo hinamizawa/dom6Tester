@@ -52,14 +52,14 @@ def validate(field: dict, player: dict, enemy: dict) -> None:
     for side in (player, enemy):
         if not side.get("pd_only"):
             continue
-        if not pd or side.get("nation") != field.get("defender"):
+        if (not pd and field.get("fort_battle", {}).get("mode") != "storm") or side.get("nation") != field.get("defender"):
             raise ValueError("仅防守方可单独使用省份防御，且等级必须大于 0")
         if any(side.get(key) for key in ("_battle_report_picks", "provinces",
                                           "extra_units", "scout_extra", "battle_report")):
             raise ValueError("仅省防模式不能同时选择常备军或增援")
 
 
-def _offset(raw: bytes, province: int, defender: int, pd_only: bool = False, *, anchor=None) -> int:
+def _offset(raw: bytes, province: int, defender: int, pd_only: bool = False, *, anchor=None, fort=None) -> int:
     """Locate one generated province, never a replay's embedded copy.
 
     The two 0x4f-terminated names precede the fixed province fields. Owner,
@@ -73,7 +73,8 @@ def _offset(raw: bytes, province: int, defender: int, pd_only: bool = False, *, 
         # During preparation the engine can mark an empty province neutral.
         # Restore ownership only for an explicitly empty defending army.
         if (left <= 10 and right <= 250
-                and (owners == (defender, defender) or (pd_only and owners == (0, 0)))
+                and (owners == ((fort["besieger"], fort["holder"]) if fort else (defender, defender))
+                     or (pd_only and owners == (0, 0)))
                 and struct.unpack_from("<H", raw, body + 54)[0] == 355):
             candidates.append(body + 44)
     if len(candidates) != 1:
@@ -82,10 +83,10 @@ def _offset(raw: bytes, province: int, defender: int, pd_only: bool = False, *, 
 
 
 def verify_dominion(raw: bytes, report: dict, province: int, defender: int, setting: dict, *,
-                    pd=None, conditions=None, anchor=None) -> None:
+                    pd=None, conditions=None, anchor=None, fort=None) -> None:
     """Read the battle's own province snapshot, independent of post-host spread."""
     snapshot = raw[report["vcr"] + len(trn_parse.VCR_MAGIC):report["bcd"]]
-    index = _offset(snapshot, province, defender, anchor=anchor)
+    index = _offset(snapshot, province, defender, anchor=anchor, fort=fort)
     if pd is not None and snapshot[index] != pd:
         raise TrialError("defense", f"回放中省份 {province} 的省防为 {snapshot[index]}，设置为 {pd}")
     if conditions:
@@ -128,11 +129,15 @@ def prepare(save: Path, field: dict, pd_only: bool) -> None:
                 kind, hp, here = struct.unpack_from("<HHH", raw, offset + 32)
                 if kind and hp and here == province and struct.unpack_from("<H", raw, offset + 64)[0] == defender:
                     raise TrialError("garrison", "仅省防模式下仍有常备军驻守测试省份")
-        index = _offset(raw, province, defender, pd_only, anchor=anchor)
+        # A storm site with no friendly exits is outside the attacker's
+        # vision. Only its national copy can be masked. The generated world
+        # was verified first and still requires the real defender.
+        masked = is_turn and field.get("fort_battle", {}).get("retreat") == "none"
+        index = _offset(raw, province, defender, pd_only or masked, anchor=anchor)
         conditions = field.get("conditions", {})
         buf = bytearray(raw)
         battlefield._write(buf, index - 44, conditions, None, None)
-        if pd_only:
+        if pd_only or masked:
             struct.pack_into("<HH", buf, index - 10, defender, defender)
         if pd is not None:
             buf[index] = pd

@@ -43,6 +43,7 @@ ASSETS = {
     "tests-library.js": ("tests-library.js", "text/javascript; charset=utf-8"),
     "tests-library.css": ("tests-library.css", "text/css; charset=utf-8"),
     "reuse.js": ("reuse.js", "text/javascript; charset=utf-8"),
+    "retest.js": ("retest.js", "text/javascript; charset=utf-8"),
     "research-points.js": ("research-points.js", "text/javascript; charset=utf-8"),
     "research.js": ("research.js", "text/javascript; charset=utf-8"),
     "map-tools.js": ("map-tools.js", "text/javascript; charset=utf-8"),
@@ -52,6 +53,7 @@ ASSETS = {
     "roster.js": ("roster.js", "text/javascript; charset=utf-8"),
     "strategy.js": ("strategy.js", "text/javascript; charset=utf-8"),
     "analysis.js": ("analysis.js", "text/javascript; charset=utf-8"),
+    "order-comparison.js": ("order-comparison.js", "text/javascript; charset=utf-8"),
     "analysis.css": ("analysis.css", "text/css; charset=utf-8"),
     "equipment.js": ("equipment.js", "text/javascript; charset=utf-8"),
     "views.js": ("views.js", "text/javascript; charset=utf-8"),
@@ -59,7 +61,19 @@ ASSETS = {
     "app.css": ("app.css", "text/css; charset=utf-8"),
 }
 PATH_FIELDS = ("root", "engine", "output")
-for filename in ("turn-intel.js", "turn-intel.css", "terrain.js", "cartography.js", "studio.js", "studio.css",
+for asset in ("world.js", "battle-effects.js", "world.css"):
+    ASSETS[asset] = (asset, ("text/css" if asset.endswith(".css") else "text/javascript") + "; charset=utf-8")
+ASSETS.update({"order-ledger.js": ("order-ledger.js", "text/javascript; charset=utf-8"),
+               "turn-orders.js": ("turn-orders.js", "text/javascript; charset=utf-8"),
+               "marches.js": ("marches.js", "text/javascript; charset=utf-8"),
+               "turn-orders.css": ("turn-orders.css", "text/css; charset=utf-8")})
+ASSETS["geography.js"] = ("geography.js", "text/javascript; charset=utf-8")
+ASSETS["geography.css"] = ("geography.css", "text/css; charset=utf-8")
+ASSETS["map-analysis.js"] = ("map-analysis.js", "text/javascript; charset=utf-8")
+ASSETS["navigation.js"] = ("navigation.js", "text/javascript; charset=utf-8")
+ASSETS["custom.js"] = ("custom.js", "text/javascript; charset=utf-8")
+ASSETS["custom.css"] = ("custom.css", "text/css; charset=utf-8")
+for filename in ("turn-intel.js", "turn-intel.css", "siege.js", "fort-battle.js", "terrain.js", "cartography.js", "studio.js", "studio.css",
                  "field-guide.css", "independent_rules.js", "independent_scout.js",
                  "independent.json", "guide-filters.js", "field-guide.js", "muster.js", "session.js"):
     mime = {".css": "text/css", ".js": "text/javascript", ".json": "application/json"}
@@ -143,7 +157,8 @@ def default_engine(local):
 def web_defaults():
     """Expose only the portable Web defaults, without engine or local save paths."""
     try:
-        settings = json.loads(config.CONFIG_PATH.read_text(encoding="utf-8-sig")).get("web_defaults")
+        preferences = json.loads(config.CONFIG_PATH.read_text(encoding="utf-8-sig"))
+        settings = preferences.get("web_defaults", {})
     except (OSError, ValueError, AttributeError):
         return {}
     if not isinstance(settings, dict):
@@ -164,7 +179,17 @@ def web_defaults():
     if settings.get("research_view") in ("levels", "queue"):
         result["research_view"] = settings["research_view"]
     result["campaign_home"] = settings.get("campaign_home") is not False
+    result["mute_game_windows"] = preferences.get("mute_game_windows") is not False
     result["nation_borders"] = settings.get("nation_borders") is not False
+    for key in ("march_arrows", "compact_navigation", "map_statistics", "inherit_thrones"):
+        result[key] = settings.get(key) is not False
+    if settings.get("global_source") in ("player", "enemy", "none"):
+        result["global_source"] = settings["global_source"]
+    deadline = settings.get("siege_deadline")
+    if type(deadline) is int and 1 <= deadline <= 99999999:
+        result["siege_deadline"] = deadline
+    if settings.get("storm_retreat") in ("arena", "none"):
+        result["storm_retreat"] = settings["storm_retreat"]
     for option in ("keep_opening", "compress_replays"):
         result[option] = settings.get(option) is True
     return result
@@ -372,7 +397,8 @@ def checked_picks(info, picks):
     for pick in picks:
         province = pick["province"]
         identity = (province, pick.get("kind"), pick.get("seq"), pick.get("copy"), pick.get("phase"))
-        if identity in seen or not any(p["first"] <= province <= p["last"] for p in info["planes"]):
+        if identity in seen or (pick["kind"] != "custom" and
+                                not any(p["first"] <= province <= p["last"] for p in info["planes"])):
             raise ValueError("所选省份无效")
         seen.add(identity)
         if not isinstance(pick.get("excluded", []), list) or not all(isinstance(k, str) for k in pick.get("excluded", [])):
@@ -382,7 +408,10 @@ def checked_picks(info, picks):
         if pick.get("phase") not in ("before", "after"):
             raise ValueError("战报时间无效")
         land = info["provinces"].get(str(province), {})
-        if pick["kind"] == "battle":
+        if pick["kind"] == "custom":
+            from . import custom_units
+            custom_units.validate(pick)
+        elif pick["kind"] == "battle":
             matches = [r for r in info["reports"].get(str(province), [])
                        if all(r[k] == pick.get(k) for k in ("seq", "seed", "copy", "nation"))]
             if not matches or (pick["phase"] == "after" and not matches[0]["counts"][1]):
@@ -441,7 +470,7 @@ class Handler(BaseHTTPRequestHandler):
             return test_library.directory(active.parent, active.name)
         return test_library.directory(output, batch)
 
-    def reuse(self, data):
+    def reuse(self, data, *, latest=False):
         job = self.batch(data["batch"])
         settings = test_library.describe(job)["settings"]
         engine = self.server.paths["engine"]
@@ -459,10 +488,18 @@ class Handler(BaseHTTPRequestHandler):
                 compatible_sources(expected, source["signature"], opponents=path != paths[0])
             keep += "," + source["id"]
             loaded[path] = source
+        extra = {}
+        if latest:
+            from . import retest
+            root, _ = save_root(entered_path(self.server.paths["root"]))
+            extra["live"] = retest.prepare(self, data, settings, paths, loaded, keep, root)
+            # The usual archive-only warning is replaced by a live hash comparison.
+            warnings = []
+            loaded = {path: {"id": source["id"]} for path, source in loaded.items()}
         # The editor can reuse scenario values, never saved commands, paths or an engine.
         for key in ("engine", "source_turn", "enemy_source_turn", "archives", "library", "additional_sources"):
             settings.pop(key, None)
-        self.reply(dict(settings=settings, sources=[loaded[p] for p in paths], warnings=warnings))
+        self.reply(dict(settings=settings, sources=[loaded[p] for p in paths], warnings=warnings, **extra))
 
     def export_trial(self, action, data):
         if action == "test-plan":
@@ -543,18 +580,43 @@ class Handler(BaseHTTPRequestHandler):
                 checked_picks(sources[index][1], selected)
         return sources
 
-    def deployment(self, source, side, picks, attacker, use_orders, describe=False, *, god=None, refresh=False):
+    def deployment(self, source, side, picks, attacker, use_orders, describe=False, *, god=None, refresh=False,
+                   siege=False, province=None, siege_water=False, ledger=False, ledger_fort=None, custom_catalog=False):
         path, info = source
         query = {"hash": info["turn_hash"], "attacker": attacker, "use_orders": use_orders,
                  "planes": [(p["first"], p["last"]) for p in info["planes"]], "player": [], "enemy": []}
         query[side] = picks
-        if refresh:
+        if custom_catalog:
+            query["custom_catalog"] = True
+        if ledger:
+            query["ledger"] = True
+            if ledger_fort is not None:
+                land = info["provinces"].get(str(ledger_fort), {})
+                if type(ledger_fort) is not int or not land.get("fort") or land.get("hidden"):
+                    raise ValueError("请先选择有要塞资料的省份")
+                query["ledger_fort"] = ledger_fort
+                query["ledger_water"] = bool(int(str(land.get("terrain_bits") or 0), 0) & 4 or
+                                             {"sea", "deep"}.intersection((land.get("terrain") or "").split("+")))
+        if province is not None:
+            land = info["provinces"].get(str(province), {})
+            if type(province) is not int or not land.get("fort") or land.get("hidden"):
+                raise ValueError("请在地图上选择有要塞记录的省份")
+            holder = land["fort"].get("owner")
+            capital = next((int(n) for n, p in info["provinces"].items()
+                            if holder and p.get("capital", {}).get("nation") == holder), None)
+            query["map_siege"] = dict(province=province, land=land, observer=info["nation"],
+                                      capital=capital == province if capital else None,
+                                      library=str(self.server.library()) if info.get("archived") else None)
+        elif refresh:
             query["refresh"] = info["nation"]
         elif god is not None:
             query["god"] = god
             query["side"] = side
         elif describe:
             query["describe"] = picks[0]
+        if siege:
+            query["siege"] = True
+            query["siege_water"] = siege_water
         child = subprocess.run(command("preview", path, *self.server.engine_args()), cwd=PROJECT,
                                encoding="utf-8", errors="replace", input=json.dumps(query),
                                capture_output=True, timeout=90)
@@ -587,6 +649,9 @@ class Handler(BaseHTTPRequestHandler):
         if data["attacker"] not in ("player", "enemy"):
             raise ValueError("进攻方无效")
         sources = self.selection(data, data)
+        extra = {}
+        if data.get("siege") is True:
+            extra = {"siege": True, "siege_water": data.get("siege_water") is True}
         result = {"stale_orders": False}
         for side in ("player", "enemy"):
             picks = data[side]
@@ -597,14 +662,14 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("神明选择无效")
                 primary = sources[0 if side == "player" else 1]
                 response = self.deployment(primary, side, [], data["attacker"],
-                                           side == "player" and not primary[1]["archive"], god=chosen)
+                                           side == "player" and not primary[1]["archive"], god=chosen, **extra)
                 god_type = response.get("god_type")
                 result[side].extend(dict(group, turn=primary[1]["turn"]) for group in response[side])
                 result["stale_orders"] |= response["stale_orders"]
             def inspect_group(group, describe=False):
                 index = group[0]["file_index"]
                 orders = side == "player" and index == 0 and not sources[0][1]["archive"]
-                return self.deployment(sources[index], side, group, data["attacker"], orders, describe)
+                return self.deployment(sources[index], side, group, data["attacker"], orders, describe, **extra)
 
             if len(picks) > 1:
                 descriptions = [inspect_group([p], True) for p in picks]
@@ -613,6 +678,12 @@ class Handler(BaseHTTPRequestHandler):
                 dropped = roster.exclusions(picks, rows, [p["turn"] for p in picks], ordered=ordered)
                 for pick, keys in zip(picks, dropped):
                     pick["excluded"] = sorted(keys)
+                for custom in (p for p in picks if p["kind"] == "custom"):
+                    from . import custom_units
+                    custom["_captains"] = custom_units.preview_captains(
+                        picks, rows, dropped, sources,
+                        god=(chosen["uid"], god_type) if chosen is not None else None,
+                        primary=primary[0] if chosen is not None else None)
             for pick_index, pick in enumerate(picks):
                 if chosen is not None:
                     pick["_god_uid"] = chosen["uid"]
@@ -751,11 +822,13 @@ class Handler(BaseHTTPRequestHandler):
                 name, kind = ASSETS[action]
                 self.reply((STATIC / name).read_bytes(), kind)
             elif action == "settings":
+                from .desktop_map import FORTS
                 paths = self.server.paths
                 self.reply({**paths, "preferred": self.server.game or paths["preferred"], "requested_game": bool(self.server.game),
                             "default_data": str(self.server.default_data),
                             "default_root": self.server.default_root, "native_picker": native_picker_available(),
                             "forest": (STATIC / "forest.jpg").is_file(), "web_defaults": web_defaults(),
+                            "fort_types": {k: v[1] for k, v in FORTS.items()},
                             "setup_required": not Path(paths["root"]).is_dir() or not Path(paths["engine"]).is_file(),
                             "flags": sorted(int(path.stem) for path in FLAGS.glob("*.png")
                                             if path.stem.isascii() and path.stem.isdecimal())})
@@ -843,7 +916,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(list(job.log.lines) if job else [])
             elif action == "tracking":
                 from . import tracking
-                self.reply(tracking.summarize(self.batch(args.get("batch", [None])[0], allow_active=True)))
+                self.reply(tracking.summarize(self.batch(args.get("batch", [None])[0], allow_active=True),
+                                              commander_fates=args.get("commander_fates") == ["1"]))
             elif action in ("battle-detail", "battle-events", "battle-log", "battle-search", "battle-journal", "battle-metrics"):
                 self.read_battle(action, args)
             else:
@@ -869,6 +943,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"ok": True})
             if action == "settings":
                 self.reply(self.server.apply_paths(data))
+            elif action == "world":
+                from . import world_intel
+                with self.server.state_lock:
+                    path, info = self.server.turns[data["id"]]
+                self.reply(world_intel.inspect(path, info, self.server.library()))
             elif action == "pending-queue":
                 from . import research
                 with self.server.state_lock:
@@ -895,6 +974,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(result)
             elif action == "test-reuse":
                 self.reuse(data)
+            elif action == "test-latest":
+                self.reuse(data, latest=True)
             elif action in ("test-plan", "test-export"):
                 self.export_trial(action, data)
             elif action == "library-rebuild":
@@ -935,12 +1016,20 @@ class Handler(BaseHTTPRequestHandler):
                 source = self.sources({"id": data["id"]})[side]
                 self.reply(self.deployment(source, side, [], "player", side == "player"
                                            and not source[1]["archive"], god=data["nation"]))
+            elif action == "turn-orders":
+                source = self.sources({"id": data["id"]})["player"]
+                self.reply(self.deployment(source, "player", [], "player", not source[1]["archive"],
+                                           ledger=True, ledger_fort=data.get("province")))
             elif action == "refresh-orders":
                 source = self.sources({"id": data["id"]})["player"]
                 if source[1]["archive"]:
                     raise ValueError("历史回合不读取当前命令")
                 picks = checked_picks(source[1], data["picks"])
-                self.reply(self.deployment(source, "player", picks, "player", True, refresh=True))
+                self.reply(self.deployment(source, "player", picks, "player", True, refresh=True,
+                                           ledger=data.get("ledger") is True))
+            elif action == "custom-catalog":
+                source = self.sources({"id": data["id"]})["player"]
+                self.reply(self.deployment(source, "player", [], "player", False, custom_catalog=True))
             elif action == "roster":
                 side = data["side"]
                 if side not in ("player", "enemy"):
@@ -952,8 +1041,24 @@ class Handler(BaseHTTPRequestHandler):
                     primary = self.sources({"id": data["primaryId"]})["player"]
                     orders = source[0] == primary[0] and not primary[1]["archive"]
                 self.reply(self.deployment(source, side, picks, "player", orders, describe=True))
+            elif action == "siege":
+                source = self.sources({"id": data["id"]})["player"]
+                if type(data.get("province")) is not int:
+                    raise ValueError("请先选择要塞")
+                self.reply(self.deployment(source, "player", [], "player", False, province=data["province"]))
             elif action == "preview":
                 self.reply(self.preview(data))
+            elif action == "order-snapshot":
+                from . import order_snapshot
+                request = data["request"]
+                sources = self.selection(data, {side: request[side]["picks"] for side in ("player", "enemy")})
+                query = order_snapshot.query(request, sources)
+                child = subprocess.run(command("preview", sources[0][0], *self.server.engine_args()), cwd=PROJECT,
+                                       encoding="utf-8", errors="replace", input=json.dumps(query),
+                                       capture_output=True, timeout=90)
+                if child.returncode:
+                    raise ValueError(child.stderr.splitlines()[-1] if child.stderr else "读取命令对比失败")
+                self.reply(json.loads(child.stdout))
             elif action == "run":
                 request = data["request"]
                 request.pop("_arena_plan", None)
@@ -962,6 +1067,9 @@ class Handler(BaseHTTPRequestHandler):
                 # Whether the selected units would march this month does not
                 # gate a hypothetical battle. The worker reports actual movers.
                 (path, info), (enemy, other) = sources[:2]
+                if "retest_orders_hash" in request:
+                    from . import retest
+                    retest.check_current(sources[0], request["retest_orders_hash"])
                 engine = engine_file(entered_path(request["engine"]))
                 output = entered_path(data["output"])
                 request["library"] = str(turn_archive.validate_root(self.server.library(), output=output, engine=engine))

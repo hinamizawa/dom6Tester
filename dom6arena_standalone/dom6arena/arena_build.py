@@ -178,7 +178,7 @@ def _parse_design(raw: bytes, pos: int, end: int | None = None) -> dict:
     extras: list[tuple[int, int]] = []
     while q + 12 <= len(raw) and struct.unpack_from('<I', raw, q)[0] >= 1000:
         extras.append((struct.unpack_from('<I', raw, q)[0],
-                       struct.unpack_from('<I', raw, q + 4)[0]))
+                       struct.unpack_from('<q', raw, q + 4)[0]))
         q += 12
     q += 4                                     # 0 terminator
     n = struct.unpack_from('<I', raw, q)[0]
@@ -990,8 +990,8 @@ T_SPELL_SLOT_MAX = 0x4000   # real spell ids sit far below this
 
 
 def _allowed_spell_slot(value):
-    # Includes zero and the 0xfffb..0xffff no-order markers.
-    return value < T_SPELL_SLOT_MAX or value >= 0xfffb
+    # Includes zero, the signed -6 (flying attack) action and -5..-1 markers.
+    return value < T_SPELL_SLOT_MAX or value >= 0xfffa
 
 
 def _com_tail_ok(tail: bytes) -> bool:
@@ -2660,6 +2660,9 @@ def _ensure_arena(game: str, era: int, player_nation: gamedata.Nation,
         if changed != 1:
             raise ValueError(f'arena battlefield {province} is missing from the surface map')
         owners = battlefield.get('owners', {province: defender})
+        if battlefield.get('fort_battle', {}).get('retreat') == 'none':
+            from .fort_battle import isolated_map
+            map_text = isolated_map(map_text, province, defender)
         for location, nation in owners.items():
             map_text, owned = re.subn(
                 rf'(?m)^#owner {int(location)} \d+$', f'#owner {int(location)} {int(nation)}', map_text)
@@ -4956,7 +4959,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         references['player'] = battle_roster.source_reference(player_cfg, read_turn, trn_raw, h2_raw)
     merged = {key: dict(duplicates=0, excluded=0) for key in ('player', 'enemy')}
     selected_player = None
-    pd_defender = field.get('defender') if field.get('pd') else None
+    pd_defender = field.get('defender') if (field.get('pd') or
+        field.get('fort_battle', {}).get('mode') == 'storm') else None
     filtered_garrison = False
     if player_cfg.get('_combine'):
         selected_player, merged['player'] = combined.prepare(
@@ -6680,6 +6684,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     return {
         'game': game,
         'origins': origins,
+        'custom': {side: {r['source_uid']: r['custom'] for r in (records or ()) if 'custom' in r}
+                   for side, records in (('player', selected_player), ('enemy', selected_enemy))},
         'mods': mods,
         'player_nation': own_nation,
         'enemy_nation': enemy_nation.id,
@@ -6695,6 +6701,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             own_nation: player_placeholder,
             enemy_nation.id: (e_god - base) // stride + 1 if enemy_god_index is None else None,
         },
+        'present_gods': {own_nation: (p_god - base) // stride + 1,
+                         enemy_nation.id: (e_god - base) // stride + 1},
         # Use the final specs supplied to _write_nation_army on both sides.
         'player_composition': [s['type'] for s in src_specs],
         'enemy_composition': [s['type'] for s in enemy_specs],
@@ -6793,6 +6801,14 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
                   f'(attempt {attempt}/{tries}, indepstr {indepstr})')
             continue
         save = config.save_dir(result['game'])
+        state = cfg.get('_battle_effects') if staged else None
+        if state:
+            from . import field_effects
+            try:
+                field_effects.before_setup(save, result, state.get('globals', ()))
+                generated.mark(save)
+            except (ValueError, IndexError, struct.error) as exc:
+                result['warnings'].append(f'水下准备回合未能应用结界 ({exc})')
         if profiles:
             # Host the preparation turn with the intended levels. It refreshes
             # the spell list before the arena's first battle, and the existing
@@ -6890,6 +6906,9 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         # The host rebuilt the designs from its own state and dropped part
         # of a copied bless; write the source design back into ftherlnd and
         # the turn files before the client opens the save.
+        if state:
+            records = _design_array((save / 'ftherlnd').read_bytes())[2]
+            result['national_bonuses'] = {r['nation']: r['extras'] for r in records if r['extras']}
         result['patch_turn_files']()
         warn = result.setdefault('warnings', []).append if staged else notice
         field = cfg['arena'].get('battlefield') or {}
@@ -6917,6 +6936,11 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         from . import battle_scripts
         plans = result.get('bound_scripts', {})
         battle_scripts.apply_overrides(plans, result.get('participants', {}), result.get('assumptions', {}))
+        if any(result.get('custom', {}).values()):
+            from . import custom_units
+            custom_units.prophets(save, result, warn)
+        if state:
+            result['world_check'] = field_effects.install(save, result, cfg, state, warn)
         generated.mark(save)
         result['synthetic_orders'] = prebattle_orders.for_host(save, *nations, warn=warn)
         battle_scripts.verify_prepared(save, plans, warn=warn)

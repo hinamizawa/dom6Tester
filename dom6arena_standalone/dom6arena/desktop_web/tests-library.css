@@ -13,6 +13,15 @@
 #reports .result-actions small { overflow-wrap: anywhere; }
 #reports .result-actions a { color: var(--accent); }
 #test-panel .library-tools { margin: 14px 0; }
+#retest-dialog { width: min(1040px, 95vw); max-height: 90vh; overflow: auto; }
+#retest-dialog article { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 5px; overflow-wrap:anywhere; }
+#retest-dialog article > strong { color: var(--accent); }
+#retest-dialog article label { margin: 5px 0; }
+#retest-dialog article > .bar { flex-wrap: wrap; align-items: end; }
+#retest-dialog .analysis-tools label { display: inline-flex; align-items: center; gap: 4px; }
+#retest-dialog .analysis-tools input[type="checkbox"] { min-height: 0; width: auto; height: auto; }
+#retest-dialog footer { position: sticky; bottom: -16px; z-index: 2; width: 100%; padding: 10px 0; background: var(--paper); border-top: 1px solid var(--line); }
+#retest-dialog .error { color: var(--danger, #a23f28); }
 #test-search { flex: 2 1 220px; min-width: 0; }
 #test-panel #test-mode { flex: 0 1 110px; }
 #test-date { width: 136px; }

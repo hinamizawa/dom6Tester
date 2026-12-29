@@ -2,6 +2,14 @@
 const test=require("node:test"), assert=require("node:assert/strict");
 global.CombatMetrics=require("../dom6arena/desktop_web/combat-metrics.js");
 const M=require("../dom6arena/desktop_web/metrics.js");
+test("field and fort comparisons preserve all metrics in either order",()=>{
+  const field={total:0}, relief={total:2,fort:1}, storm={total:2,fort:0,captured:0};
+  assert.deepEqual(M.comparisonRows([field,relief,storm]),[
+    ["total",0,2,2],["fort","—",1,0],["captured","—","—",0]]);
+  assert.deepEqual(M.comparisonRows([storm,relief,field]).at(-1),["captured",0,"—","—"]);
+  assert.match(M.landLabel({control:"attacker",province_owner:67,fort_battle:storm},{67:"Ind"}),/城外控制/);
+  assert.match(M.controlText({attacker:1},1,storm),/进攻方控制城外/);
+});
 test("unscored warnings and contradictory winners never enter tracking",()=>{
   const valid={game:"a",winner:14,player:14,enemy:12,seed:0,warnings:["note"]};
   const rows=[valid,{...valid,seed:2},{...valid,seed:2,winner:12},{...valid,seed:undefined},

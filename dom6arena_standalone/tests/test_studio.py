@@ -196,6 +196,8 @@ class PlanTests(unittest.TestCase):
     @patch.object(worlds, "inspect", return_value={"player": {}, "enemy": {}})
     def test_capture_fork_no_change_new_version_and_isolated_batch(self, _inspect):
         self.prepare()
+        self.settings["world_options"] = dict(source="enemy", thrones=False)
+        self.settings["player"]["picks"] = [dict(kind="custom", groups=[dict(type=1)])]
         self.row["deployment"] = dict(self.row)
         self.write_manifest()
         before = backup.inventory(self.job)
@@ -219,6 +221,9 @@ class PlanTests(unittest.TestCase):
         batch.mkdir()
         worlds.stage(batch, req)
         self.assertFalse(req["use_orders"])
+        self.assertEqual(req["world_options"], self.settings["world_options"])
+        self.assertTrue(req["player"]["has_custom"])
+        self.assertEqual(req["player"]["picks"], [])
         self.assertFalse(list(batch.rglob("*.trn")))
         self.assertTrue((batch / "mods" / "Base" / "base.dm").is_file())
         self.assertFalse(list(batch.rglob("*.2H")))
@@ -339,6 +344,19 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(cmd["tail"], new[-181:])
         self.assertEqual(cmd["squads"], [9])
         self.assertEqual(savecrc.fix(raw), raw)
+
+    def test_temporary_view_uses_muted_viewer_command(self):
+        self.prepare()
+        with patch.object(backend.config, "CONFIG_PATH", self.root / "missing.json"), \
+             patch.object(studio, "_view_turn", return_value=self.game), \
+             patch.object(studio.subprocess, "Popen") as launch, \
+             patch.object(studio.threading, "Thread") as worker:
+            studio._launch(unittest.mock.Mock(), self.output, Path("installed.exe"),
+                           dict(op="view", libraryId="synthetic"))
+            worker.call_args.kwargs["target"]()
+            args = launch.call_args.args[0]
+            self.assertIn("--nosound", args)
+            self.assertEqual(args[-1], self.game)
 
     def test_archived_view_recreates_one_verified_turn_and_no_campaign_orders(self):
         self.prepare()

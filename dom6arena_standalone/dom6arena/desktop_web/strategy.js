@@ -184,7 +184,7 @@ const Strategy = (() => {
       return {...pick, excluded:[...excluded]};
     });
   }
-  return {identity, sameGod, orderLabel, orderGroupLabel, groups, roles, roleText, circles, totals, projected, refreshGear, refreshAdjustments, reconcile, refreshedPicks};
+  return {names, identity, sameGod, orderLabel, orderGroupLabel, groups, roles, roleText, circles, totals, projected, refreshGear, refreshAdjustments, reconcile, refreshedPicks};
 })();
 
 if (typeof module !== "undefined") module.exports = Strategy;

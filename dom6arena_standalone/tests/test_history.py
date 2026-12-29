@@ -107,6 +107,30 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(len(catalog["warnings"]), 1)
         self.assertFalse(history.describe(self.job)["rows"])
 
+    def test_open_save_mutes_by_default_and_only_honors_local_opt_out(self):
+        prefs = self.base / "arena_config.json"
+        engine = self.base / "Installed Game" / "Dominions6.exe"
+        self.settings["mute_game_windows"] = False
+        self.write()
+
+        def launch(args, *, cwd, env, **kwargs):
+            self.assertEqual((args[0], args[-1]), (str(engine), self.game))
+            self.assertEqual(env["DOM6_CONF"], str(cwd.parent))
+            self.assertTrue(cwd.parent.name.startswith("viewer-"))
+            (cwd / "log.txt").write_text(f"playturn: {self.game}")
+            return SimpleNamespace(poll=lambda: None)
+
+        with patch.object(desktop_backend.config, "CONFIG_PATH", prefs), \
+             patch.object(desktop_backend.subprocess, "Popen", side_effect=launch) as child:
+            for data, muted in ((None, True), ("{}", True), ("bad", True), ("[]", True),
+                                ('{"mute_game_windows": false}', False),
+                                ('{"mute_game_windows": true}', True)):
+                with self.subTest(data=data):
+                    if data is not None:
+                        prefs.write_text(data, encoding="utf-8-sig")
+                    desktop_backend.open_save(self.job, self.game, engine)
+                    self.assertEqual(child.call_args.args[0].count("--nosound"), int(muted))
+
     def test_report_only_never_claims_playable(self):
         self.row["retained"] = False
         self.write()

@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import struct
 
-from . import arena_build, battlefield, gamedata, research, trn_parse
+from . import arena_build, battlefield, fort_walls, gamedata, research, trn_parse
 from .moddata import _first_int, _quotes_open, _string, _strip_comment
 
 
@@ -146,11 +146,9 @@ def scout_summary(report, text):
 
 
 def independent_context(raw, provinces, anchors, locations):
-    """Add opening conditions only to visible, potentially independent reports."""
+    """Return campaign settings, annotating only visible independent reports."""
     targets = {int(k): p for k, p in provinces.items()
                if not p.get("hidden") and not p.get("owner") and p.get("scout_report")}
-    if not targets:
-        return
     settings = {}
     start = research.settings_offset(raw)
     if start is not None and start + 33 <= len(raw):
@@ -171,6 +169,7 @@ def independent_context(raw, provinces, anchors, locations):
             if points in (0, 1, 2, 3):
                 ctx["vp"] = points
             ctx["sites"] = [s for s in sites if s not in (0, 65535)]
+    return settings
 
 
 def attach(provinces, locations, participants, metadata):
@@ -224,6 +223,7 @@ def site_data():
 
 def annotate(snapshot, provinces, locations, anchors, ids, installed, raw, current):
     own = snapshot["nation"]
+    fort_walls.annotate_effects(raw, provinces)
     standing = defaultdict(Counter)
     for unit in current:
         if unit["nation"] == own and struct.unpack_from("<i", raw, unit["pos"] + 85)[0] <= 0:
@@ -246,7 +246,9 @@ def annotate(snapshot, provinces, locations, anchors, ids, installed, raw, curre
             p["besieged"] = True
         if int(key) in standing:
             p["own_types"] = standing[int(key)].most_common(2)
-    independent_context(raw, provinces, anchors, locations)
+    settings = independent_context(raw, provinces, anchors, locations)
+    if "geography" in snapshot:
+        snapshot["geography"]["settings"] = settings
     base = site_data()
     changes = site_overrides(installed, base)
     metadata = base | changes

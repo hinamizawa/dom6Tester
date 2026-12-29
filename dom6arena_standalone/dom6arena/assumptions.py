@@ -246,7 +246,12 @@ def finalize(save: Path, result: dict, *, warn=None):
     if values is None:
         return
     mages = {}
+    custom = result.get("custom", {}).get("enemy", {})
+    origins = result.get("origins", {}).get("enemy", {})
     for uid in leaders:
+        source, _ = origins.get(uid, (None, None))
+        if custom.get(source, {}).get("explicit_gems"):
+            continue
         record = build._find_com(raw, base, stride, count, uid)
         if not record or struct.unpack_from('<H', raw, base + (uid - 1) * stride + 64)[0] != nation:
             message = f'未能核对敌方指挥官 {uid}, 保留原有宝石'

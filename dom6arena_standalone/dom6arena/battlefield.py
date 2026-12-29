@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import struct
 
-from . import battlelog, desktop_map, gamedata, scenario, trn_parse
+from . import battlelog, desktop_map, fort_walls, gamedata, scenario, trn_parse
 
 # Signed scales follow the game's left-to-right order. The keys name the
 # positive poles. Dominion is relative to the selected sides, not the attacker:
@@ -179,7 +179,7 @@ def _terrain(raw, body, anchor):
     return None
 
 
-def current_land(raw, province, spans, anchor=None, *, locations=None):
+def current_land(raw, province, spans, anchor=None, *, locations=None, neighbors=None):
     """Use one uniquely anchored observation. Do not enrich ambiguous records."""
     records, originals = {}, {}
     for body, name, offset in _current_records(raw, province, spans, anchor, originals):
@@ -191,6 +191,11 @@ def current_land(raw, province, spans, anchor=None, *, locations=None):
     body, (name, owner, offset) = next(iter(records.items()))
     if offset is not None:
         mask, = struct.unpack_from("<Q", raw, offset)
+        # The 16 adjacent IDs follow the two terrain words and coordinates.
+        # Keep this geography independent of the observer's field intelligence.
+        if neighbors is not None and offset + 52 <= len(raw) and not (mask | anchor.mask) & desktop_map.CAVE_WALL:
+            ids = struct.unpack_from("<16H", raw, offset + 20)
+            neighbors[province] = ids[:ids.index(0)] if 0 in ids else ids
         if (anchor.mask | mask) & (desktop_map.UNKNOWN | desktop_map.CAVE_WALL):
             return dict(hidden=True, owner=None, terrain=None, field=None)
     record = dict(name=name, owner=owner if owner not in (0, 65535) else None,
@@ -216,6 +221,7 @@ def current_land(raw, province, spans, anchor=None, *, locations=None):
             holder, = struct.unpack_from("<H", raw, body + 36)
             record["fort"] = dict(id=fort, frame=frame, name=label,
                                   owner=holder if holder and holder in gamedata.nations() else None)
+            fort_walls.observe(raw, body, offset, province, record)
     return record
 
 

@@ -70,3 +70,31 @@ body:has(.map-area.expanded) { overflow: hidden; }
   background: conic-gradient(from 145deg at 48% 20%,#796454 0deg 35deg,#f3dbaf 36deg 81deg,transparent 82deg) 0 0 / 13px 14px; }
 .map-swatch[data-terrain=swamp], .map-swatch[data-terrain=sea], .map-swatch[data-terrain=deep] {
   background-image: radial-gradient(ellipse at 55% 35%, #d9eeb885 12%, transparent 37%); background-size: 11px 6px; }
+
+.siege-dialog { width: min(740px,95vw); max-height: 92vh; line-height: 1.6; font-size: 14px; overflow-wrap: anywhere; }
+.siege-dialog h2 { margin: 0 auto 0 0; font-size: 21px; }
+.siege-dialog .bar { margin-bottom: 7px; }
+.siege-dialog label { display: block; font-weight: 550; }
+.siege-dialog input[type=checkbox] { min-height: 0; vertical-align: middle; accent-color: var(--accent); }
+.siege-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 9px 14px; margin: 14px 0 8px; }
+.siege-grid input { display: block; margin: 2px 0; width: 100%; min-width: 0; font-size: 17px; font-variant-numeric: tabular-nums; }
+.siege-dialog small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
+.siege-output { padding: 10px 14px; margin-block: 12px; border-left: 4px solid var(--gold);
+  background: color-mix(in srgb, var(--accent) 8%, transparent); font-variant-numeric: tabular-nums; }
+.siege-output strong { font-size: 18px; color: var(--accent); }
+.siege-output button { margin-top: 6px; }
+.siege-options { display: flex; gap: 6px; flex-wrap: wrap; }
+.siege-dialog button { padding: 4px 9px; font-size: 13px; min-height: 28px; }
+.siege-dialog p { margin-block: 8px; }
+.siege-dialog > p { font-weight: 650; color: var(--accent); }
+.siege-dialog details { margin-top: 9px; border-top: 1px solid var(--line); padding-top: 6px; }
+.siege-dialog summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.siege-scroll { overflow: auto; max-height: 36vh; }
+.siege-dialog table { width: 100%; min-width: 440px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.siege-dialog th, .siege-dialog td { text-align: right; padding: 4px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.siege-dialog th:first-child, .siege-dialog td:first-child { text-align: left; white-space: normal; }
+.siege-dialog th { position: sticky; top: 0; background: var(--paper); }
+@media (max-width: 530px) {
+  .siege-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .siege-dialog { padding: 12px; }
+}

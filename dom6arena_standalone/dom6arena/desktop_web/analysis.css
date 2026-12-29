@@ -31,6 +31,15 @@
 .analysis-tools input, .analysis-tools select { max-width: 100%; min-width: 0; }
 .analysis-tools input[type="search"] { flex: 1 1 190px; }
 .analysis-tools input[type="number"] { width: 100px; }
+.order-overlay { display: block; width: 100%; max-height: 290px; border-radius: 6px; background: #213c34; }
+.order-diff .analysis-scroll { max-height: 34vh; }
+.order-diff .analysis-scroll td:first-child { min-width: 125px; }
+.order-diff .analysis-scroll td:nth-child(2) { min-width: 95px; }
+.order-diff .analysis-scroll td:nth-child(n+3) { width: 32%; min-width: 140px; }
+.order-diff .analysis-scroll tr.changed td:nth-child(2) { font-weight: 700; color: var(--accent); }
+.order-diff .analysis-scroll tr.changed td:last-child { box-shadow: inset 3px 0 #c59847; }
+.order-diff .analysis-scroll tr.added td:last-child { box-shadow: inset 3px 0 #47916f; }
+.order-diff .analysis-scroll tr.removed td:nth-child(3) { box-shadow: inset 3px 0 #b75736; }
 #analysis-content h3, #combat-details h3 { margin-top: 13px; color: var(--accent); }
 .analysis-alert { color: #913d25; }
 #run-times { max-height: 13em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

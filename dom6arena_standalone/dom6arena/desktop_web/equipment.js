@@ -4,7 +4,7 @@
 function battleScript(script, turn) {
   if (!script) return element("small", "施法脚本未知");
   const details = element("details"), list = element("ol");
-  const source = {orders: "本回合命令 .2h", turn: "回合文件 .trn", report: "战报记录"}[script.source];
+  const source = {orders: "本回合命令 .2h", turn: "回合文件 .trn", report: "战报记录", custom: "自建军"}[script.source];
   const count = script.slots.filter(slot => slot.id != null).length;
   details.className = "battle-script";
   details.append(element("summary", `施法脚本 · 指定 ${count}/5 · T${turn} ${source}`));

@@ -75,18 +75,24 @@ class WebIntegrationTests(unittest.TestCase):
             with patch.object(web.config, "CONFIG_PATH", path):
                 for wrap in ("repeat", "single", "map"):
                     path.write_text(json.dumps(dict(web_defaults=dict(map_wrap=wrap, model_density=4,
-                        research_view="queue", campaign_home=False, nation_borders=False, engine="private"))))
+                        research_view="queue", campaign_home=False, nation_borders=False, siege_deadline=4,
+                        storm_retreat="none", engine="private"))))
                     defaults = web.web_defaults()
                     self.assertEqual(defaults["map_wrap"], wrap)
                     self.assertEqual(defaults["model_density"], 4)
                     self.assertEqual(defaults["research_view"], "queue")
                     self.assertFalse(defaults["campaign_home"])
                     self.assertFalse(defaults["nation_borders"])
+                    self.assertEqual(defaults["siege_deadline"], 4)
+                    self.assertEqual(defaults["storm_retreat"], "none")
                     self.assertNotIn("engine", defaults)
-                path.write_text(json.dumps(dict(web_defaults=dict(map_wrap="x", model_density=0, research_view="x"))))
+                path.write_text(json.dumps(dict(web_defaults=dict(map_wrap="x", model_density=0, research_view="x",
+                                                                 storm_retreat="unknown"))))
                 defaults = web.web_defaults()
                 self.assertTrue(defaults["campaign_home"])
                 self.assertTrue(defaults["nation_borders"])
+                self.assertNotIn("siege_deadline", defaults)
+                self.assertNotIn("storm_retreat", defaults)
                 self.assertFalse({"map_wrap", "model_density", "research_view"}.intersection(defaults))
 
     def test_cli_and_module_share_entry_point(self):

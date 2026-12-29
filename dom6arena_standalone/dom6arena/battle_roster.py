@@ -72,7 +72,12 @@ def _source_reference(side, read_turn, primary, orders):
             continue
         province = pick['province']
         ids = None
-        if pick['kind'] == 'battle':
+        if pick['kind'] == 'custom':
+            for group in pick["groups"]:
+                types[group["type"]] += group.get("count", 1)
+                if group["commander"]:
+                    leaders[group["type"]] += group.get("count", 1)
+        elif pick['kind'] == 'battle':
             _, report = arena_build._selected_report(raw, pick)
             phase = 'end' if pick.get('phase') == 'after' else 'start'
             types.update(report[phase][nation])

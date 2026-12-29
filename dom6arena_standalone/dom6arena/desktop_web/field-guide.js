@@ -147,6 +147,27 @@ window.FieldGuide = (() => {
     panel.append(table,element("small","仅比较上述栏位. — 表示无表值. 其他能力请核对原版资料栏位."));
   }
 
+  function siegeDetails(panel, row) {
+    if (!row.siege) {
+      panel.append(element("small","图鉴资料不全, 无法估算单体破墙力和修墙力."));
+      return;
+    }
+    const table = node("table","guide-compare"), head = element("tr");
+    for (const label of ["单体围城能力","每回合","基础 + 加成"]) head.append(element("th",label));
+    table.append(head);
+    const points = n => (n / 10).toFixed(1);
+    for (const [label,total,bonus] of [
+      ["破墙力 · Siege Strength",row.siege.attack10,10 * (row.siegebonus || 0)],
+      ["修墙力 · Siege Defense",row.siege.repair10,5 * (row.castledef || 0)]
+    ]) {
+      const line = element("tr");
+      line.append(element("th",label),element("td",points(total)),
+        element("td",points(total-bonus) + (bonus < 0 ? " − " : " + ") + points(Math.abs(bonus))));
+      table.append(line);
+    }
+    panel.append(table,element("small","按原版单体估算. 基础值含飞行和修墙特性, 加成来自破城和守城专长. 坐骑另计, 未计装备、经验和伤势."));
+  }
+
   function detail(tables, kind, row, panel) {
     panel.replaceChildren();
     const headline = node("h3","bar");
@@ -171,6 +192,7 @@ window.FieldGuide = (() => {
       stats.append(term,element("dd",value));
     }
     if (kind === "unit") {
+      siegeDetails(panel,row);
       let cost = 0, complete = !!row.rcost;
       for (const [key,value] of Object.entries(row)) {
         const field = /^wpn\d+$/.test(key) ? "weapon" : /^armor\d+$/.test(key) ? "armor" : null;

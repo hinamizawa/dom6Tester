@@ -124,10 +124,12 @@ globalThis.TurnIntel = (() => {
     if (details.hidden) return;
     const p = info.provinces[province] ?? {}, report = p.scout_report, list = sites.get(province) ?? [];
     heading.textContent = ["省 " + province + " · " + nationLabel(info.nation) + " 视角",
-      p.capital && "原首都", p.throne && "王座", p.fort?.name, report?.besieging && "侦察发现围城部队", report && "侦察原文",
+      p.capital && "原首都", p.throne && "王座", p.fort?.name, p.fort && globalThis.Siege?.wallLabel(p.fort),
+      report?.besieging && "侦察发现围城部队", report && "侦察原文",
       list.length && (list.length + " 条地点记录")].filter(Boolean).join(" · ");
     body.replaceChildren(element("small", "T" + info.turn + " · " + info.filename + " · " + info.turn_hash.slice(0, 10)));
     tooltip(body, p, province, true);
+    if (p.fort) body.append(button("计算破墙与修复", () => Siege.open()));
     for (const {site, name, label, mod, reports, turns, occurrence} of list) {
       const line = element("div");
       const open = mod ? element("strong", name) : button(name, () => globalThis.FieldGuide?.open("site", site));
@@ -167,7 +169,8 @@ globalThis.TurnIntel = (() => {
       p.capital && ("原首都 · " + owner(p.capital.nation) + " · 原名 " + p.capital.original),
       throne && ("王座 " + (throne.name ?? "#" + throne.id) + " · " + (throne.level ?? "?") +
         " 级 · " + (throne.claimant === 0 ? "未宣称" : "宣称者 " + owner(throne.claimant))),
-      fort && (fort.name + " · 野外 " + owner(p.owner) + " · 城内 " + owner(fort.owner) + (p.besieged ? " · 被围" : ""))
+      fort && (fort.name + " · 野外 " + owner(p.owner) + " · 城内 " + owner(fort.owner) + (p.besieged ? " · 被围" : "")),
+      fort && globalThis.Siege?.wallLabel(fort)
     ].filter(Boolean);
   }
 
