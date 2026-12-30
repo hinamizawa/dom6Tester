@@ -5,7 +5,7 @@ from collections import Counter
 import struct
 
 # Adapted from TerwalEast/dom6tester fad66b7b with local identity and warning checks.
-from . import battlefield, desktop_map, research, savecrc, world_effects as effects
+from . import battlefield, desktop_map, research, savecrc, trn_parse, world_effects as effects
 from . import arena_build as build
 
 
@@ -105,7 +105,10 @@ def _land(raw, province, anchor):
     # A preceding zero can resemble the start of a low-numbered province.
     # Use the end tag of the previous province, both names and the coordinates.
     results = {}
-    for body, name, original in battlefield._records(raw, province, ()):
+    # A preparation battle can embed a second copy of the reserve with
+    # identical coordinates. Never read or modify its historical site slots.
+    spans = trn_parse.vcr_ranges(raw)
+    for body, name, original in battlefield._records(raw, province, spans):
         header = body - len(name) - len(original) - 6
         if province > 1 and raw[header-2:header] != b"\x1a\x02":
             continue
@@ -117,7 +120,8 @@ def _land(raw, province, anchor):
     if len(results) != 1:
         raise ValueError(f"无法核对竞技场省份 #{province} 的王座位置")
     body, offset = next(iter(results.items()))
-    end = raw.find(b"\x1a\x02" + struct.pack("<I", province+1), offset+185, offset+4096)
+    stop = min((start for start, _ in spans if start > body), default=len(raw))
+    end = raw.find(b"\x1a\x02" + struct.pack("<I", province+1), offset+185, min(stop, offset+4096))
     if end < 0 or raw[end-7:end-2] != b"\xff\xff\x00\x00\xff":
         raise ValueError(f"无法核对竞技场省份 #{province} 的魔法地点记录")
     return body, offset, end - 7

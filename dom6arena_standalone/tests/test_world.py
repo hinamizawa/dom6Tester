@@ -28,6 +28,42 @@ def record(n):
 
 
 class WorldTests(unittest.TestCase):
+    def test_throne_reserve_excludes_preparation_replay(self):
+        from dom6arena.trn_parse import BCD_HEAD, VCR_MAGIC
+
+        anchor = SimpleNamespace(coordinates=b"\x07\x02\xb4\x00", mask=0)
+        header = struct.pack("<I", 1) + b"\x0eO\x0dO"
+        body = bytearray(320)
+        body[54:56] = b"\x63\x01"
+        body[98:102] = anchor.coordinates
+        end = b"\xff\xff\x00\x00\xff\x00\x00\x1a\x02" + struct.pack("<I", 2)
+        current = header + body + end
+        replay = VCR_MAGIC + bytes(64) + current + BCD_HEAD
+        raw = bytearray(current + replay)
+        self.assertEqual(field._land(raw, 1, anchor), (len(header), len(header)+82, len(current)-len(end)))
+        field._thrones(raw, [(1, 79, [(0, 1332)], False)], {1: anchor})
+        self.assertEqual(struct.unpack_from("<H", raw, len(header))[0], 1332)
+        self.assertTrue(raw.endswith(replay))
+        for invalid in (replay, current + current, header + body + replay):
+            with self.assertRaises(ValueError):
+                field._land(invalid, 1, anchor)
+
+    def test_hall_incomplete_does_not_erase_validated_companies_and_globals(self):
+        command = SimpleNamespace(raw=bytes(70), observer=67)
+        companies = [{"slot": 0}]
+        entries = [effects.GLOBAL.unpack(spell(10, 1339, 22))]
+        with patch.object(effects, "command_tables", return_value=(companies, entries, 0, 16)):
+            for offset in (None, 0):
+                # Either no recognized settings or two repeated hero IDs.
+                command.raw = bytearray(70)
+                command.raw[11] = command.raw[16] = 2
+                with patch.object(intel.research, "settings_offset", return_value=offset):
+                    mercs, spells, board, capacity = intel._commands(command, 70)
+                self.assertEqual(mercs, companies)
+                self.assertEqual([s["spell"] for s in spells], [1339])
+                self.assertIsNone(spells[0]["strength"])
+                self.assertEqual((board, capacity), ((), None))
+
     def test_table_must_end_at_units(self):
         buf = bytes(40) + b"\x1a\x02" + effects.END + record(0) + record(67) + effects.END
         self.assertEqual(list(_nations(buf, len(buf)-4)), [67])

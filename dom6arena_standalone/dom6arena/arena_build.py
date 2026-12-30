@@ -262,7 +262,7 @@ def _opening_design(raw: bytes, report: dict, nation: int):
 _REPLAY_KINGDOM = re.compile(rb'\xac\x0b(?:..\x00\x00\x02\x31|\xff{4})', re.DOTALL)
 
 
-def _army_design(raw, nation, side, selected, read_turn):
+def _army_design(raw, nation, side, selected, read_turn, *, origins=None):
     """Resolve one design for the actual retained sources of a simulated nation."""
     picks = side.get('_battle_report_picks') or []
     if selected and not side.get('_pretender'):
@@ -283,12 +283,16 @@ def _army_design(raw, nation, side, selected, read_turn):
             if rec and rec['god']:
                 turn, = struct.unpack_from('<I', source, 14)
                 owner = struct.unpack_from('<I', source, 26)[0] if binary_records.national(source) else None
-                choices.append(((i in gods, turn, not opening, owner == nation), data, rec))
+                choices.append(((i in gods, turn, not opening, owner == nation), data, rec, source, pick))
         if choices:
-            rank, data, rec = max(choices, key=lambda choice: choice[0])
-            if any(buf[d['pos']:d['end']] != data[rec['pos']:rec['end']] for _, buf, d in choices):
+            rank, data, rec, source, pick = max(choices, key=lambda choice: choice[0])
+            if origins is not None:
+                origins[nation] = (source, pick)
+            if any(buf[d['pos']:d['end']] != data[rec['pos']:rec['end']] for _, buf, d, _, _ in choices):
                 notice(f'国家 {nation} 的来源设计或神明状态不同, 按出战神明、回合和当前记录的优先顺序采用第 {rank[1]} 回合的设计.')
             return data, rec
+    if origins is not None:
+        origins[nation] = (raw, None)
     return raw, _design_for_or_none(raw, nation)
 
 
@@ -5007,7 +5011,9 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     src_specs = _army_unitspecs(units_raw, src_units, h2_raw)
     # A national file may identify a company or a replay without a readable
     # design for its owner. Keep the army and flag the arena's fallback.
-    src_design, src_rec = _army_design(src_raw, source_nation, player_cfg, selected_player, read_turn)
+    origins = {}
+    src_design, src_rec = _army_design(src_raw, source_nation, player_cfg, selected_player, read_turn,
+                                      origins=origins)
     if src_rec is None:
         notice(f'未能读取国家 {source_nation} 的神明设计和祝福, 保留测试局默认设计.')
     src_name = src_rec['god'] if src_rec else ''
@@ -5209,7 +5215,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     raw = bytearray(ft.read_bytes())
     # ---- transplant the player's pretender; give the enemy its bless -----
     enemy_design, enemy_rec = ((enemy_raw, None) if enemy_cfg.get('_independent') else
-                               _army_design(enemy_raw, enemy_nation.id, enemy_selection, selected_enemy, read_turn))
+                               _army_design(enemy_raw, enemy_nation.id, enemy_selection, selected_enemy, read_turn,
+                                            origins=origins))
     if enemy_rec and not all(v < BLESS_COUNT for v in enemy_rec['vals']):
         # Some saves store an extra array before the pretender name, which the
         # record walk cannot tell apart from the bless array; such a record
@@ -6611,12 +6618,19 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     bound_turns = {gamedata.nations()[nation].file_name_base + '.trn': {nation: scripts}
                    for nation, scripts in bound_scripts.items() if scripts}
 
+    from . import divine_spells
+    divine = {}
+    for nation, (source, pick) in origins.items():
+        if choice := divine_spells.source(source, nation, pick, warn):
+            divine[own_nation if nation == source_nation else nation] = choice
+
     def _patch_turn_files(*, prepared=True) -> None:
         """Re-apply designs, individual unit state and personal spell scripts."""
         generated.require_save(save)
         world = save / 'ftherlnd'
         data = world.read_bytes()
         buf = _transplant(bytearray(data))
+        divine_spells.install(buf, divine, warn)
         design_changed = bytes(buf) != data
         revived = 0
         for arena_nation in god_types:
@@ -6644,6 +6658,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         for trn in sorted(save.glob('*.trn')):
             data = trn.read_bytes()
             buf = _transplant(bytearray(data))
+            divine_spells.install(buf, divine, warn)
             for arena_nation, chosen in god_types.items():
                 changed = _retag_trn_god(buf, chosen, arena_nation) if chosen else 0
                 if changed:
@@ -6692,6 +6707,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
         'source_nation': source_nation,
         'participants': selections,
         'bound_scripts': bound_scripts,
+        'divine_spells': divine,
         'staged_rosters': staged_rosters,
         'warnings': warnings,
         'expected_units': expected_units,
@@ -6944,6 +6960,10 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         generated.mark(save)
         result['synthetic_orders'] = prebattle_orders.for_host(save, *nations, warn=warn)
         battle_scripts.verify_prepared(save, plans, warn=warn)
+        if result.get('divine_spells'):
+            from . import divine_spells
+            for turn in save.glob('*.trn'):
+                divine_spells.verify_turn(turn.read_bytes(), result['divine_spells'], warn)
         unit_state.verify_prepared(save, result.get('expected_units'), result.get('participants', {}), warn=warn)
         # The Web worker records the actual research and any differences.
         if profiles and not staged:

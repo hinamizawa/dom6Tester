@@ -99,6 +99,20 @@ class IntelligenceTests(unittest.TestCase):
         self.assertIsNone(research.difficulty(prefix))
         self.assertEqual(desktop_map._populations("#setland 6\n#population 1358"), {6: 1350})
 
+    def test_alternate_settings_flag_keeps_map_and_research_values(self):
+        prefix = bytes(38) + b"gameO"
+        fields = bytearray(33)
+        fields[:13] = bytes.fromhex("00 02 31 00 00 02 01 01 04 37 02 01 02")
+        fields[31] = 2
+        raw = prefix + fields
+        self.assertEqual(research.difficulty(raw), 2)
+        self.assertEqual(turn_intel.independent_context(raw, {}, {}, {}), {"era": 2, "strength": 4})
+        self.assertIsNone(research.settings_offset(raw[:-1]))
+        for index, value in ((7, 2), (8, 26), (9, 0), (10, 7), (12, 5), (31, 4)):
+            changed = fields.copy()
+            changed[index] = value
+            self.assertIsNone(research.settings_offset(prefix + changed))
+
     def test_fort_landmark_and_throne_ownership_are_independent(self):
         data = bytearray(land(88))
         struct.pack_into("<H", data, 12 + 36, 67)

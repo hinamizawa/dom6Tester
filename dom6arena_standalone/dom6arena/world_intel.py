@@ -110,14 +110,23 @@ def _commands(records, stop):
         globals_.append(dict(slot=slot, uid=uid, effect=effect, spell=spell, nation=nation,
                              origin=origin if origin > 0 else None,
                              strength=strength if nation == records.observer else None))
-    pos = end + 4
+    # Only the trailing Hall of Fame relies on the settings header. A bad
+    # count must not erase independently validated companies and globals.
+    try:
+        heroes, capacity = _heroes(raw, end + 4, stop)
+    except _INVALID:
+        heroes, capacity = (), None
+    return mercs, globals_, heroes, capacity
+
+
+def _heroes(raw, pos, stop):
     settings = research.settings_offset(raw)
     _check(settings is not None)
     count, capacity = raw[settings + 11], raw[settings + 16]
     _check(count <= capacity <= 50 and pos + 4 * capacity <= stop)
     heroes = struct.unpack_from(f"<{count}i", raw, pos)
     _check(len(set(heroes)) == count)
-    return mercs, globals_, heroes, capacity
+    return heroes, capacity
 
 
 def _portrait(records, com, limit, items):
@@ -200,6 +209,8 @@ def _current(records, info, *, archive=False):
             warnings.append("无法确认物品计数或外交表")
     try:
         mercs, globals_, board, capacity = _commands(records, stop)
+        if capacity is None:
+            warnings.append("英雄榜记录不完整")
     except _INVALID:
         mercs, globals_, board, capacity = [], [], [], None
         warnings.append("佣兵、结界和英雄榜记录不完整")

@@ -44,6 +44,14 @@ def settings_offset(raw):
     # Fixed settings header in the supported build. Unknown layouts are
     # intentionally left for the difficulty selector in the comparison view.
     start = raw.find(b"\x00\x02\x31\x00\x00\x02\x01\x00", end+1, end+128)
+    if start < 0:
+        # A second 641 layout has a set flag before independent strength.
+        # Require the observed neighboring bytes and a complete era field.
+        start = raw.find(b"\x00\x02\x31\x00\x00\x02\x01\x01", end+1, end+128)
+        if (start < 0 or start + 33 > len(raw) or raw[start+8] > 25
+                or raw[start+9:start+11] != b"\x37\x02"
+                or struct.unpack_from("<H", raw, start+31)[0] not in (1, 2, 3)):
+            return None
     if start < 0 or start+13 >= len(raw) or raw[start+12] > 4:
         return None
     return start
@@ -188,43 +196,50 @@ def find_turn_research(raw: bytes) -> ResearchRecord:
     return candidates[0]
 
 
-def _replay_table(raw: bytes, pos: int, limit: int) -> dict[int, tuple]:
+def _replay_table(raw: bytes, pos: int, limit: int) -> dict[int, ResearchRecord]:
     """A v4 replay carries a single ordered table, including special nations 0–4."""
-    levels = {}
+    records = {}
     previous = -1
     while pos + 4 <= limit:
         nation, = struct.unpack_from("<i", raw, pos)
         if nation == -1:
-            return levels
+            return records
         if not previous < nation < 500 or (previous < 4 and nation != previous + 1):
             break
         record = _read_record(raw, pos, limit)
         if record is None:
             break
         if nation >= 5:
-            levels[nation] = (record.levels, record.points, record.queue)
+            records[nation] = record
         pos, previous = record.end, nation
     return {}
+
+
+def replay_records(raw, start, end, owner):
+    """Read one complete, unambiguous research table inside this battle only."""
+    header = start + len(trn_parse.VCR_MAGIC)
+    if (not 0 <= start < end <= len(raw) or not raw.startswith(trn_parse.VCR_MAGIC, start)
+            or header + 16 > end or struct.unpack_from("<I", raw, header)[0] != 4
+            or raw.find(trn_parse.VCR_MAGIC, header, end) >= 0):
+        return {}
+    table = {}
+    pos = raw.find(REPLAY_TABLE_START, header, end)
+    while pos >= 0:
+        candidate = _replay_table(raw, pos + 4, end)
+        if owner in candidate:
+            if table:
+                return {}
+            table = candidate
+        pos = raw.find(REPLAY_TABLE_START, pos + 1, end)
+    return table
 
 
 def _replay_snapshots(raw: bytes, owner: int):
     """Only inspect complete, unambiguous tables within a validated .trn."""
     for number, (start, end) in enumerate(trn_parse.vcr_ranges(raw), 1):
         header = start + len(trn_parse.VCR_MAGIC)
-        if header + 16 > end or struct.unpack_from("<I", raw, header)[0] != 4:
-            continue
-        if raw.find(trn_parse.VCR_MAGIC, header, end) >= 0:
-            continue
-        table = None
-        pos = raw.find(REPLAY_TABLE_START, header, end)
-        while pos >= 0:
-            candidate = _replay_table(raw, pos + 4, end)
-            if owner in candidate:
-                if table is not None:
-                    table = None
-                    break
-                table = candidate
-            pos = raw.find(REPLAY_TABLE_START, pos + 1, end)
+        table = {n: (r.levels, r.points, r.queue)
+                 for n, r in replay_records(raw, start, end, owner).items()}
         if table:
             # Match battle_reports' fallback for follow-up battles.
             province, = struct.unpack_from("<I", raw, header + 4)

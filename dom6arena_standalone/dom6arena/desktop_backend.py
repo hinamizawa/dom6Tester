@@ -616,7 +616,7 @@ def _target_reports(raw, log, province, attacker, defender, moved, fort=None):
 def read_result(save, log, attacker, defender, province, moved, leader_count, detail_path=None,
                 *, pd=None, pd_only=False, dominion=None, conditions=None, enemy_defense=None, plans=None, forced_troops=(),
                 expected_units=None, commanders=None, battle_rosters=None, actors=None, identity=None, journal=None,
-                terrain=None, staging_nation=None, fort=None, world_check=None):
+                terrain=None, staging_nation=None, fort=None, world_check=None, divine=None):
     reports = []
     fields = {}
     anchor = battlefield.arena_anchor(save, province)
@@ -659,6 +659,9 @@ def read_result(save, log, attacker, defender, province, moved, leader_count, de
             if viewer not in (attacker, defender) or viewer in views:
                 raise TrialError("result", "必须从攻守双方各核实一份战斗回放")
             views[viewer] = report
+            if divine:
+                from . import divine_spells
+                divine_spells.verify_replay(raw, report, viewer, divine, warn)
             if world_check:
                 from . import field_effects
                 try:
@@ -1022,6 +1025,7 @@ def worker(job, attempt):
                                   dominion=field["dominion"], conditions=field.get("conditions"),
                                   terrain=request["terrain"],
                                   expected_units=prepared.get("expected_units"),
+                                  divine=prepared.get("divine_spells"),
                                   battle_rosters=prepared["battle_rosters"],
                                   commanders=prepared.get("bound_scripts"),
                                   pd_only=values[other].get("pd_only", False) or prepared.get("filtered_garrison", False),

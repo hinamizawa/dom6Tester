@@ -19,10 +19,13 @@ PLAN = re.compile("P[0-9a-f]{16}")
 
 
 def metadata(prepared, result, field):
-    return dict(game=result["game"], mode="prebattle", turn=result["turn"],
+    meta = dict(game=result["game"], mode="prebattle", turn=result["turn"],
                 player=result["player"], enemy=result["enemy"], field=field,
                 provinces={s: prepared[s + "_province"] for s in SIDES},
                 placeholders={s: prepared["placeholder_gods"][result[s]] for s in SIDES})
+    if prepared.get("divine_spells"):
+        meta["divine_spells"] = {str(n): list(pair) for n, pair in prepared["divine_spells"].items()}
+    return meta
 
 
 def snapshot(output, identifier, version=None):
@@ -215,6 +218,12 @@ def prepare(job, data, request):
         army = armies[nation]
         path = turns[nation]
         turn = path.read_bytes()
+        pair = meta.get("divine_spells", {}).get(str(nation))
+        if pair:
+            from . import divine_spells
+            expected = prepared.setdefault("divine_spells", {})
+            expected[nation] = tuple(pair)
+            divine_spells.verify_turn(turn, expected, warnings.append)
         pending = path.with_suffix(".2h")
         orders = pending.read_bytes()
         try:
