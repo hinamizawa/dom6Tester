@@ -72,6 +72,12 @@ ASSETS["geography.css"] = ("geography.css", "text/css; charset=utf-8")
 ASSETS["map-analysis.js"] = ("map-analysis.js", "text/javascript; charset=utf-8")
 ASSETS["navigation.js"] = ("navigation.js", "text/javascript; charset=utf-8")
 ASSETS["custom.js"] = ("custom.js", "text/javascript; charset=utf-8")
+ASSETS["deployment-board.js"] = ("deployment-board.js", "text/javascript; charset=utf-8")
+ASSETS["arena-design"] = ("arena-design.html", "text/html; charset=utf-8")
+ASSETS["arena-design.css"] = ("arena-design.css", "text/css; charset=utf-8")
+ASSETS["arena-design.js"] = ("arena-design.js", "text/javascript; charset=utf-8")
+ASSETS["lab-independents.js"] = ("lab-independents.js", "text/javascript; charset=utf-8")
+ASSETS["script-check.js"] = ("script-check.js", "text/javascript; charset=utf-8")
 ASSETS["custom.css"] = ("custom.css", "text/css; charset=utf-8")
 for filename in ("turn-intel.js", "turn-intel.css", "siege.js", "fort-battle.js", "terrain.js", "cartography.js", "studio.js", "studio.css",
                  "field-guide.css", "independent_rules.js", "independent_scout.js",
@@ -172,6 +178,11 @@ def web_defaults():
     if settings.get("battlefield") in ("manual", "auto"):
         result["battlefield"] = settings["battlefield"]
     result["journal"] = settings.get("journal") is True
+    result["script_warnings"] = settings.get("script_warnings") is not False
+    if type(settings.get("lab_trials")) is int and 1 <= settings["lab_trials"] <= 500:
+        result["lab_trials"] = settings["lab_trials"]
+    if settings.get("lab_paths") in ("batch", "trial"):
+        result["lab_paths"] = settings["lab_paths"]
     if settings.get("map_wrap") in ("repeat", "map", "single"):
         result["map_wrap"] = settings["map_wrap"]
     if settings.get("model_density") in (4, 8, 16):
@@ -244,19 +255,20 @@ def read_battle_log(path, stamp, expected=None):
 
 
 class Job:
-    def __init__(self, request, output):
+    def __init__(self, request, output, *, action="run"):
         self.events = deque()
         self.log = RunLog()
         self.lock = Lock()
         self.directory = None
         self.done = False
         self.cancelled = False
+        self.lab = action == "lab"
         output.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(mode="w", suffix=".json", dir=output, delete=False, encoding="utf-8") as handle:
             json.dump(request, handle, ensure_ascii=False)
             self.path = Path(handle.name)
         try:
-            self.process, self.group = start_backend("run", self.path, output, cwd=PROJECT, new_session=True,
+            self.process, self.group = start_backend(action, self.path, output, cwd=PROJECT, new_session=True,
                                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         except OSError:
             self.path.unlink()
@@ -280,6 +292,8 @@ class Job:
         code = self.process.wait()
         try:
             self.path.unlink(missing_ok=True)
+            if self.lab:
+                self.path.with_suffix(".stop").unlink(missing_ok=True)
         finally:
             with self.lock:
                 if self.group is not None:
@@ -296,6 +310,11 @@ class Job:
         with self.lock:
             active = self.process.poll() is None
             self.cancelled = self.cancelled or active
+            if self.lab:
+                # Let in-flight workers publish and release their isolated worlds.
+                if active:
+                    self.path.with_suffix(".stop").touch(exist_ok=True)
+                return
             if self.group is not None:
                 self.group.close()
             elif active:
@@ -938,6 +957,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 262144:
                 raise ValueError("请求大小无效")
             data = json.loads(self.rfile.read(size))
+            if action == "arena-design":
+                from . import lab_web
+                return lab_web.dispatch(self, data)
             if action == "tab":
                 self.server.tabs.update(data["token"], data.get("closed") is True)
                 return self.reply({"ok": True})
@@ -991,6 +1013,12 @@ class Handler(BaseHTTPRequestHandler):
                 path = (turn_archive.resolve(self.server.library(), data["libraryId"])
                         if "libraryId" in data else entered_path(data["path"]))
                 self.inspect_turn(path, archive=True, keep=data.get("keep"))
+            elif action == "turn-costs":
+                with self.server.state_lock:
+                    path, info = self.server.turns[data["id"]]
+                    companions = [self.server.turns[item] for item in set(data["views"])]
+                self.reply(turn_archive.battle_history(self.server.library(), info["turn_hash"],
+                                                      selected=path, companions=companions))
             elif action == "research":
                 # Only read a previously inspected turn, with its original hash.
                 with self.server.state_lock:
@@ -1064,6 +1092,10 @@ class Handler(BaseHTTPRequestHandler):
                 request.pop("_arena_plan", None)
                 request.pop("_series", None)
                 sources = self.selection(data, {side: request[side]["picks"] for side in ("player", "enemy")})
+                from . import plan_world
+                request.pop("plan_sources", None)
+                if borrowed := plan_world.borrowed(request, sources):
+                    request["plan_sources"] = borrowed
                 # Whether the selected units would march this month does not
                 # gate a hypothetical battle. The worker reports actual movers.
                 (path, info), (enemy, other) = sources[:2]

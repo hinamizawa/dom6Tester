@@ -77,7 +77,9 @@ const Retest = (() => {
         // Even when the previous enemy and primary shared a file, the
         // enemy now binds to the verified, order-free historical token.
         const src = sources[p.file_index ?? (side === "enemy" ? 1 : 0)];
-        next.picks.push({...fields(p, pickKeys), sourceId: src.id});
+        const pick = {...fields(p, pickKeys), sourceId: src.id};
+        if (p.kind !== "custom" && p.layouts?.length) pick.layouts = structuredClone(p.layouts);
+        next.picks.push(pick);
       }
       if (army.pretender) {
         const old = fields(army.pretender, ["nation", "uid", "items", "original", "originalScript"]);
@@ -106,10 +108,20 @@ const Retest = (() => {
       const pick = {...group.pick, excluded, sourceId: live.id, turn: live.turn,
         rosterHash: group.rosterHash, with_orders: Boolean(live.orders_hash)};
       if (edits.length) pick.adjustments = edits;
+      // Never rebind an override to the replacement order snapshot. The
+      // worker checks the saved commander and original slots before applying.
+      if (old?.layouts?.length) pick.layouts = structuredClone(old.layouts);
       if (!target && old.deployTroops) pick.deployTroops = old.deployTroops;
       picks.push(pick);
     }
     if (target && !picks.length) throw Error("没有找到对应的移动命令。");
+    for (const [province, old] of saved) {
+      if (!old.layouts?.length) continue;
+      if (!picks.some(p => p.province === province))
+        warnings.push("省 " + province + " 未按新目的地入选, 未沿用其布阵调整。");
+      else if (target || s.orders_hash !== live.orders_hash)
+        warnings.push("省 " + province + " 的选兵或命令已重新读取, 只应用与当前编队仍匹配的布阵调整。");
+    }
     if (!target) {
       // Preserve source order for merged selections and tactical tie breaks.
       request.player.picks = s.player.picks.map(p => primary(p) ? picks.shift() : request.player.picks.shift());
@@ -185,7 +197,7 @@ const Retest = (() => {
       for (;;) {
         const next = await api("progress", {offset});
         offset = next.offset;
-        if (next.events.length) SessionLog.refresh();
+        if (next.events.length) SessionLog.progress(next.events);
         for (const event of next.events) {
           if (event.job) job = event.job.split(/[\\/]/).pop();
           if (event.message) status.textContent = event.message;
@@ -215,6 +227,9 @@ const Retest = (() => {
     const close = button("关闭", () => dialog.close());
     const check = button("重新读取", () => load());
     const start = button("开始复测", () => execute());
+    let seriesLog;
+    const workers=element("small"), download=button("导出本系列日志",()=>seriesLog.save());
+    download.hidden=workers.hidden=true;
     start.className = "primary";
     const cancel = button("停止复测", async () => {
       state.stopped = true;
@@ -226,7 +241,7 @@ const Retest = (() => {
     });
     cancel.hidden = true;
     footer.className = "bar";
-    footer.append(message, cancel, check, start, close);
+    footer.append(message, cancel, check, start, download, close, workers);
     dialog.append(element("h2", "按最新命令复测"),
       element("p", "按原回合内容匹配当前存档，仅重读我方主回合的命令。敌方、科研、地形和省防沿用原设置。不会更改战场草稿、原存档或旧批次。"),
       list, footer);
@@ -352,10 +367,13 @@ const Retest = (() => {
       cancel.hidden = false;
       for (const item of items) item.controls.inert = true;
       const series = "S" + Date.now().toString(36);
+      seriesLog=SessionLog.series(series,workers);
+      download.hidden=true;
       let completed = 0;
       try {
         for (const [index, item] of ready.entries()) {
           if (state.stopped) break;
+          seriesLog.next();
           const {line, body, batch} = item;
           message.textContent = "复测 " + (index+1) + "/" + ready.length;
           body.output = paths.output;
@@ -377,6 +395,8 @@ const Retest = (() => {
           }
         }
       } finally {
+        seriesLog.finish();
+        download.hidden=false;
         running = close.disabled = check.disabled = false;
         cancel.hidden = true;
         message.textContent = (state.stopped ? "已停止" : "复测结束") + " · 返回 " + completed + "/" + ready.length + " 批结果";

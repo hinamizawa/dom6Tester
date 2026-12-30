@@ -31,6 +31,29 @@ const recipe = {
   ]}
 };
 const before = structuredClone(recipe);
+const formations = structuredClone(recipe);
+formations.settings.orders_hash = "previous";
+const layouts = [{record:"original",slot:1,changes:{x:-7,formation:4}}];
+formations.settings.player.picks[0].layouts = layouts;
+formations.settings.player.picks[1].layouts = layouts;
+formations.settings.enemy.picks[0] = {...own(28),nation:50,file_index:1,layouts};
+for (const direction of ["","to/28"]) {
+  const trial = prepare(formations, direction);
+  const request = trial.body.request;
+  for (const pick of [...request.player.picks,...request.enemy.picks]) {
+    if (pick.province === 237) {
+      assert.equal(pick.layouts,undefined);
+      continue;
+    }
+    assert.deepEqual(pick.layouts,layouts);
+    assert.notEqual(pick.layouts,layouts);
+  }
+  assert.match(trial.warnings.join(" "),/布阵/);
+}
+const redirected = prepare(formations, "31/237");
+assert.equal(redirected.body.request.player.picks.some(p=>p.province===37),false);
+assert.match(redirected.warnings.join(" "),/省 37.*布阵/);
+assert.equal(prepare(formations).body.request.retest_orders_hash,"new");
 const {body, warnings} = prepare(recipe);
 assert.deepEqual(recipe,before);
 assert.equal(body.id,"current");

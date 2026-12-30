@@ -2673,6 +2673,12 @@ def _ensure_arena(game: str, era: int, player_nation: gamedata.Nation,
             if owned != 1:
                 raise ValueError(f'arena deployment province {location} is missing from the surface map')
         pd = defense.level(battlefield.get('pd', 0))
+        # The two-argument map directives alone do not secure the attacker's
+        # staging ground. Loose troops can disperse before we deploy them.
+        if 'pd' in battlefield and not battlefield.get('fort_battle'):
+            for location, nation in owners.items():
+                if int(location) != province:
+                    map_text += f'\n#setland {int(location)}\n#owner {int(nation)}\n'
         map_text += f'\n#setland {province}\n'
         # Random sites on the disposable battlefield can add PD troops
         # (e.g. Horses Vale) even with --magicsites 0. Leave authored maps alone.
@@ -4884,7 +4890,7 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
             'player.trn is set but player.nation is empty; the .trn file '
             'name says which player wrote it, not which nation to copy -- '
             'set player.nation to the id inside it')
-    source_nation = explicit or _detect_nation(save_dir, player_cfg)
+    source_nation = 0 if player_cfg.get('_independent') else explicit or _detect_nation(save_dir, player_cfg)
     own_nation = _detect_own_nation(game, explicit, source_nation)
     print(f'source {save_dir.name}: nation {source_nation} '
           f'(own side in arena: {own_nation})')
@@ -4968,7 +4974,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     filtered_garrison = False
     if player_cfg.get('_combine'):
         selected_player, merged['player'] = combined.prepare(
-            player_cfg, trn_path, h2_raw, read_turn=read_turn, allow_empty=pd_defender == own_nation)
+            dict(player_cfg, nation=source_nation), trn_path, h2_raw, read_turn=read_turn,
+            allow_empty=pd_defender == own_nation)
         filtered_garrison = not selected_player and not player_cfg.get('extra_units')
         player_report_entries = []
         province_copy = []
@@ -5012,9 +5019,10 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     # A national file may identify a company or a replay without a readable
     # design for its owner. Keep the army and flag the arena's fallback.
     origins = {}
-    src_design, src_rec = _army_design(src_raw, source_nation, player_cfg, selected_player, read_turn,
-                                      origins=origins)
-    if src_rec is None:
+    src_design, src_rec = ((src_raw, None) if player_cfg.get('_independent') else
+                           _army_design(src_raw, source_nation, player_cfg, selected_player, read_turn,
+                                        origins=origins))
+    if src_rec is None and not player_cfg.get('_independent'):
         notice(f'未能读取国家 {source_nation} 的神明设计和祝福, 保留测试局默认设计.')
     src_name = src_rec['god'] if src_rec else ''
     print(f'  pretender "{src_name}", {len(src_specs)} current units '
@@ -5365,7 +5373,8 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
     else:
         player_report_units, player_report_detail = _report_details(
             trn_raw, player_report_entries, 'own')
-    save_god_type = _source_god_type(src_raw, source_nation, src_name, own_chassis, h2_raw)
+    save_god_type = (None if player_cfg.get('_independent') else
+                     _source_god_type(src_raw, source_nation, src_name, own_chassis, h2_raw))
     current_gods = [r for r in src_units if _god_marker(units_raw, r['pos'])]
     if len(current_gods) > 1:
         raise ValueError('所选省份有多个神明单位, 请核对部队来源')
@@ -5781,14 +5790,16 @@ def build(cfg: dict, indepstr: int = 0, *, player_orders: bytes | None = None,
                     struct.pack_into("<i", raw, off + 81, (god_off - base) // stride + 1)
 
     # A forged pretender would join the defense simply by standing in the
-    # battlefield. Leave unselected defending gods at their own capital.
+    # battlefield. Leave unselected defending gods and all independent
+    # staging gods at their capital, outside the army transferred to #0.
     player_placeholder = _player_placeholder((p_god - base) // stride + 1, src_god_rec, player_report_god)
     player_god_prov = player_prov
     if 'defender' in field:
-        if field['defender'] == own_nation and player_placeholder is not None and not player_pretender:
+        if ((field['defender'] == own_nation or player_cfg.get('_independent'))
+                and player_placeholder is not None and not player_pretender):
             player_god_prov = player_start
             struct.pack_into('<HH', raw, p_god + 36, player_start, player_start)
-        if (field['defender'] == enemy_nation.id and enemy_god_index is None
+        if ((field['defender'] == enemy_nation.id or enemy_cfg.get('_independent')) and enemy_god_index is None
                 and not enemy_scout_god and not enemy_pretender):
             struct.pack_into('<HH', raw, e_god + 36, enemy_start, enemy_start)
 
@@ -6928,11 +6939,12 @@ def main(config_path: str | Path, attempts: int = 30, *, player_orders: bytes | 
         result['patch_turn_files']()
         warn = result.setdefault('warnings', []).append if staged else notice
         field = cfg['arena'].get('battlefield') or {}
-        if staged and cfg.get('enemy', {}).get('_independent'):
+        independent_side = next((k for k in ('player', 'enemy') if cfg.get(k, {}).get('_independent')), None)
+        if staged and independent_side:
             from . import independents
             try:
                 generated.mark(save)  # The preceding state patch may have changed both generated turns.
-                restored = independents.restore_squads(save, raw, result)
+                restored = independents.restore_squads(save, raw, result, side=independent_side)
                 if restored:
                     result['restored_squad_members'] = restored
             except (ValueError, struct.error) as exc:

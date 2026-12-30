@@ -168,21 +168,116 @@ def resolve(root, key):
     return _verify(path, key)
 
 
-def battle_history(root, key):
-    """Inspect only the selected turn, without registering a source or opening orders."""
+def _archive_turn(root, key):
     entry, path = _record(root, key)
     raw = _verified_bytes(path, key)
     header = _header(raw, path, key)
-    if header["version"] != 641 or header["status"] == "damaged":
-        raise ValueError("查看战报需要校验通过的格式 641 国家回合")
     if any(header[k] != entry.get(k) for k in ("campaign", "turn", "nation")):
         raise ValueError("档案说明与回合不符，请核对原文件")
+    return entry, header, raw
+
+
+def _companions(root, active, nations):
+    """Read same-turn manifests without changing the archive or opening any orders."""
+    for folder in _child(root, "turns").glob("*"):
+        key = folder.name
+        if key == active["id"] or not _DIGEST.fullmatch(key):
+            continue
+        try:
+            entry, _ = _record(root, key)
+            if (entry["nation"] in nations and entry["turn"] == active["turn"]
+                    and entry["campaign"] == active["campaign"] and entry["version"] == active["version"]):
+                yield key, entry
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+
+
+def _replays(rows):
+    matches = defaultdict(list)
+    for row in rows:
+        if "replay_hash" in row:
+            matches[row["replay_hash"]].append(row)
+    return matches
+
+
+def _merge_reports(reports, other, nation, key):
+    """Map a replay across files by exact opening bytes and both outcome tables.
+
+    VCR offsets and visible sequences are local to each observer. Duplicate
+    matches in either file cannot be joined safely.
+    """
+    own, candidates = _replays(reports), _replays(other)
+    matched = 0
+    for digest, rows in own.items():
+        if len(rows) != 1 or len(candidates.get(digest, ())) != 1:
+            continue
+        row, source = rows[0], candidates[digest][0]
+        if any(row[k] != source[k] for k in ("province", "seed", "attacker", "defender", "outcome_hash",
+                                             "assassination", "attack", "defense", "pd")):
+            continue
+        for role in ("attacker", "defender"):
+            if row[role] == nation:
+                side = source["ledger"][role]
+                if side["national"] and side["observer"] == nation:
+                    row["ledger"][role] = dict(side, source=key)
+                    matched += 1
+    return matched
+
+
+def battle_history(root, key, *, selected=None, companions=()):
+    """Keep the selected observer's battle list. Only enrich an identified side."""
+    if selected:
+        raw = _verified_bytes(selected, key)
+        entry = header = _header(raw, selected, key)
+    else:
+        entry, header, raw = _archive_turn(root, key)
+    if header["version"] != 641 or header["status"] == "damaged":
+        raise ValueError("查看战报需要校验通过的格式 641 国家回合")
     reports, skipped = trn_parse.archived_battles(raw, offsets=True)
     sides = {r[side] for r in reports for side in ("attacker", "defender")}
     names = {n: nation.name for n, nation in gamedata.nations().items() if n in sides}
     from . import resource_ledger
     resource_ledger.annotate(raw, reports, header["nation"])
-    return dict(reports=reports, skipped=skipped, nations=names)
+    warnings, joined = [], {}
+    missing = sides - {0, header["nation"]}
+    if missing:
+        candidates = defaultdict(dict)
+        for digest, extra in _companions(root, entry, missing):
+            candidates[extra["nation"]][digest] = None
+        for path, info in companions:
+            if info["nation"] in missing and info["turn"] == header["turn"]:
+                candidates[info["nation"]].setdefault(info["turn_hash"], path)
+        for nation, records in candidates.items():
+            valid = []
+            for digest, path in records.items():
+                try:
+                    if path:
+                        data = _verified_bytes(path, digest)
+                        meta = actual = _header(data, path, digest)
+                    else:
+                        meta, actual, data = _archive_turn(root, digest)
+                    if actual["campaign"] != header["campaign"]:
+                        continue
+                    if (actual["nation"] != nation or data[10:26] != raw[10:26] or actual["status"] == "damaged"
+                            or entry.get("status") == meta.get("status") == "ready" and not _same_branch(entry, meta)):
+                        raise ValueError("回合、身份或地图不符")
+                    valid.append((digest, data))
+                    if len(valid) > 1:
+                        break
+                except (KeyError, IndexError, TypeError, OSError, ValueError, struct.error) as exc:
+                    warnings.append(f"国家 #{nation} 视角未通过校验 ({exc})")
+            if len(valid) > 1:
+                warnings.append(f"国家 #{nation} 同回合存在多个版本，未合并")
+            elif valid:
+                digest, data = valid[0]
+                other, _ = trn_parse.archived_battles(data, offsets=True)
+                resource_ledger.annotate(data, other, nation)
+                count = _merge_reports(reports, other, nation, digest)
+                if count:
+                    joined[nation] = count
+                else:
+                    warnings.append(f"国家 #{nation} 无唯一匹配的本国战报")
+    return dict(reports=reports, skipped=skipped, nations=names, joined=joined, warnings=warnings)
 
 
 def _same_branch(first, second):

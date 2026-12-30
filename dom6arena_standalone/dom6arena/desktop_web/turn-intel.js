@@ -11,16 +11,24 @@ globalThis.TurnIntel = (() => {
   };
   const layerList = layerMenu.querySelector("div");
   for (const [key, text] of Object.entries({
-    banners:"逐省旗帜和要塞", counts:"兵力数字", models:"放大显示代表兵种", landmarks:"首都和王座",
-    sites:"地点 · 当前槽位", leads:"地点 · 战报线索", artwork:"详情中显示地点图片", grain:"地形插画与水系", relief:"迷雾下显示原始地形"
+    banners:"逐省显示国家旗帜", forts:"要塞", counts:"兵力数字", models:"放大显示代表兵种",
+    capitals:"已核实首都", thrones:"已核实王座", sites:"地点 · 当前槽位", leads:"地点 · 战报线索",
+    pictures:"放大显示当前地点图", artwork:"详情中显示地点图片", grain:"地形插画与水系"
   })) {
     const label = element("label"), input = element("input");
     input.type = "checkbox";
     input.id = "layer-" + key;
-    input.checked = ["grain","landmarks","banners","artwork"].includes(key);
+    input.checked = ["grain","capitals","thrones","forts","banners","artwork"].includes(key);
     label.append(input, text);
     layerList.insertBefore(label, layerList.querySelector("small"));
   }
+  const fogLabel=element("label","未探索区域"), fog=element("select");
+  fog.id="layer-relief";
+  for (const [value,label] of [["full","完全遮蔽"],["mist","半透明地形"],["clear","原始地形"]]) {
+    const option=element("option",label); option.value=value; fog.append(option);
+  }
+  fogLabel.append(fog);
+  layerList.insertBefore(fogLabel,layerList.querySelector("small"));
   updateLayers();
   on(layerMenu, "change", refresh);
 
@@ -121,13 +129,15 @@ globalThis.TurnIntel = (() => {
     }
     launch.disabled = mergeBox.disabled = !info || !plane;
     details.hidden = !plane || province == null;
-    if (details.hidden) return;
+    if (details.hidden) { heading.textContent=""; body.replaceChildren(); return; }
     const p = info.provinces[province] ?? {}, report = p.scout_report, list = sites.get(province) ?? [];
     heading.textContent = ["省 " + province + " · " + nationLabel(info.nation) + " 视角",
       p.capital && "原首都", p.throne && "王座", p.fort?.name, p.fort && globalThis.Siege?.wallLabel(p.fort),
       report?.besieging && "侦察发现围城部队", report && "侦察原文",
-      list.length && (list.length + " 条地点记录")].filter(Boolean).join(" · ");
+      list.length && (list.length + " 条地点记录"),
+      globalThis.WorldIntel?.at(province) && "扩展人物记录"].filter(Boolean).join(" · ");
     body.replaceChildren(element("small", "T" + info.turn + " · " + info.filename + " · " + info.turn_hash.slice(0, 10)));
+    globalThis.WorldIntel?.links(body,province);
     tooltip(body, p, province, true);
     if (p.fort) body.append(button("计算破墙与修复", () => Siege.open()));
     for (const {site, name, label, mod, reports, turns, occurrence} of list) {
@@ -338,12 +348,31 @@ globalThis.TurnIntel = (() => {
     const first=Math.round(size*ranks[0][1]/sum);
     return Array.from({length:size},(_,i)=>ranks[i<first?0:1][0]);
   }
+  const pictures=new Map();
+  let pictureFrame;
+  function sitePictures(records) {
+    if (!layers.pictures || view.scale<.9 || !globalThis.FieldGuide?.portrait) return [];
+    return records.filter(r=>r.state==="current" && !r.mod).map(r=>{
+      if(!pictures.has(r.site)){
+        const img=FieldGuide.portrait("site",r.site,r.name);
+        img.loading="eager";
+        img.addEventListener("load",()=>{
+          if(!pictureFrame) pictureFrame=requestAnimationFrame(()=>{
+            pictureFrame=null;
+            if(plane && layers.pictures) render();
+          });
+        },{once:true});
+        pictures.set(r.site,img);
+      }
+      return pictures.get(r.site);
+    }).filter(img=>img.naturalWidth);
+  }
   function marker(x, y, num, numbered) {
-    const p = info.provinces[num];
-    if (!p || p.hidden) return;
+    const people=globalThis.WorldIntel?.at(num);
+    const observed=info.provinces[num], p=observed?.hidden?null:observed;
+    if (!p && !people) return;
     const counts = layers.counts && view.scale >= .22;
-    const records=sites.get(num) ?? [];
-    if (!counts && !layers.models && !layers.landmarks && !(layers.flags && layers.banners) && !records.length) return;
+    const records=p ? sites.get(num) ?? [] : [];
     const hit=(dx,dy,w,h,kind)=>globalThis.mapHit?.(num,x+dx-w/2,y+dy-h/2,w,h,kind);
     context.save();
     const chip = (label, dx, dy, color,kind="caption") => {
@@ -356,6 +385,8 @@ globalThis.TurnIntel = (() => {
       context.fillText(label, x + dx, y + dy);
       hit(dx,dy,w,16,kind);
     };
+    if(people) chip("人 "+people.length,numbered?49:41,-3,"#ffd795","person");
+    if(!p) {context.restore(); return;}
     const flag = (country, dx) => {
       if (!country) return;
       const icon = nationFlag(country), colors = info.flag_colors?.[country];
@@ -382,15 +413,17 @@ globalThis.TurnIntel = (() => {
         context.restore();
       } else chip(String(country), dx, -19, "#fff","flag");
     };
-    if (layers.flags && layers.banners && (view.scale>=.35 || p.fort || p.capital || p.besieged)) {
+    const banners=layers.flags && layers.banners && (view.scale>=.35 || p.fort || p.capital || p.besieged);
+    const fort=layers.forts && p.fort;
+    if (banners || fort) {
       // Center only the flags we can identify. The fort owner may be
       // visible even when the observer cannot identify the besieger.
-      const flags = p.owner ? [p.owner] : [];
-      if (p.fort?.owner && (!p.owner || p.besieged) && p.fort.owner !== p.owner) flags.push(p.fort.owner);
-      const slots = flags.length + Number(Boolean(p.fort));
+      const flags = banners && p.owner ? [p.owner] : [];
+      if (banners && p.fort?.owner && (!p.owner || p.besieged) && p.fort.owner !== p.owner) flags.push(p.fort.owner);
+      const slots = flags.length + Number(Boolean(fort));
       const offset = i => (i - (slots - 1) / 2) * 30;
       flags.forEach((country, i) => flag(country, offset(i)));
-      if (p.fort) {
+      if (fort) {
         hit(offset(flags.length),-21,21,19,"fort");
         context.save();
         context.translate(x + offset(flags.length), y-19);
@@ -407,7 +440,7 @@ globalThis.TurnIntel = (() => {
         context.restore();
       }
     }
-    if (layers.landmarks && (p.capital || p.throne)) {
+    if ((layers.capitals && p.capital) || (layers.thrones && p.throne)) {
       context.save();
       context.font="bold 17px system-ui";
       context.strokeStyle="#352810";
@@ -419,8 +452,8 @@ globalThis.TurnIntel = (() => {
         context.fillStyle="#ffdc81";
         context.fillText(symbol,x+dx,y);
       };
-      if (p.capital) badge("★", numbered ? -25 : -18);
-      if (p.throne) badge("♛", numbered ? 25 : 18);
+      if (layers.capitals && p.capital) badge("★", numbered ? -25 : -18);
+      if (layers.thrones && p.throne) badge("♛", numbered ? 25 : 18);
       context.restore();
     }
     const bottom = numbered ? 36 : 18;
@@ -430,11 +463,22 @@ globalThis.TurnIntel = (() => {
       if (layers.scout && p.scout) values.push((p.besieged ? "外" : "") + "≈" + (p.scout === true ? "?" : p.scout));
       if (values.length) chip(values.join(" / "), 0, bottom, "#fff2d9");
     }
-    if (records.length && (layers.sites || layers.leads) && (view.scale>=.25 || num===province)) {
+    if (records.length && (layers.sites || layers.pictures || layers.leads) && (view.scale>=.25 || num===province)) {
+      const images=sitePictures(records);
       const n=state=>records.filter(r=>r.state===state).length;
-      const text=[layers.sites && n("current") && "◆"+n("current"),
+      const text=[(layers.sites || (layers.pictures && images.length<n("current"))) && n("current") && "◆"+n("current"),
         layers.leads && n("latest") && "◇"+n("latest"),layers.leads && n("past") && "◌"+n("past")].filter(Boolean);
-      if (text.length) chip(text.join(" "),0,layers.flags && layers.banners && (p.owner || p.fort)?-48:-20,"#b5f4dc","site");
+      const dy=fort || (banners && p.owner)?-48:-22;
+      if (text.length) chip(text.join(" "),0,dy,"#b5f4dc","site");
+      images.forEach((img,i)=>{
+        const sx=(i-(images.length-1)/2)*24, sy=dy-(text.length?21:0);
+        context.fillStyle="#142924d9";
+        context.fillRect(x+sx-12,y+sy-11,24,22);
+        const zoom=Math.min(22/img.naturalWidth,20/img.naturalHeight);
+        const w=zoom*img.naturalWidth,h=zoom*img.naturalHeight;
+        context.drawImage(img,x+sx-w/2,y+sy-h/2,w,h);
+        hit(sx,sy,24,22,"site");
+      });
     }
     if (layers.models && view.scale >= .55 && globalThis.FieldGuide?.portrait) {
       const density=Number(id("model-density").value);
@@ -469,5 +513,5 @@ globalThis.TurnIntel = (() => {
     }
     context.restore();
   }
-  return {marker, refresh, tooltip, merge, sourceBadge, history, siteIndex, scoutShares, modelRanks};
+  return {marker, refresh, tooltip, merge, sourceBadge, history, siteIndex, scoutShares, modelRanks, sitePictures};
 })();

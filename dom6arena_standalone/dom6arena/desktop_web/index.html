@@ -19,6 +19,7 @@
   <script defer src="equipment.js"></script>
   <script defer src="roster.js"></script>
   <link rel="stylesheet" href="custom.css">
+  <script defer src="deployment-board.js"></script>
   <script defer src="custom.js"></script>
   <script defer src="app.js"></script>
   <script defer src="research-points.js"></script>
@@ -42,6 +43,7 @@
   <script defer src="independent_rules.js"></script>
   <script defer src="independent_scout.js"></script>
   <script defer src="guide-filters.js"></script>
+  <script defer src="script-check.js"></script>
   <script defer src="field-guide.js"></script>
   <script defer src="muster.js"></script>
   <script defer src="fort-battle.js"></script>
@@ -61,6 +63,7 @@
 <header class="masthead"><div class="heading-lockup">
   <span class="standard" aria-hidden="true">✦</span><div><div class="brand">DOM6TESTER</div><h1>战争推演室</h1></div></div>
   <nav aria-label="工作区"><a href="#workspace">战场配置</a><a href="#reports">战报簿</a>
+    <a href="arena-design" target="_blank" rel="noopener" id="open-lab">自建战场</a>
     <button id="open-ledger" type="button" aria-haspopup="dialog" disabled>回合命令</button>
     <button id="open-world" type="button" aria-haspopup="dialog" disabled>世界情报</button>
     <button id="open-geography" type="button" aria-haspopup="dialog" disabled>地图分析</button>
@@ -79,7 +82,7 @@
   <label><input id="linked" type="checkbox" checked>敌方使用相同回合</label>
   <details class="source-more"><summary>更多</summary><div class="bar">
     <button id="reload" type="button">重新读取</button>
-    <button id="refresh-orders" type="button" disabled title="只重读我方当前主回合的命令, 保留按身份核对的选择">刷新 .2h</button>
+    <button id="refresh-orders" type="button" disabled title="按当前 .2h 同步我方主回合的部队、编队与装备。只查看变化请打开回合命令">同步参战部队</button>
     <label title="只影响刷新时更换指挥官的士兵. 失去指挥官的士兵取消勾选."><input type="checkbox" id="follow-orders"> 改隶随新指挥官</label>
     <button id="settings" type="button" disabled>路径设置</button>
   </div></details>
@@ -385,6 +388,7 @@
     <div class="map-info">
       <span id="province">点选地图上的省份</span>
       <button type="button" id="province-ledger" hidden>本省军令</button>
+      <button type="button" id="map-battle-costs" title="查看当前视角的战损与资源，清空省份筛选可查看全回合">战损与资源</button>
       <span class="hint">悬停查看 · 滚轮缩放 · 拖动平移</span>
     </div>
     <div id="map-key" class="map-key" hidden>
@@ -571,6 +575,7 @@
     </table>
     <p id="batch-control"></p>
     <p id="batch-aftermath" hidden></p>
+    <div id="batch-resources" hidden></div>
     <p class="hint">胜率按全部计分场次计算. 省份控制按结算后归属已知的场次统计. 估价只含战报中有招募价的损失.</p>
   </div>
   <section id="loss-chart" hidden aria-labelledby="chart-title">
@@ -717,6 +722,7 @@
   <section id="loss-details">
     <p class="hint">战前和战斗结束时的人数来自下回合战报. 估价只含战报损失. 撤退另损只计原有独立军在胜负判定后有日志证实的撤退死亡, 坐骑单列.</p>
     <div id="loss-tables"></div>
+    <div id="battle-resources"></div>
     <div id="pd-details"></div>
   </section>
   <section id="timeline-details" hidden>

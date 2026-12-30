@@ -6,6 +6,10 @@
 
 Windows 6.40 的国家回合格式字为 641. 王座效果以该版本每项 312 字节的地点表为准, 以第 1, 13 和 192 号地点交叉定位, 核对 74 个王座的编号与名称后只保留 30 个编号的 1000 至 1099 类有符号数值效果. 国家固有效果另从测试局准备回合读取. 活动 Mod 可改变地点或法术属性. 结界分类沿用上游按效果编号筛选的方法, 单次回放核对不代表所有结界组合已实测.
 
+## 资料关联与核对
+
+图鉴使用 Inspector 的 `attributes_by_spell.csv` 第 278 类国家限制与 `effects_spells.csv` 中明确指向兵种的效果参数, 追踪后续效果并阻止重复引用. 随机道系概率按 BaseU 的 mask、nbr、rand 和 link 逐次计算. 地点基本宝石和宣称后宝石按 MSite 中的两组字段分别显示. 战斗祝福按本项目 6.40 王座表列出. 这些数据不覆盖本局角色记录和国家神术表.
+
 ## 独立军谱
 
 [TerwalEast/dom6tester 于 2026-12-25 的版本](https://github.com/TerwalEast/dom6tester/tree/7c7ebabf3f2a30dd15aef829a1fc32550870564d8f92df1c2f3c47097481864d) 提供了原版 6.40 的独立军生成资料. 随附的 `desktop_web/independent.json` 保留其 221 个基本条目和 49 个附加条目. `desktop_web/independent_rules.js`, `desktop_web/independent_scout.js` 和 `../tests/test_independent_rules.js` 改编自该版本的规则, 线索比对和测试. `muster.py` 采用其 `arena/independent.py` 中的模板编号和装备分配约定.
@@ -23,6 +27,8 @@ Windows 6.40 的国家回合格式字为 641. 王座效果以该版本每项 312
 [城墙读取](fort_walls.py) 要求国家回合中有唯一的当前省份记录, 地图坐标与原始地形匹配, 城内外控制方可识别. 零值还要求本国对应省份的英文破墙通知. 可识别的法术记录只能证明存在. Iron Walls 增加 2000 上限, Enchanted Walls 增加 100. Ice Walls 和特殊冰墙上限随实际寒冷值变化, 需要人工核对. [军队估算](siege.py) 通过指挥官及小队关联检查围城阶段的命令条件. 实际结算前命令可以改变. 特殊守军、当地征募或资料不足时请核实守卫编制. 城墙读数、通知、实测差值和基于名单的预测各有独立来源.
 
 ## 万物图鉴
+
+社区版 Dom6Tester OneAge 的 [arena_capitals.json](arena_capitals.json) 补充首都招募与后续解锁. 已对照 Inspector 6.37 的 [MNation.js](https://github.com/larzm42/dom6inspector/blob/68904be9da4a683e93ceff6ae457d430be2e43dd/scripts/DMI/MNation.js#L237), 用国家属性 52、100、25 和 631 对应的地点查询 MagicSites, 按国家与指挥官或士兵身份剔除常规招募条目. 100 国共 407 条开局首都招募, 另 5 条后续解锁均属 EA Ubar. 标签仅说明原版地点名单, 不推断当前回合、地形、模组与解锁条件. 已缓存的旧图鉴在内存中补入这些名单, 不覆盖原快照.
 
 程序仅读取本机 [dom6inspector](https://github.com/larzm42/dom6inspector) 资料. 可以设置 `DOM6INSPECTOR` 指向该项目根目录, 或者将它放在本项目旁边. 本次核对的 Inspector 版本为 [6.37, 68904be9](https://github.com/larzm42/dom6inspector/tree/68904be9da4a683e93ceff6ae457d430be2e43dd). 单位, 法术, 物品, 武器, 护甲和魔法地点来自 `gamedata` 中的原版表格. 武器和法术效果按记录号链接, 护甲防护按部位列示. 招募名单及金币估价沿用本项目随附的表格和 `recruitment_cost.py`. 随机路径位掩码和含装备资源估算参照 Inspector 的 `scripts/DMI/MUnit.js`. 原版图像仅按本机 Inspector 的编号和地点图号加载, 本项目不包含这些图片. 同一编号在模组和其他版本中可能对应不同属性.
 

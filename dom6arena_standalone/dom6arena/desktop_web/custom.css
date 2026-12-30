@@ -14,6 +14,8 @@ dialog.custom-army { width: min(1020px, calc(100% - 28px)); max-height: 94vh; pa
 .custom-body .custom-line > strong { margin-right: auto; align-self: center; }
 .custom-line label { min-width: 0; flex: 1 1 90px; margin: 0; font-size: 12px; }
 .custom-line label:has(.custom-type) { flex-grow: 2; }
+.custom-body section .custom-line:has(canvas) { align-items: center; }
+.custom-line canvas { width: 112px; height: 112px; cursor: crosshair; outline: 1px solid var(--line); }
 .custom-line label:has(input[type=checkbox]) { display: flex; align-items: center; flex: 0 1 auto; }
 .custom-line label input:not([type=checkbox]), .custom-line select { width: 100%; min-width: 0; }
 .custom-line label small { overflow-wrap: anywhere; font-size: 11px; }
@@ -27,6 +29,29 @@ dialog.custom-army { width: min(1020px, calc(100% - 28px)); max-height: 94vh; pa
 .custom-body details .custom-line { margin-top: 8px; }
 .custom-notice { color: #823d25; padding: 6px 0; overflow-wrap: anywhere; }
 .custom-body small { line-height: 1.5; }
+dialog.deployment-board { width:min(1310px, calc(100% - 20px)); max-height:96vh; padding:16px; }
+.deployment-board h2 { margin:0 0 12px; font-size:18px; }
+.deployment-columns { display:grid; grid-template-columns:minmax(185px,22%) minmax(0,1fr) minmax(250px,25%); gap:12px; }
+.deployment-columns aside, .deployment-columns section { min-width:0; max-height:72vh; overflow-y:auto; }
+.deployment-columns aside button { display:block; width:100%; margin-bottom:5px; height:auto; text-align:left; white-space:normal; overflow-wrap:anywhere; }
+.deployment-columns aside button[aria-pressed=true] { background:#325549; color:white; }
+.deployment-columns small { display:block; font-weight:normal; color:inherit; line-height:1.45; }
+.deployment-columns section:first-of-type { text-align:center; }
+.deployment-columns canvas { display:block; margin:7px auto; width:min(100%,60vh); height:auto; touch-action:none; cursor:crosshair; border-radius:6px; }
+.deployment-columns canvas:focus { outline:2px solid #ad6d33; }
+.deployment-line, .deployment-board footer { display:flex; align-items:center; flex-wrap:wrap; gap:5px; }
+.deployment-line { padding-bottom:10px; margin-bottom:8px; border-bottom:1px solid var(--line); }
+.deployment-line strong { flex:1 1 100%; }
+.deployment-line label { font-size:12px; flex:1 1 92px; min-width:0; margin:0; }
+.deployment-line :is(input,select) { min-width:0; width:100%; }
+.deployment-board footer { border-top:1px solid var(--line); padding-top:8px; justify-content:flex-end; }
+.deployment-board footer strong { margin-right:auto; }
+@media (max-width:900px) {
+  .deployment-columns { grid-template-columns:minmax(140px,33%) minmax(0,1fr); }
+  .deployment-columns aside { max-height:45vh; }
+  .deployment-columns section:last-child { grid-column:1 / -1; max-height:25vh; }
+  .deployment-columns canvas { width:min(100%,35vh); }
+}
 @media (max-width: 720px) {
   .custom-body { grid-template-columns: 1fr; gap: 10px; }
   .custom-body aside { max-height: 19vh; }

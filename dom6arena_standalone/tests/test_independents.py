@@ -109,9 +109,26 @@ class IndependentTests(unittest.TestCase):
         base = dict(mode="auto", attacker="player", enemy=dict(research={"alt": 8}))
         self.assertIsNone(independents.proxy_reason(base))
         self.assertIsNone(independents.proxy_reason(dict(base, dominion=3)))
+        self.assertIsNone(independents.proxy_reason(dict(base, attacker="enemy", pd=8)))
+        self.assertIsNone(independents.proxy_reason(dict(base, player={}, dominion=-3, pd=4), "player"))
+        self.assertTrue(independents.proxy_reason(dict(base, player={}, dominion=2), "player"))
+        self.assertTrue(independents.proxy_reason(dict(base, player={}, attacker="enemy", pd=4), "player"))
         for change in (dict(pd=1), dict(dominion=-2), dict(mode="prebattle"),
-                       dict(attacker="enemy"), dict(enemy=dict(research={"alt": 2}))):
+                       dict(enemy=dict(research={"alt": 2}))):
             self.assertTrue(independents.proxy_reason(dict(base, **change)))
+
+    def test_player_independents_keep_original_identity_and_avoid_national_slot(self):
+        source = dict(nation=0, picks=[dict(nation=0)], pretender=dict(uid=1))
+        req = dict(player=source, enemy=dict(nation=50))
+        result = backend.arena_request(req)
+        self.assertEqual(result["player"]["nation"], 57)
+        self.assertEqual(result["player"]["source_nation"], 0)
+        self.assertEqual(result["player"]["picks"], source["picks"])
+        self.assertNotIn("pretender", result["player"])
+        self.assertIs(backend.arena_request(result), result)
+        self.assertEqual(source["nation"], 0)
+        with self.assertRaises(ValueError):
+            backend.arena_request(dict(req, enemy=source))
 
     def test_suppress_only_the_expected_missing_staging_order(self):
         log = "\n".join(f"failed reading 2h file from {n}, error {c}" for n,c in ((50,0),(14,0),(50,2)))
@@ -150,6 +167,13 @@ class IndependentTests(unittest.TestCase):
             self.assertEqual((row["winner"], row["winner_side"], row["province_owner"], row["control"]),
                              (0, "defender", 0, "defender"))
             self.assertNotIn("warnings", row)
+            reports.return_value = [dict(report, attacker=0, defender=14)]
+            verify.reset_mock()
+            attack = backend.read_result(self.save, log.replace("14 vs 0", "0 vs 14"), 0, 14, 3, {7}, 1,
+                                         staging_nation=50, battle_rosters={14:{}, 0:{}})
+            self.assertEqual([c.args[1] for c in verify.call_args_list], [0, 14])
+            self.assertEqual((attack["winner_side"], attack["native_role"]), ("attacker", "attacker"))
+            reports.return_value = [report]
             self.assertEqual(read(log.replace("winner 0", "winner 3"))["winner_side"], "third_party")
             backup = log.replace("battle winner 0, afterbatticks 150000",
                                  "afterbattime finished, winner 0\n_____ the winner is 0 _____")
@@ -188,6 +212,19 @@ class IndependentTests(unittest.TestCase):
         self.assertEqual((summary["enemy_wins"], summary["third_party_wins"]), (1, 1))
         self.assertNotIn("average_losses", summary)
         self.assertEqual(test_library.battle_summary([dict(mode="prebattle")]), {})
+
+    def test_native_player_attack_mixed_with_warned_proxy_counts_once_per_side(self):
+        settings = dict(mode="auto", attacker="player", player=dict(nation=50, source_nation=0), enemy=dict(nation=14))
+        native = dict(player=0, enemy=14, winner=0, staging_nation=50, native_role="attacker",
+                      sides={"14": {}, "0": {"lost_units": 3}})
+        proxy = dict(player=50, enemy=14, winner=50, sides={"14": {}, "50": {"lost_units": 1}})
+        self.assertEqual(desktop_backup.national_slots(native, settings), {14,50})
+        with self.assertRaises(ValueError):
+            desktop_backup.national_slots(native, dict(settings, attacker="enemy"))
+        result = test_library.battle_summary([proxy, native])
+        self.assertEqual((result["native_side"], result["native_attacks"], result["native_defenses"]), ("player",1,0))
+        self.assertEqual((result["player_wins"], result["enemy_wins"]), (2,0))
+        self.assertEqual(result["average_losses"]["0"]["lost_units"], 2)
 
     def test_history_validates_staging_slot_and_counts_by_actual_opponent(self):
         settings = dict(mode="auto", attacker="player", enemy=dict(nation=50, source_nation=0), player=dict(nation=14))

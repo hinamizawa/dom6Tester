@@ -9,6 +9,35 @@ const Marches = require("../dom6arena/desktop_web/marches.js");
 const com=(uid,code,destination,count=1)=>({uid,code,destination,province:4,count,groups:[],orders:[],gems:{}});
 const snapshot=()=>({leaders:[com(0,1,7,2),com(1,1,7,3),com(2,2,7),com(3,46,7,4),
   com(4,0),com(5,1)],lands:{4:{owner:1,holder:2,fort:1,pd:4,recruits:[]}},unattached:{4:[[17,3]]}});
+test("reconciliation cancels transfers, keeps unexplained amounts and propagates unknowns",()=>{
+  const opening=snapshot();
+  opening.treasury={gold:40,gems:{F:10,B:20},items:[[17,2]]};
+  opening.leaders[0].gems={F:3};
+  opening.leaders[0].items=[[1,15]];
+  const current=structuredClone(opening);
+  current.treasury={gold:34,gems:{F:8,B:12},items:[]};
+  current.leaders[0].gems={F:1};
+  current.leaders[0].items=[];
+  current.leaders[1].gems={F:4};
+  current.leaders[1].items=[[2,15],[4,17]];
+  current.leaders[2].costs={B:4};
+  current.leaders[3].amounts=[3];
+  current.gifts=[{kind:"gold",value:6},{kind:"B",value:3},{kind:"item",value:17}];
+  const report={opening,current,nation:1};
+  const rows=Ledger.movements(report);
+  const entry=key=>rows.byPath.find(row=>row.key===key);
+  assert.equal(entry("gold").residual,0);
+  assert.equal(entry("F").carried,2);
+  assert.equal(entry("F").residual,0);
+  assert.equal(entry("B").residual,-1);
+  assert.equal(entry("B").orders[0].uid,2);
+  assert.equal(entry("W").residual,null);
+  assert.deepEqual(rows.items.map(r=>r.residual),[0,0]);
+  assert.deepEqual(rows.unresolved.map(c=>c.uid),[3]);
+  current.gifts=null;
+  assert.ok(Ledger.movements(report).byPath.every(r=>r.residual===null));
+  assert.equal(Ledger.movements({opening}),null);
+});
 test("routes retain order types, missing destinations and loose units separate",()=>{
   const opening=snapshot(),current=snapshot();
   const m=Ledger.overview({opening,current,nation:1});

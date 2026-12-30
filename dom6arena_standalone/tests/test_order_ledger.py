@@ -10,6 +10,29 @@ from test_binary_records import body, command, orders_file, turn
 
 
 class Ledger(unittest.TestCase):
+    def test_recorded_costs_only_and_edited_paths(self):
+        item = dict(mainpath="B", secondarypath="E", name="Chain")
+        ritual = dict(path1="0", path2="-1", pathlevel2="0", ritual="1", name="Remote")
+        def amounts(code, *qty, subject=4):
+            return dict(code=code, subject=subject, amounts=list(qty))
+        cost = order_report._declared_costs
+        self.assertEqual(cost(amounts(71, 4, 2), item), dict(B=4, E=2))
+        self.assertEqual(cost(amounts(11, 3, 0), dict(mainpath="N")), dict(N=3))
+        self.assertIsNone(cost(amounts(11, 3, 2), dict(mainpath="N")))
+        self.assertIsNone(cost(amounts(11, 0, 0), item))
+        self.assertEqual(cost(amounts(9, 17), ritual), {"F":17})
+        self.assertEqual(cost(amounts(60, 18), dict(ritual, path1="8")), {"B":18})
+        for changes in [dict(path2="7"), dict(path1="9"), dict(ritual="0"), dict(path1="-1")]:
+            self.assertIsNone(cost(amounts(9, 17), dict(ritual, **changes)))
+        guide = dict(tables={"item":{"4":item}, "spell":{"4":ritual, "7":dict(ritual,name="Original")}},
+                     manifest=dict(source="Inspector", version="example"))
+        orders = [amounts(11, 2, 1), amounts(9, 7), amounts(9, 5, subject=7)]
+        with patch("dom6arena.field_guide.catalogue", return_value=guide), \
+                patch("dom6arena.siege_stats._commands", return_value=[("selectitem", "4"),
+                                                                        ("selectspell", '"Remote"')]):
+            order_report._attribute_orders(dict(leaders=orders, warnings=[]), ["mod.dm"])
+        self.assertEqual([c.get("costs") for c in orders], [None, None, {"F":5}])
+
     def source(self, code=1, dest=6):
         units = [body(0, master=-2, origin=65534), body(18, squad=3),
                  body(49, master=0), body(51, nation=7), body(7, squad=4)]

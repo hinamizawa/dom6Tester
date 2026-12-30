@@ -193,6 +193,7 @@ window.FieldGuide = (() => {
     }
     if (kind === "unit") {
       siegeDetails(panel,row);
+      relations.append(...(globalThis.WorldIntel?.chassis?.(+row.id,box) || []));
       let cost = 0, complete = !!row.rcost;
       for (const [key,value] of Object.entries(row)) {
         const field = /^wpn\d+$/.test(key) ? "weapon" : /^armor\d+$/.test(key) ? "armor" : null;
@@ -203,6 +204,13 @@ window.FieldGuide = (() => {
         related(field,value);
       }
       related("unit",row.mountmnr,"坐骑 · ");
+      for (const k of row.forms || []) related("unit",k,"同名 · ");
+      for (const k of row.summoned_by || []) related("spell",k,"召唤来源 · ");
+      for (const [path,dist] of Object.entries(GuideFilters.distributions(row))) {
+        const chance = p => p < 0.00005 ? "<0.005%" : +(100*p).toFixed(2)+"%";
+        add("原版 "+path,Object.entries(dist).map(([level,p])=>path+level+" · "+chance(p)).join(" / "),
+          "逐道系计算随机等级分布，同一组连点一同获得。各系概率不可相乘。不含装备和本局变动。");
+      }
       for (const value of random(row)) panel.append(element("p","随机法力 · " + value));
       if (row.gold_leader != null) add("指挥官估价",row.gold_leader);
       if (row.gold_troop != null) add("士兵估价",row.gold_troop);
@@ -229,13 +237,22 @@ window.FieldGuide = (() => {
       related("weapon",row.secondaryeffectalways,"附加 · ");
     } else if (kind === "spell") {
       related("spell",row.next_spell,"后续 · ");
+      for (const k of row.summons || []) related("unit",k,"召唤 · ");
+      if (row.nations) add("原版国家限制",row.nations.map(n=>info?.nations[n] || "#"+n).join(" / "));
       const known = GuideFilters.available(info);
       add("回合法术表",known ? "T" + info.turn + " · 国家 #" + info.nation +
         (known.has(+row.id) ? " · 已列入" : " · 未列入") : "未知",
         "按当前视角的编号匹配. 同编号可能受模组修改, 还需核对施法者和战场条件.");
     } else if (kind === "site") {
       add("地形",GuideFilters.locations(row).map(bit => GuideFilters.terrains[bit]).join(" / ") || "未标明");
-      add("产出",GuideFilters.income(row).map(k => (GuideFilters.outputNames[k] || k) + " +" + row[k]).join(" · ") || "未标明");
+      add(row.throne?"地点固有产出":"产出",GuideFilters.income(row).map(k => (GuideFilters.outputNames[k] || k) + " +" + row[k]).join(" · ") || "未标明");
+      if (row.throne) {
+        const bonus = ["士气","攻击","防御","魔抗","不死","精度","力量","火抗","冷抗","电抗","毒抗","恢复疲劳","气盾","动物敬畏",null,"黑暗视觉"];
+        const claimed = [...paths].filter(p=>+row[p+"2"]).map(p=>p+" +"+row[p+"2"]);
+        for (const [k,v] of row.claimed || []) claimed.push((bonus[k-1000] || "祝福 #"+k)+" "+(v>0?"+":"")+v);
+        add("宣称后 · 宝石和祝福",claimed.join(" · ") || "未记录","按原版地点表与 6.40 王座战斗记录。其余原始栏位不据此推断生效条件。");
+      }
+      add("效果索引",GuideFilters.siteEffects(row).join(" · ") || "—");
       for (const [key, val] of Object.entries(row)) {
         if (/^h?(mon|com)\d+$/.test(key)) related("unit",val,key.startsWith("h") ? "本国 · " : "招募 · ");
         if (/^sum\d+$/.test(key)) related("unit",val,"召唤 · ");
@@ -282,7 +299,7 @@ window.FieldGuide = (() => {
     const count = element("small"), back = action("返回", () => showRecord(...history.pop(),false));
     const history = [];
     query.type = "search";
-    query.placeholder = "编号、名称、招募国家或属性";
+    query.placeholder = "编号、名称、招募国、地点或属性";
     for (const [node, text] of [[filter,"分类"],[path,"魔法路径"],[query,query.placeholder]]) node.setAttribute("aria-label",text);
     options(filter,Object.entries(kinds).map(([k,v]) => [k,v + " · " + manifest.counts[k]]));
     options(path,[["","全部系别"],...[...paths].map((key,i) => [key,key + " " + pathNames[i]])]);
@@ -325,7 +342,8 @@ window.FieldGuide = (() => {
             !random(row).some(s => s.includes(path.value))) return false;
         if (extra.value === "random" ? !random(row).length : extra.value && (!row[extra.value] || row[extra.value] === "0")) return false;
         if (/^\d+$/.test(text)) return row.id === text;
-        return !text || row.id === text || [row.name, subtitle(row,kind),row.recruit?.join(" "), ...Object.keys(row).map(k=>titles[k] || k)]
+        return !text || row.id === text || [row.name, subtitle(row,kind),row.recruit?.join(" "),row.recruits?.join(" "),
+          kind==="site" && GuideFilters.siteEffects(row).join(" "), ...Object.keys(row).map(k=>titles[k] || k)]
           .join(" ").toLowerCase().includes(text);
       });
       count.textContent = result.length + " 条";
@@ -370,7 +388,7 @@ window.FieldGuide = (() => {
     current.append(manifestInfo);
     showRecord(kind,number,false);
   }
-  return {open,portrait,link,action,dialog,node};
+  return {open,portrait,link,action,dialog,node,data};
 })();
 document.addEventListener("DOMContentLoaded", () => {
   const {node,action} = FieldGuide;

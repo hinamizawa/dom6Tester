@@ -2,6 +2,24 @@
 const test=require("node:test"), assert=require("node:assert/strict");
 global.CombatMetrics=require("../dom6arena/desktop_web/combat-metrics.js");
 const M=require("../dom6arena/desktop_web/metrics.js");
+test("research in historical reports keeps zero, native names and the opposing design separate",()=>{
+  const settings={player:{research:{conjuration:0,alteration:5,evocation:0,construction:0,
+    enchantment:5,thaumaturgy:0,blood:0}},enemy:{research:{alt:0}},
+    _lab:{plan:{sides:[{research:[1,1,1,1,1,1,1]},{research:[2,2,3,4,5,6,7]}]}}};
+  assert.deepEqual(Object.values(M.researchLevels(settings,"player")),[0,5,0,0,5,0,0]);
+  assert.deepEqual(Object.values(M.researchLevels(settings,"enemy")),[2,0,3,4,5,6,7]);
+  assert.deepEqual(Object.values(M.researchLevels({player:{research:{evo:4}}},"player")),
+    [undefined,undefined,4,undefined,undefined,undefined,undefined]);
+});
+test("communion points follow transfer order and retain exact host lines",()=>{
+  const data={first:81,reused:[99],magic:{drains:[
+    {master:3,name:"Fire",shares:[{uid:7,after:28,gain:3,line:6},{uid:99,after:4,line:7}]},
+    {master:5,name:"Ice",shares:[{uid:null,after:5,line:2},{uid:7,after:31,gain:7,line:3}]}
+  ]}};
+  const series=M.fatigueSeries(data);
+  assert.deepEqual([...series.keys()],[7]);
+  assert.deepEqual(series.get(7).map(p=>[p.line,p.after,p.master,p.spell]),[[83,31,5,"Ice"],[86,28,3,"Fire"]]);
+});
 test("field and fort comparisons preserve all metrics in either order",()=>{
   const field={total:0}, relief={total:2,fort:1}, storm={total:2,fort:0,captured:0};
   assert.deepEqual(M.comparisonRows([field,relief,storm]),[
@@ -76,6 +94,11 @@ test("the main verdict uses the tactical winner and the two actual sides",()=>{
 test("aftermath counts preserve uncertainty, mounted bodies and the winner",()=>{
   assert.equal(M.aftermathText({}), "");
   assert.equal(M.aftermathText({native_defenses:5}), "独立军撤退损失未核实");
+  assert.equal(M.nativeCount({native_defenses:5},"enemy"),5);
+  const attacks = {native_side:"player",native_battles:3,native_attacks:3,native_defenses:0};
+  assert.equal(M.nativeCount(attacks,"player"),3);
+  assert.equal(M.nativeCount(attacks,"enemy"),0);
+  assert.equal(M.aftermathText(attacks), "独立军撤退损失未核实");
   const summary={native_defenses:5, native_retreat_losses:{reported:4,affected:3,units:25,commanders:2,mount_bodies:1},
     attacking_pretenders:{battles:5,captured_alive:1,unresolved:1,deaths:3,victory_deaths:2}};
   assert.match(M.aftermathText(summary),/23 兵、2 将、1 坐骑.*有记录 4\/5 场.*存活并占领 1\/4.*另有 1 场未核实.*获胜仍阵亡 2 场/);

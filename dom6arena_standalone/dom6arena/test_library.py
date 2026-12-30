@@ -123,7 +123,7 @@ def _rows(job, settings, data):
             attempt = int(game.rsplit("_", 1)[1])
             if (attempt < 1 or attempt in seen or row.get("attempt", attempt) != attempt
                     or row.get("mode", settings["mode"]) != settings["mode"]
-                    or row["player"] != settings["player"]["nation"]
+                    or ("staging_nation" not in row and row["player"] != settings["player"]["nation"])
                     or desktop_backup.national_slots(row, settings) !=
                     {settings["player"]["nation"], settings["enemy"]["nation"]}):
                 raise ValueError("战报与批次不一致")
@@ -235,7 +235,8 @@ def battle_summary(rows):
     native = sum("staging_nation" in r for r in rows)
     # A failed transfer can leave one trial under its staging nation. Use
     # each row's actual combatants for losses and wins. Preserve raw IDs too.
-    labels = {"player": rows[0]["player"], "enemy": 0 if native else rows[0]["enemy"]}
+    representative = next((r for r in rows if "staging_nation" in r), rows[0])
+    labels = {side: representative[side] for side in ("player", "enemy")}
     def control(row):
         if ("province_owner" in row or "game" in row) and not battlelog.valid_nation(row.get("province_owner")):
             return "unknown"
@@ -259,7 +260,11 @@ def battle_summary(rows):
             return None
         summary["average_losses"] = {str(n): {k: average(side, k) for k in fields} for side, n in labels.items()}
     if native:
-        summary.update(native_defenses=native, enemy_wins=sum(r["winner"] == r["enemy"] for r in rows))
+        attacks = sum(r.get("native_role") == "attacker" for r in rows if "staging_nation" in r)
+        summary.update(native_attacks=attacks, native_defenses=native - attacks, native_battles=native,
+                       native_side="player" if labels["player"] == 0 else "enemy",
+                       player_wins=sum(r["winner"] == r["player"] for r in rows),
+                       enemy_wins=sum(r["winner"] == r["enemy"] for r in rows))
         known = [x for r in rows if "staging_nation" in r
                  and isinstance(x := r.get("native_retreat_losses"), dict)
                  and all(type(x.get(k)) is int and x[k] >= 0 for k in ("units", "commanders", "mount_bodies"))
@@ -267,6 +272,9 @@ def battle_summary(rows):
         summary["native_retreat_losses"] = dict(
             reported=len(known), affected=sum(bool(x["units"] or x["mount_bodies"]) for x in known),
             **{k: sum(x[k] for x in known) for k in ("units", "commanders", "mount_bodies")})
+    if any(r.get("resource_costs") for r in rows):
+        from . import resource_ledger
+        summary["resource_costs"] = resource_ledger.batch_summary(rows)
     attacks = [(r, god) for r in rows for god in (r.get("pretender_outcomes") or ())
                if isinstance(god, dict) and god.get("attacker") is True]
     if attacks:
@@ -312,11 +320,13 @@ def describe(job, *, active=False, details=True):
     names = gamedata.nations()
     entry = dict(batch=job.name, game=game, campaign_id=campaign_id(settings), turn=turn, enemy_turn=settings["enemy"].get("turn", turn),
                  player=player, enemy=enemy, nations={n: names[n].name if n in names else str(n) for n in (player, enemy)},
-                 mode=settings["mode"], count=count, completed=len(rows), wins=sum(r["winner"] == player for r in scored),
+                 mode=settings["mode"], count=count, completed=len(rows), wins=sum(r["winner"] == r["player"] for r in scored),
                  attempted=len(rows) + len(data.get("failures", [])), scored=len(scored),
                  retained=sum(r["retained"] for r in rows), time=timestamp, size=_bytes(job), status=status, **notes)
     if settings.get("series_key"):
         entry["series"] = settings["series_key"]
+    if settings.get("_lab"):
+        entry["design"] = True
     if not details and settings.get("turn_hash") and not settings.get("_arena_plan"):
         entry["order_source"] = dict(turn=settings["turn_hash"], orders=settings.get("orders_hash"),
                                      provinces=[p.get("province") for p in settings["player"].get("picks", [])
@@ -324,13 +334,17 @@ def describe(job, *, active=False, details=True):
                                      god=bool(settings["player"].get("pretender")))
     if isinstance(settings.get("_arena_plan"), dict):
         entry["plan"] = {k: settings["_arena_plan"][k] for k in ("id", "version", "sha256")}
+    elif settings.get("plan_sources"):
+        entry["plan_sources"] = settings["plan_sources"]
     if any(r.get("deployment") and r.get("retained") for r in rows) or (
             (entry.get("plan") or any(r.get("opening") for r in rows)) and _path(job, "opening.zip").is_file()):
         entry["can_recover"] = True
-    if settings["enemy"].get("source_nation") == 0:
-        entry["nations"][enemy] = "独立军 (占位国)"
+    for side in ("player", "enemy"):
+        if settings[side].get("source_nation") != 0:
+            continue
+        entry["nations"][settings[side]["nation"]] = "独立军 (占位国)"
         if any("staging_nation" in row for row in rows):
-            entry["enemy"] = 0
+            entry[side] = 0
             entry["nations"][0] = "独立军"
     if details:
         settings.pop("order_snapshot", None)

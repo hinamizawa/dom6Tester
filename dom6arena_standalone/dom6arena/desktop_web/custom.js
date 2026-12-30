@@ -14,7 +14,7 @@ const CustomUnits = (() => {
   const references = (picks,info,kept=(p,u)=>!p.excluded.includes(u.key)) => picks.filter(p=>p.kind !== "custom").flatMap(p=>
     p.units.filter(u=>u.commander && u.uid != null && kept(p,u)).map(u=>({
       label:"T"+p.turn+" 省 "+p.province+" · "+u.commander+" #"+u.uid,
-      free:u.free_slots??[],
+      free:u.free_slots??[],position:u.position,
       ref:{kind:p.kind,province:p.province,seed:p.seed??null,phase:p.phase??"before",digest:info(p).turn_hash,uid:u.uid,type:u.id}
     })));
   function available(side, known) {
@@ -36,12 +36,12 @@ const CustomUnits = (() => {
       leaders.get(u.custom_group).push({key:u.key,label:u.commander,free:[0,1,2,3,4]});
     }
     const external=captains.map(c=>({...c,free:[...c.free]}));
-    for(const g of groups) {
+    for(const g of [...groups].sort((a,b)=>Number("slot" in b)-Number("slot" in a))) {
       if(!soldiers.has(g.id)) continue;
       const candidates=g.captain ? external.filter(c=>sameRef(c.ref,g.captain)) : leaders.get(g.leader)??[];
       if(g.captain && candidates.length!==1) continue;
       for(const leader of candidates) {
-        const slot=leader.free.findIndex(i=>g.stance===4 ? i===0 : i!==0);
+        const slot=leader.free.findIndex(i=>g.slot!=null ? i===g.slot : g.stance===4 ? i===0 : i!==0);
         if(slot<0) continue;
         links.set(g.id,{key:leader.key,label:leader.label,slot:leader.free.splice(slot,1)[0]+1});
         break;
@@ -54,11 +54,30 @@ const CustomUnits = (() => {
     levels[9]=Math.max(3,levels[9]);
     return levels;
   }
-  function fresh(groups, commander, base) {
+  function newId(groups) {
     let id;
     do id = crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fffffff;
     while (!id || groups.some(g=>g.id === id));
-    if (base) return {...structuredClone(base),id,prophet:false};
+    return id;
+  }
+  // The portable scenario's group numbers are ordinal, not campaign identities.
+  // A replacement scenario must not inherit an earlier group's personal filters.
+  function importScenario(groups,previous) {
+    const reserved=[...previous], ids=new Map();
+    for(const group of groups) {
+      const id=newId(reserved);
+      reserved.push({id});
+      ids.set(group.id,id);
+    }
+    return groups.map(g=>({...g,id:ids.get(g.id),...(g.leader?{leader:ids.get(g.leader)}:{})}));
+  }
+  function fresh(groups, commander, base) {
+    const id=newId(groups);
+    if (base) {
+      const group={...structuredClone(base),id,prophet:false};
+      delete group.slot;
+      return group;
+    }
     return {id,commander,count:1,type:commander ? 34 : 38};
   }
   function template(data) {
@@ -68,6 +87,30 @@ const CustomUnits = (() => {
       throw Error("请选择有效的自建军模板");
     return data.groups;
   }
+  function capacity(groups, ids, gear) {
+    if (!groups) return "装备格未知，请核对模组";
+    const counts=groups.map(()=>0), unknown=[];
+    for (const id of ids) {
+      const item=gear.get(id), i=groups.findIndex(([, ,types])=>types.includes(item?.type));
+      if (i<0 || item.unsupported) unknown.push("#"+id);
+      else counts[i]+=item.type==="2-h wpn"?2:1;
+    }
+    return [...groups.map(([label,max],i)=>label+" "+counts[i]+"/"+max+(counts[i]>max?" 超额":"")),
+      unknown.length?"无匹配栏位 "+unknown.join("、"):""].filter(Boolean).join(" · ") || "无装备格";
+  }
+  function matches(unit,row,country,role,trait,path,origin="",text="") {
+    const recruit = row?.recruit || [];
+    if ((country || role || origin || text) && !recruit.some(v=>{
+      const [name,entry,site]=v.split(" · ");
+      return (!country || name===country) && entry.endsWith(role) &&
+        (!origin || (origin==="常规" ? !site : entry.startsWith(origin))) && (!text || site?.toLowerCase().includes(text));
+    })) return false;
+    if (trait==="mod" && !unit[7] || trait==="base" && unit[7] ||
+        trait==="holy" && !(+row?.holy) || trait==="summon" && !row?.summoned_by?.length) return false;
+    if (!path && trait!=="magic") return true;
+    return [..."FAWESDNGBH"].some((p,i)=>(!path || p===path) && (unit[4]?.[i]>0 ||
+      !unit[7] && Object.keys(row||{}).some(k=>/^mask\d+$/.test(k) && (+row[k] & (128<<i)))));
+  }
   async function open(side) {
     const panel=armies[side], picks=selections[side], original=picks.find(p=>p.kind==="custom");
     const source=original ? pickInfo(original) : turns[side], nation=Number(panel.nation.value);
@@ -75,7 +118,10 @@ const CustomUnits = (() => {
     const active=()=>picks===selections[side] && nation===Number(panel.nation.value) &&
       (original ? picks.includes(original) && pickInfo(original)===source : turns[side]===source);
     status("正在读取本局兵种和装备…");
-    const catalog=await api("custom-catalog",null,{id:source.id});
+    const [catalog,guide]=await Promise.all([api("custom-catalog",null,{id:source.id}), FieldGuide.data().catch(()=>null)]);
+    const base=guide?.tables.unit || {}, spells=guide?.tables.spell || {};
+    const paths=[["","全部"],...[..."FAWESDNGBH"].map(p=>[p,p])];
+    const countries=[...new Set(Object.values(base).flatMap(r=>(r.recruit||[]).map(s=>s.split(" · ")[0])))].sort();
     if (!active()) return;
     status("");
     const units=new Map(catalog.units.map(u=>[u[0],u]));
@@ -105,6 +151,34 @@ const CustomUnits = (() => {
     function groupName(g) {
       return (groups.indexOf(g)+1)+". "+(g.commander?"将":"兵")+" · "+(g.name||units.get(g.type)?.[1]||"#"+g.type)+" × "+(g.count??1);
     }
+    function positionOf(g) {
+      if(!g.commander && g.stance===4) {
+        const owner=groups.find(row=>row.commander && row.id===g.leader);
+        if(owner)return [owner.x??0,owner.y??0];
+        const position=captains.find(c=>sameRef(c.ref,g.captain))?.position;
+        if(position)return position;
+      }
+      return [g.x??0,g.y??0];
+    }
+    function deploy() {
+      const placed=groups.filter(g=>g.commander || g.leader || g.captain);
+      if (!placed.length) throw Error("请先设置指挥官与小队");
+      const rows=placed.map(g=>{
+        const excluded=original?.excluded?.filter(k=>k.startsWith("c"+g.id+".")).length??0;
+        const [x,y]=positionOf(g);
+        return {...g,x,y,label:groupName(g).split(". ").slice(1).join(". ")+
+          (excluded?" · 原筛除 "+excluded+" 人":"")};
+      });
+      DeploymentBoard.open({title:panel.label+"自建军 · 布阵与命令",groups:rows,
+        selected:placed.includes(current)?current.id:rows[0].id,reverse:side!==id("attacker").value,
+        commit:draft=>{
+          for (const row of draft) {
+            const g=placed.find(g=>g.id===row.id);
+            for(const k of DeploymentBoard.copyFields) if(k in row) g[k]=row[k];
+          }
+          edit(current);
+        }});
+    }
     function refresh() {
       list.replaceChildren();
       total.textContent=groups.length+" 组 · "+groups.reduce((s,g)=>s+(g.count??1),0)+" 人";
@@ -127,6 +201,7 @@ const CustomUnits = (() => {
     const actions=element("div");
     button(actions,"＋ 指挥官",()=>add(true));
     button(actions,"＋ 士兵",()=>add(false));
+    button(actions,"布阵与批量命令",deploy);
     sidebar.append(total,actions,list,element("small","同组采用同一配置。单人设为 1，或复制本组后调整。可在主界面继续筛选个人和修改装备。"));
     function line(parent=detail) {
       const row=element("div");
@@ -169,7 +244,7 @@ const CustomUnits = (() => {
       }
     }
     function edit(g) {
-      current=g; refresh(); detail.replaceChildren(); detail.scrollTop=0;
+      current=g; refresh(); detail.oninput=null; detail.replaceChildren(); detail.scrollTop=0;
       if (!g) {detail.append(element("p","先添加指挥官或士兵，也可导入模板。"));return;}
       let row=line();
       row.append(element("strong",g.commander?"指挥官":"士兵"));
@@ -178,19 +253,36 @@ const CustomUnits = (() => {
         groups=groups.filter(x=>x!==g); edit(groups[0]);
       });
       const u=units.get(g.type);
+      if (u && !u[7]) row.prepend(FieldGuide.link("unit",u[0],u[1],true));
+      row=line();
+      const country=select(row,"原版招募", [["","全部"],...countries.map(n=>[n,n])],"",search);
+      const origin=select(row,"招募来源",[["","全部"],["常规","常规"],["首都限定","首都限定"],["后续解锁","后续解锁"]],"",search);
+      const role=select(row,"身份",[["","全部"],["指挥官","指挥官"],["士兵","士兵"]],"",search);
+      const trait=select(row,"特性",[["","全部"],["holy","神圣"],["magic","法力"],["summon","召唤"],
+        ["mod","Mod"],["base","未修改"]],"",search);
+      const magic=select(row,"道系",paths,"",search);
+      detail.append(element("small","招募、神圣、随机法力与召唤来源按原版图鉴筛选。模组兵种以本局名称和编号为准。"));
       row=line();
       const query=field(row,"名称或编号",element("input"));
-      query.type="search"; query.placeholder="输入英文名或 ID";
+      query.type="search"; query.placeholder="英文名、ID 或招募地点";
       const types=field(row,"本局兵种",element("select"));
       types.className="custom-type";
-      function search() {
+      let limit=120;
+      const more=button(row,"显示更多",()=>{limit+=120;search(true);});
+      function search(append) {
+        if(append!==true) limit=120;
         const q=query.value.trim().replace(/^#/,"").toLowerCase();
-        const choices=catalog.units.filter(([id,name])=>!q||String(id).startsWith(q)||name.toLowerCase().includes(q));
+        const choices=catalog.units.filter(u=>matches(u,base[u[0]],country.value,role.value,trait.value,magic.value,
+          origin.value,String(u[0]).startsWith(q)||u[1].toLowerCase().includes(q)?"":q));
         choices.sort((a,b)=>Number(String(b[0])===q)-Number(String(a[0])===q));
-        const shown=choices.slice(0,120);
-        if (!q && u && !shown.includes(u)) shown.unshift(u);
-        options(types,shown.map(u=>[u[0],"#"+u[0]+" "+u[1]+(u[7]?" · Mod":"")]),q?choices.length+" 种匹配，点击选择":"选择兵种");
-        if (!q && u) types.value=g.type;
+        const shown=choices.slice(0,limit);
+        more.hidden=choices.length<=limit;
+        if (!q && u && choices.includes(u) && !shown.includes(u)) shown.unshift(u);
+        options(types,shown.map(u=>{
+          const site=base[u[0]]?.recruit?.find(s=>s.split(" · ")[2] && (!country.value||s.split(" · ")[0]===country.value));
+          return [u[0],"#"+u[0]+" "+u[1]+(u[7]?" · Mod":"")+(site?" · "+site:"")];
+        }),choices.length+" 种匹配"+(limit<choices.length?" · 显示前 "+limit+" 种":""));
+        if (!q && shown.includes(u)) types.value=g.type;
       }
       query.oninput=search; search();
       types.onchange=()=>{
@@ -234,7 +326,7 @@ const CustomUnits = (() => {
         const ref=g.captain ? "r"+captains.findIndex(c=>sameRef(c.ref,g.captain)) : g.leader ? "g"+g.leader : "";
         if(!entries.some(([id])=>id===ref)) entries.push([ref,"原指挥官未选 · 按未编队处理"]);
         const leaderSelect=select(row,"带队指挥官",entries,ref,v=>{
-          delete g.captain; delete g.leader;
+          delete g.captain; delete g.leader; delete g.slot;
           if(v.startsWith("g")) g.leader=Number(v.slice(1));
           if(v.startsWith("r")) g.captain=captains[Number(v.slice(1))].ref;
           edit(g);
@@ -246,10 +338,51 @@ const CustomUnits = (() => {
         check(row,"联合解围时从堡内突围",g.inside,v=>g.inside=v);
       if (g.commander || g.leader || g.captain) {
         row=line();
-        number(row,"横坐标",g,"x",-15,15); number(row,"纵坐标",g,"y",-15,15);
+        const guarding=!g.commander && g.stance===4;
+        const x=number(row,"横坐标",g,"x",-15,15), y=number(row,"纵坐标",g,"y",-15,15);
+        if(guarding) {
+          [x.value,y.value]=positionOf(g);
+          x.disabled=y.disabled=true;
+        }
+        const board=element("canvas");
+        board.width=board.height=155;
+        board.title=guarding?"护卫跟随指挥官":"点击设置坐标，左上角 (-15, -15)";
+        row.append(board);
+        function position() {
+          const c=board.getContext("2d");
+          c.fillStyle="#e4ddc8"; c.fillRect(0,0,155,155);
+          c.fillStyle="#cac2aa";
+          for (let i=2;i<155;i+=25) { c.fillRect(i,0,1,155); c.fillRect(0,i,155,1); }
+          c.fillStyle="#958971"; c.fillRect(77,0,1,155); c.fillRect(0,77,155,1);
+          for (const other of [...groups.filter(o=>o!==g),g]) {
+            if (!(other.commander || other.leader || other.captain)) continue;
+            c.fillStyle=other===g?"#9f3616":"#355e68";
+            const [px,py]=positionOf(other);
+            c.fillRect((px+15)*5,(py+15)*5,5,5);
+          }
+        }
+        x.addEventListener("input",position); y.addEventListener("input",position); position();
+        board.onclick=e=>{
+          if(guarding)return;
+          const rect=board.getBoundingClientRect(), cell=v=>Math.max(-15,Math.min(15,Math.floor(v*31)-15));
+          x.value=g.x=cell((e.clientX-rect.left)/rect.width);
+          y.value=g.y=cell((e.clientY-rect.top)/rect.height);
+          position();
+        };
         select(row,"战斗命令",Object.entries(stances).filter(([v])=>g.commander?v!=="4":!["5","13"].includes(v)),
-          g.stance,v=>g.stance=Number(v));
-        select(row,"攻击目标",Object.entries(targets),g.target,v=>g.target=Number(v));
+          g.stance,v=>{
+            g.stance=Number(v);
+            if(g.stance===4) {g.target=0;g.formation=0;}
+            if(guarding || g.stance===4)edit(g);
+          });
+        select(row,"攻击目标",Object.entries(targets),guarding?0:g.target,v=>g.target=Number(v)).disabled=guarding;
+        if(!g.commander) {
+          select(row,"小队阵型",Object.entries(DeploymentBoard.formations),guarding?0:g.formation,
+            v=>g.formation=Number(v)).disabled=guarding;
+          if (g.leader) select(row,"编队栏位",[["","自动"],...[1,2,3,4,5].map(i=>[i-1,i])],
+            g.slot??"",v=>{if(v==="")delete g.slot;else g.slot=Number(v);});
+          detail.append(element("small","护卫跟随指挥官. 其余小队按自身坐标布阵, 实际阵型以回放为准."));
+        }
       }
       if(!g.commander) return;
       row=line();
@@ -265,19 +398,65 @@ const CustomUnits = (() => {
       vector(g,"gems","宝石",Array(9).fill(0),255);
       if(side==="enemy") detail.append(element("small","填写具体宝石数后优先使用本组设置，未改动的组跟随敌方宝石假设。"));
       row=line();
+      const allowed=source.catalog.filter(i=>!i.unsupported);
+      const slot=select(row,"栏位",[["","全部"],...[...new Set(allowed.map(i=>i.type))].sort().map(v=>[v,v])],"",listGear);
+      const itemQuery=field(row,"搜索物品",element("input"));
       const items=field(row,"装备",element("select"));
-      options(items,source.catalog.filter(i=>!i.unsupported).map(i=>[i.id,"#"+i.id+" "+i.name]),"选择装备");
-      button(row,"添加",()=>{if(items.value){(g.items??=[]).push(Number(items.value));edit(g);}});
+      const capacityLabel=element("small");
+      function listGear() {
+        const q=itemQuery.value.trim().toLowerCase().replace(/^#/,"");
+        options(items,allowed.filter(i=>(!slot.value || i.type===slot.value) &&
+          (!q || String(i.id).startsWith(q) || i.name.toLowerCase().includes(q))).map(i=>[i.id,"#"+i.id+" "+i.name]),"选择装备");
+        showCapacity();
+      }
+      function showCapacity() {
+        const chosen=items.value ? [Number(items.value)] : [];
+        capacityLabel.textContent=(chosen.length?"添加后 · ":"已用 · ")+capacity(catalog.slots?.[g.type],
+          [...(g.gear?.filter(Boolean)||g.items||[]),...chosen],gear);
+      }
+      itemQuery.oninput=listGear; items.onchange=showCapacity; listGear();
+      detail.append(capacityLabel);
+      button(row,"添加",()=>{
+        if(!items.value) return;
+        if(g.gear) {
+          const item=gear.get(Number(items.value)), start=catalog.slot_start[item.type];
+          const limits=catalog.slots?.[g.type]?.find(([, ,types])=>types.includes(item.type));
+          const slot=g.gear.findIndex((n,i)=>!n && i>=start && i<start+limits?.[1]);
+          if(slot<0) throw Error("无对应空格, 请先取下物品或改为自动分配");
+          g.gear[slot]=item.id;
+        } else (g.items??=[]).push(Number(items.value));
+        edit(g);
+      });
+      if (g.gear) {
+        row=line();
+        g.gear.forEach((id,i)=>{if(id)button(row,"栏位 "+(i+1)+" · "+(gear.get(id)?.name??"#"+id)+" ×",
+          ()=>{g.gear[i]=0;edit(g);});});
+        button(row,"改为自动分配",()=>{g.items=g.gear.filter(Boolean);delete g.gear;edit(g);});
+      }
       if (g.items?.length) {
         row=line();
-        g.items.forEach((id,i)=>button(row,(gear.get(id)?.name??"#"+id)+" ×",()=>{g.items.splice(i,1);edit(g);}));
+        g.items.forEach((id,i)=>button(row,(gear.get(id)?.name??"#"+id)+" ×",()=>{g.items.splice(i,1);edit(g);})
+          .prepend(FieldGuide.portrait("item",id,gear.get(id)?.name||"")));
       }
       row=line();
       const orders=g.orders??[];
       const actions={"-1":"空","-2":"变形","-3":"等待","-4":"射击","-5":"攻击","-6":"飞行攻击","0":"施法",...catalog.spells};
       const datalist=element("datalist"); datalist.id="custom-spell-list";
-      for(const [code,name] of Object.entries(actions)) datalist.append(new Option(name,code));
+      const school=select(row,"原版学派",[["","全部"],...["召唤","变化","塑能","构造","附魔","奇术","血系","神圣"]
+        .map((name,i)=>[i,name])],"",listSpells);
+      const path=select(row,"法术道系",paths,"",listSpells);
+      function listSpells() {
+        datalist.replaceChildren();
+        for(const [code,name] of Object.entries(actions)) {
+          const s=spells[code];
+          if (+code>0 && (school.value && String(s?.school)!==school.value ||
+              path.value && ![s?.path1,s?.path2].some(v=>"FAWESDNGBH"[v]===path.value))) continue;
+          datalist.append(new Option(name,code));
+        }
+      }
+      listSpells();
       detail.append(datalist);
+      row=line();
       for (let i=0;i<5;i++) {
         const input=field(row,"第 "+(i+1)+" 轮",element("input"));
         input.setAttribute("list",datalist.id);
@@ -289,18 +468,40 @@ const CustomUnits = (() => {
           g.orders=orders; text.textContent=actions[orders[i]]??"未知法术";
         };
       }
-      detail.append(element("small","脚本可按编号或英文名查找。空栏 -1，施法 0，等待 -3。施法条件、特殊能力和装备效果以实际战斗为准。"));
+      const risk=element("small");
+      detail.append(risk,element("small","脚本可按编号或英文名查找。空栏 -1，施法 0，等待 -3。施法条件、特殊能力和装备效果以实际战斗为准。"));
+      function verify() {
+        const unit={paths:g.paths||u[4],gems:g.gems,script:{slots:orders.map(id=>({id}))}};
+        const result=ScriptCheck.scan([{unit,source}],spells,ScriptCheck.levels(panel),nation);
+        risk.textContent=result.rows.filter(r=>r.issues.length).map(r=>"第 "+r.round+" 轮 #"+r.id+" · "+r.issues.join("、")).join(" / ");
+      }
+      detail.oninput=verify;
+      verify();
     }
     const file=element("input");
     file.type="file"; file.accept=".json"; file.hidden=true; footer.append(file);
+    const importSide=select(footer,"战场取兵",[[0,"A 进攻方"],[1,"B 防守方"]],side==="player"?0:1,()=>{});
+    let loading=0;
     file.onchange=async()=>{
       try {
         if(!file.files.length) return;
         if(file.files[0].size>2000000) throw Error("模板过大");
-        const next=template(JSON.parse(await file.files[0].text()));
+        const version=++loading, before=JSON.stringify(groups), army=Number(importSide.value);
+        const parsed=JSON.parse(await file.files[0].text());
+        const plan=["D6ArenaReport1","Dom6Tester-scenario-2"].includes(parsed?.format)?parsed.plan:parsed;
+        const data=plan?.format==="D6Arena1" ? await api("arena-design",null,{op:"army",plan,side:army}) : parsed;
+        const next=plan?.format==="D6Arena1" ? importScenario(template(data),original?.groups??[]) : template(data);
         await prepare(next);
+        if (!active() || !box.open || version!==loading) return;
+        if (before!==JSON.stringify(groups) || army!==Number(importSide.value)) throw Error("编辑期间布阵或取兵方已改变, 已保留草稿");
+        const reasons=[...(data.warnings||[])];
+        if (plan?.format==="D6Arena1") {
+          reasons.push("只导入该侧军队, 沿用当前战役的国家、科研与模组. 替换后不沿用旧自建军的个人筛选与装备调整.");
+          if(parsed.format==="D6ArenaReport1") reasons.push("按原方案取兵, 如需实际道系请先在自建战场固定后导出");
+        }
+        if (!confirm(["用导入的 "+next.length+" 组替换当前草稿?",...reasons].join("\n"))) return;
         groups=next; edit(groups[0]);
-        notice.textContent="已载入草稿。确认本局的兵种、模组、装备和带队人后应用。";
+        notice.textContent=["已载入草稿. 请核对兵种、模组、装备与带队人.",...reasons].join(" ");
       } catch(e){notice.textContent=e.message;}
       finally {file.value="";}
     };
@@ -310,7 +511,7 @@ const CustomUnits = (() => {
       const {units,rosterHash}=await api("roster",null,{id:source.id,side,pick,primaryId:turns[side].id});
       return {...pick,units,rosterHash,with_orders:false};
     }
-    button(footer,"导入模板",()=>file.click());
+    button(footer,"导入模板或战场",()=>file.click());
     button(footer,"导出模板",async()=>{
       const saved=structuredClone(groups);
       await prepare(saved);
@@ -336,6 +537,6 @@ const CustomUnits = (() => {
     document.body.append(box); box.showModal();
     if (current) edit(current); else add(true);
   }
-  return {open, fresh, template, references, sameRef, available, assignments, prophetPaths};
+  return {open, fresh, template, importScenario, references, sameRef, available, assignments, prophetPaths, capacity, matches};
 })();
 if(typeof module!=="undefined") module.exports=CustomUnits;

@@ -246,17 +246,22 @@ def _battle(raw, pick):
     return rows
 
 
-def records(raw, pick, orders=None):
+def records(raw, pick, orders=None, *, preview_hash=None):
     if pick["kind"] == "custom":
         from . import custom_units
         return custom_units.records(pick)
     if pick["kind"] == "battle":
-        return _battle(raw, pick)
-    if pick["kind"] in ("own", "observed") or is_visible_scout(raw, pick):
-        return _current(raw, pick, orders)
-    if pick["kind"] == "scout":
+        rows = _battle(raw, pick)
+    elif pick["kind"] in ("own", "observed") or is_visible_scout(raw, pick):
+        rows = _current(raw, pick, orders)
+    elif pick["kind"] == "scout":
         return scouts(raw, pick)
-    raise ValueError("未知的部队来源")
+    else:
+        raise ValueError("未知的部队来源")
+    if pick.get("layouts") or preview_hash:
+        from . import formation_edits
+        formation_edits.apply(rows, pick, preview_hash or hashlib.sha256(raw).hexdigest(), bool(preview_hash))
+    return rows
 
 
 def strategic_order(com, province, planes):
@@ -296,6 +301,7 @@ def describe(raw, pick, orders=None, *, planes=()):
         if com and (row.get("uid") is not None or "formation" in pick):
             tail = com["tail"]
             public["equipment"] = equipment.describe(row["id"], tail)
+            public["position"] = list(struct.unpack_from("bb", tail, 172))
             public["free_slots"] = [i for i, squad in enumerate(com["slots"]) if squad == 0xffffffff]
             public["gems"] = list(tail[141:150])
             public["paths"] = list(tail[build.T_PATHS:build.T_PATHS + 10])

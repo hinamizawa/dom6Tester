@@ -41,6 +41,21 @@ def _label(text):
     return text.strip()
 
 
+def annotate(output, data):
+    path, plan, ref = worlds.selected(output, data)
+    if (path.parent in _SESSIONS or plan["head"] != ref["version"] or data.get("sha256") != ref["sha256"]
+            or data.get("revision") != plan.get("revision", 0)):
+        raise ValueError("方案已变更或正在编辑，请刷新后再保存")
+    tags, notes = data.get("tags"), data.get("notes")
+    if (not isinstance(notes, str) or len(notes) > 4000 or not isinstance(tags, list) or len(tags) > 20
+            or any(not isinstance(t, str) or not 1 <= len(t.strip()) <= 32 for t in tags)):
+        raise ValueError("备注最多 4000 字，标签最多 20 个，每个 1 至 32 字")
+    plan.update(name=_label(data["name"]), notes=notes.strip(), tags=list(dict.fromkeys(t.strip() for t in tags)),
+                revision=plan.get("revision", 0) + 1)
+    _publish(path.parent, plan)
+    return plan
+
+
 def _version(files, meta, digest, previous):
     checks = worlds.inspect(files["ftherlnd"].parent, meta)
     stable = {k: backup._digest(v) for k, v in files.items() if k != "lastnation"}
@@ -80,6 +95,8 @@ def _create(output, source, name, meta, settings, game, batch, *, archive=None, 
                 cleaned[side]["has_custom"] = True
             if cleaned[side]["nation"] != meta[side]:
                 raise ValueError("测试世界的国家与来源不符")
+        if settings.get("plan_sources") and parent is None:
+            cleaned["plan_sources"] = settings["plan_sources"]
         cleaned["campaign_id"] = library.campaign_id(settings)
         plan = dict(id=identifier, name=_label(name), head=1, world=meta, settings=cleaned,
                     batch=batch, source_game=game, parent=parent, mods_hash=mods,
@@ -372,6 +389,8 @@ def dispatch(handler, data):
             return recover(handler.batch(data["batch"]), data["name"])
         if op == "fork":
             return fork(output, data)
+        if op == "annotate":
+            return annotate(output, data)
         if op == "undo":
             path, plan, ref = worlds.selected(output, data)
             if path.parent in _SESSIONS or data["version"] != plan["head"] or not plan.get("undo"):

@@ -1,4 +1,10 @@
 #map-layers div { max-height: min(480px, 63vh); overflow: auto; width: min(242px,78vw); }
+#march-routes { width:min(580px,92vw); max-height:82dvh; overflow:auto; color:var(--ink); background:var(--paper); }
+#march-routes h2 { font-size:18px; margin:0 0 10px; }
+#march-routes select { max-width:calc(100% - 90px); }
+#march-routes button { min-height:26px; margin:4px; font-size:13px; }
+#march-routes details { padding:8px; border-top:1px solid var(--line); }
+#march-routes summary { color:var(--accent); cursor:pointer; }
 #map-layers label:has(select) { justify-content: space-between; margin-top: 6px; }
 #map-layers select { font-size: 13px; padding: 3px; width: 115px; }
 @media (min-width: 1020px) {

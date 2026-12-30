@@ -161,7 +161,7 @@ def result(reports: list[dict], log: str, province: int, defender: int, pd: int,
     from .battle_details import battle_block
 
     pd = level(pd)
-    expected_views = 1 if defender == 0 else 2
+    expected_views = 1 if defender == 0 or (reports and reports[0]["attacker"] == 0) else 2
     if (len(reports) != expected_views or reports[0]["defender"] != defender
             or any(reports[0][key] != other[key] for other in reports[1:]
                    for key in ("attacker", "defender", "seed", "pd_start", "pd_end"))):

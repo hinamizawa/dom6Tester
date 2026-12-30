@@ -65,6 +65,7 @@ const OrderComparison = (() => {
       diff("所属小队","slot");
       diff("位置","position",position);
       diff("小队战术代码","orders",listed);
+      diff("小队阵型","formation",n=>["方阵","单线","疏线","散兵","双线"][n]??"#"+n);
       diff("成员编号","members",a=>a.join(", ") || "无");
       diff("战略命令","order",o=>Strategy.orderLabel(o));
       diff("后续姿态代码","stance");

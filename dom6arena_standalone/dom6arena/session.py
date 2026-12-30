@@ -4,6 +4,64 @@ import time
 from threading import Lock
 
 
+STEPS = {"queue": "等待可用进程", "inputs": "准备独立存档", "prepare": "生成战前世界",
+         "deploy": "核对编队与部署", "host": "结算战斗", "verify": "复核战报", "save": "保存结果"}
+
+
+def worker_step(work, step):
+    """Small, fixed-vocabulary progress channel independent of the worker's stderr."""
+    if step not in STEPS:
+        return
+    try:
+        path = work / "progress.log"
+        if path.is_symlink():
+            return
+        with path.open("ab") as stream:
+            stream.write(f"{step} {time.monotonic()}\n".encode("ascii"))
+    except OSError:
+        pass  # Diagnostics must never affect a trial's outcome.
+
+
+class WorkerProgress:
+    """The coordinator alone relays these events, so stdout stays line-delimited."""
+    def __init__(self, work, attempt):
+        self.path = work / "progress.log"
+        self.attempt = attempt
+        self.index = 0
+        self.step = "queue"
+        self.updated = self.reported = time.monotonic()
+
+    def poll(self, finished=False):
+        try:
+            # A worker writes at most one short row per step. Ignore an
+            # in-progress tail, unknown strings and malformed timestamps.
+            if self.path.is_symlink():
+                return
+            with self.path.open("rb") as stream:
+                lines = stream.read(1024).split(b"\n")[:-1]
+        except OSError:
+            lines = []
+        now = time.monotonic()
+        for line in lines[self.index:]:
+            self.index += 1
+            try:
+                step, stamp = line.decode("ascii").split()
+                changed = float(stamp)
+            except ValueError:
+                continue
+            if step not in STEPS or not self.updated <= changed <= now:
+                continue
+            self.step, self.updated, self.reported = step, changed, changed
+            yield self.event(now)
+        if not finished and now - self.reported >= 10:
+            self.reported = now
+            yield self.event(now, waiting=True)
+
+    def event(self, now, waiting=False):
+        return dict(stage="worker", attempt=self.attempt, step=self.step, label=STEPS[self.step],
+                    age=round(now - self.updated, 2), waiting=waiting)
+
+
 def diagnostic(error):
     """Keep a single error heading. Omit paths, arguments, tokens and filenames."""
     text = str(error or "").strip().split("\n", 1)[0].strip()
@@ -39,6 +97,9 @@ def description(event):
         return "输入快照完成"
     if event.get("stage") == "trial":
         return f"安排试跑 {event['attempt']}"
+    if event.get("stage") == "worker" and event.get("step") in STEPS:
+        waiting = f"  已等待 {int(event['age'])}s" if event.get("waiting") else ""
+        return f"试跑 {event['attempt']}  {STEPS[event['step']]}{waiting}"
     if event.get("error") or event.get("exit"):
         return "任务失败 · " + diagnostic(event.get("error"))
     return ""

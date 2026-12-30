@@ -139,7 +139,7 @@ function syncResearch(panel, touched = "all") {
     (changes.length ? ` · 已改 ${changes.length} 项` : "");
   const warnings = [];
   if (row?.independent) {
-    warnings.push("自动结算时, 无额外省防的独立守军按原生独立军参战, 施法由游戏决定。战前存档、独立军进攻、额外国家省防、敌方神域或手改科研时使用占位国, 可能改变编队。");
+    warnings.push("自动结算时, 原生独立军可进攻或防守, 施法由游戏决定。战前存档、要塞战、为独立军增加国家省防、神域或调整科研时使用占位国, 可能改变编队。");
   } else if (row && !row.profile) {
     warnings.push(row.details +
       (changes.length ? "手动修改的项目按输入值结算。" : "可手动调整。"));

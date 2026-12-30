@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 import hashlib
 import struct
 
-from . import arena_build as build, battle_scripts, gamedata, moddata, roster, trn_parse
+from . import arena_build as build, battle_scripts, formation_edits, gamedata, moddata, roster, trn_parse
 
 
 def unit_name(kind):
@@ -37,12 +37,13 @@ def placements(records, unknown, province, attacking):
             groups.append(dict(kind="squad", slot=slot, squad=squad, name=com["name"], province=province,
                                x=struct.unpack_from("b", tail, 152 + slot)[0],
                                y=struct.unpack_from("b", tail, 157 + slot)[0],
-                               count=sum(troops.values()), units=dict(troops)))
+                               count=sum(troops.values()), units=dict(troops), **formation_edits.display(com, slot)))
         if not com.get("separate_mark"):
             marks.append(dict(kind="commander", key=com.get("roster_key"), name=com["name"], province=province,
                               type_id=kind,
                               script=battle_scripts.describe(com, com.get("state")),
-                              x=x, y=y, count=1, held=False, units={unit_name(kind): 1}))
+                              x=x, y=y, count=1, held=False, units={unit_name(kind): 1},
+                              **formation_edits.display(com, -1)))
         marks.extend(groups)
     unattached = sum(sum(types.values()) for types in squads.values())
     return dict(marks=marks, unknown=unknown, held=0, unplaced=unattached)
@@ -82,7 +83,7 @@ def preview(turn, query, engine=None):
     if query.get("ledger"):
         from . import order_report
         try:
-            ledger = order_report.report(raw, orders, stale_orders, query["planes"])
+            ledger = order_report.report(raw, orders, stale_orders, query["planes"], mods=mods)
             if target := query.get("ledger_fort"):
                 ledger["projection"] = order_report.projected_siege(
                     raw, orders, ledger, target, query.get("ledger_water", False))
@@ -105,7 +106,8 @@ def preview(turn, query, engine=None):
     if "god" in query:
         choice = query["god"]
         if type(choice) is int:
-            return dict(participants.describe_god(raw, choice, orders), stale_orders=stale_orders)
+            return dict(participants.describe_god(raw, choice, orders), stale_orders=stale_orders,
+                        orders_hash=orders_hash)
         side = query["side"]
         god = participants.current_god(raw, choice["nation"], orders)
         intent = participants.check_god(god, choice)
@@ -129,7 +131,8 @@ def preview(turn, query, engine=None):
         for pick in query[side]:
             province = pick["province"]
             roster.fingerprint(pick, query["hash"], orders_hash if side == "player" else None)
-            rows = roster.records(raw, pick, orders if side == "player" else None)
+            rows = roster.records(raw, pick, orders if side == "player" else None,
+                                  preview_hash=None if query.get("siege") else query["hash"])
             excluded, = roster.exclusions([pick], [rows], [0])
             copies = {row["key"] for row in rows if "_god_uid" in pick
                       and participants.same_god(row, pick["_god_uid"], pick.get("_god_type", row["id"]))}
@@ -167,7 +170,7 @@ def preview(turn, query, engine=None):
                 squad = row["squad"]
                 if squad is None and row["uid"] is not None and not row["commander"]:
                     squad = 0xffffffff
-                com = dict(row["com"], roster_key=row["key"], name=row["commander"],
+                com = dict(row["com"], roster_key=row["key"], name=row["commander"], layout_marks=row.get("layout_marks", {}),
                            state=row.get("spec", {}).get("state")) if row.get("com") else None
                 records.append((row["id"], com, squad))
             placement = placements(records, 0, province, attacking)

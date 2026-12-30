@@ -167,6 +167,22 @@ def _blocked(body, item):
             or (item['nomindless'] and body['mor'] == 50))
 
 
+def capacities(kind):
+    """Compact slot groups for the editor, using the same mod-aware bodies as validate."""
+    body = _changes.get(kind, _bodies().get(kind))
+    if not body:
+        return None
+    result = []
+    for key, _, capacity, title, types in _GROUPS:
+        if not 0 <= body[key] <= capacity:
+            return None
+        if key == 'head' and body['crownonly']:
+            title, types = '头冠', ['crown']
+        if body[key]:
+            result.append([title, body[key], types])
+    return result
+
+
 def describe(kind, tail):
     """Expose only the slots and item IDs, never the complete command bytes."""
     from . import arena_build as build

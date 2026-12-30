@@ -4,6 +4,7 @@ from collections import Counter
 import re
 
 from .combat_magic import analyze_magic
+from .combat_review import death_evidence
 from .combat_catalog import weapon_types as _weapon_types
 
 CAST = re.compile(r"^.+? casts (.+)$")
@@ -209,10 +210,11 @@ def analyze(journal, participants, host=(), first=1):
             death = dict(death, line=death.get("line", first) - first + 1)
         # The host writes full "name the type" labels on fatigue lines.
         people.append(dict(p, script=slots, death=death))
-    events, _, unparsed = _events(rows)
+    events, actions, unparsed = _events(rows)
     for event in events:
         if not event.get("cast"):
             event["damage_type"] = _damage_type(event)
     magic = analyze_magic(rows, events, people, host, reused, journal["truncated"], first)
-    return dict(events=events, magic=magic, reused=reused, unparsed=unparsed, first=first,
+    deaths = death_evidence(journal, participants, host, first, events, actions, magic["matched"])
+    return dict(events=events, magic=magic, deaths=deaths, reused=reused, unparsed=unparsed, first=first,
                 count=len(rows), truncated=journal["truncated"])

@@ -29,7 +29,9 @@ def catalog():
     # data only, and actual availability is checked at the battle opening.
     from . import moddata
     gods = gamedata.pretender_chassis()
-    return dict(units=[[u.id, u.name, u.hp, u.mount or 0, list(u.paths), bool(u.unique),
+    return dict(slots={u.id: equipment.capacities(u.id) for u in gamedata.units().values()},
+                slot_start={kind: start for _, start, _, _, types in equipment._GROUPS for kind in types},
+                units=[[u.id, u.name, u.hp, u.mount or 0, list(u.paths), bool(u.unique),
                         u.id in gods, u.id in moddata.active_unit_ids]
                        for u in gamedata.units().values()
                        if u.id > 0 and u.hp > 0 and u.name and u.name.lower() != "no one"],
@@ -47,6 +49,12 @@ def layout(g):
     target = number(g.get("target", 0), 0, 9, "攻击目标")
     if stance not in STANCES or target not in TARGETS or (not g["commander"] and stance in (5, 13)):
         raise ValueError("战斗命令或目标无效")
+    if not g["commander"]:
+        number(g.get("formation", 0), 0, 4, "小队阵型")
+    if "slot" in g:
+        if g["commander"] or g.get("captain") or not g.get("leader"):
+            raise ValueError("只能为自建指挥官的小队指定编队栏位")
+        number(g["slot"], 0, 4, "小队栏位")
     return (number(g.get("x", 0), -15, 15, "横坐标"), number(g.get("y", 0), -15, 15, "纵坐标"),
             stance, target)
 
@@ -65,8 +73,8 @@ def loadout(unit, g):
         raise ValueError("至多五轮战斗命令")
     for action in spells:
         number(action, -6, build.T_SPELL_SLOT_MAX - 1, "脚本")
-        if action > 0 and action not in gamedata.spell_names():
-            raise ValueError(f"找不到法术 #{action}")
+        # Active mods can define IDs absent from the base catalogue.
+        # Preserve structurally valid slots. The editor reports missing labels.
     struct.pack_into("<5h", tail, 112, *(spells + [-1]*(5-len(spells))))
     if g.get("hero"):
         code = number(g["hero"], 1, 115, "英雄能力")
@@ -77,7 +85,13 @@ def loadout(unit, g):
     items = g.get("items", [])
     if not isinstance(items, list) or len(items) > 23:
         raise ValueError("装备列表无效")
-    if items:
+    if "gear" in g:
+        gear = g["gear"]
+        if items or not isinstance(gear, list) or len(gear) != 23:
+            raise ValueError("请保留一种装备格式, 指定位置时须提供 23 个栏位")
+        equipment.validate(unit.id, tail, gear)
+        struct.pack_into("<23H", tail, 0, *gear)
+    elif items:
         gear = [0]*23
         slots = equipment.describe(unit.id, tail)["slots"]
         for i in items:
@@ -149,7 +163,7 @@ def records(pick):
         barding = number(g.get("barding", 0), 0, 1999, "马铠")
         if barding and (not unit.mount or equipment._items.get(barding, {}).get("type") != "barding"):
             raise ValueError("请为有坐骑的单位选择有效马铠")
-        if not cmd and any(g.get(k) for k in ("paths", "items", "orders", "gems", "hero", "conservative")):
+        if not cmd and any(g.get(k) for k in ("paths", "items", "gear", "orders", "gems", "hero", "conservative")):
             raise ValueError("个人道系、装备和脚本仅适用于指挥官")
         leader = number(g.get("leader", 0), 0, 2**31-1, "带队组号")
         if cmd and (leader or g.get("captain")):
@@ -175,20 +189,30 @@ def records(pick):
     return rows
 
 
+def _indices(group):
+    # Explicit slots from a standalone scenario are local to its synthetic
+    # captain. Never remap a recorded squad to make room for a new group.
+    if "slot" in group:
+        return (group["slot"],)
+    return (0,) if group.get("stance") == 4 else range(1, 5)
+
+
 def assign(com, group, squad, *, warn):
     slots = list(com["slots"])
-    # Avoid overwriting recorded squads. Slot 0 is reserved for bodyguards.
-    indices = [0] if group.get("stance") == 4 else range(1, 5)
-    slot = next((i for i in indices if slots[i] == EMPTY), None)
+    x, y, stance, target = layout(group)
+    slot = next((i for i in _indices(group) if slots[i] == EMPTY), None)
     if slot is None:
         if warn:
             notice(f"自建军第 {group['id']} 组无空余小队位置, 保留为未编队士兵.")
         return None
     slots[slot] = squad
     tail = bytearray(com["tail"])
-    for i, value in enumerate(layout(group)):
+    if stance == 4:
+        x, y = struct.unpack_from("bb", tail, 172)
+        target = 0
+    for i, value in enumerate((x, y, stance, target)):
         struct.pack_into("<b", tail, 152 + i*5 + slot, value)
-    tail[176 + slot] = 0
+    tail[176 + slot] = 0 if stance == 4 else group.get("formation", 0)
     com.update(tail=bytes(tail), slots=slots, squads=[s for s in slots if s != EMPTY])
     return slot
 
@@ -198,7 +222,9 @@ def attach(rows, pick, *, warn, external=()):
     groups = defaultdict(list)
     for row in rows:
         groups[row["custom_group"]].append(row)
-    for position, group in enumerate(pick["groups"], 1):
+    # Resolve pinned scenario slots first. Adding an unpinned row earlier in
+    # the draft must never take a slot that belongs to a retained group.
+    for position, group in sorted(enumerate(pick["groups"], 1), key=lambda pair: "slot" not in pair[1]):
         soldiers = groups[group["id"]]
         if not soldiers or group["commander"]:
             continue
@@ -213,7 +239,7 @@ def attach(rows, pick, *, warn, external=()):
                 continue
             candidates = [r for ref, r in external if ref == captain]
         elif leader:
-            slots = (0,) if group.get("stance") == 4 else range(1, 5)
+            slots = _indices(group)
             leaders = [r for r in groups[leader] if r.get("com")]
             candidates = [r for r in leaders if any(r["com"]["slots"][i] == EMPTY for i in slots)][:1] or leaders[:1]
         else:
@@ -271,18 +297,21 @@ def preview_captains(picks, rosters, dropped, sources, *, god=None, primary=None
             elif row["key"] in keys:
                 continue
             captains.append(dict(ref=reference(pick, info["turn_hash"], row),
-                                 free=row["free_slots"], name=row["commander"]))
+                                 free=row["free_slots"], name=row["commander"],
+                                 position=row.get("position", [0, 0])))
     return captains
 
 
 def preview(rows, pick):
-    """Only expose other captains' names and available slots to a preview worker."""
+    """Supply external captains' positions for guards without sharing command bytes."""
     from . import arena_build as build
     reset(rows)
     external = []
     for data in pick.get("_captains", []):
+        tail = bytearray(build.COM_TAIL)
+        struct.pack_into("bb", tail, 172, *data.get("position", (0, 0)))
         com = dict(name=data["name"], slots=[EMPTY if i in data["free"] else 0 for i in range(5)],
-                   tail=bytes(build.COM_TAIL), separate_mark=True)
+                   tail=bytes(tail), separate_mark=True)
         external.append((data["ref"], dict(com=com)))
     attach(rows, pick, external=external, warn=False)
     return [(ref["type"], row["com"], None) for ref, row in external]

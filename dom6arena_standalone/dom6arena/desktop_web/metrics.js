@@ -1,6 +1,15 @@
 "use strict";
 
 const Metrics = (() => {
+  // Campaign requests use short keys. Standalone batches store full school
+  // names, with the ordered design as a fallback for older reports.
+  function researchLevels(settings, side) {
+    const profile = settings[side]?.research ?? {};
+    const design = settings._lab?.plan?.sides?.[side === "player" ? 0 : 1]?.research;
+    const keys = ["conj", "alt", "evo", "cons", "enc", "thau", "blood"];
+    const names = ["conjuration", "alteration", "evocation", "construction", "enchantment", "thaumaturgy", "blood"];
+    return Object.fromEntries(keys.map((key,i)=>[key,profile[key] ?? profile[names[i]] ?? design?.[i]]));
+  }
   function sideName(nation, names) {
     if (nation === 0) return "独立军 #0";
     if (nation > 0 && nation < 5) return "特殊怪物 #" + nation;
@@ -78,14 +87,19 @@ const Metrics = (() => {
       counts.unknown && "归属未知 " + counts.unknown + " 场"].filter(Boolean).join(" · ");
   }
 
+  function nativeCount(summary, side) {
+    if (side && side !== (summary?.native_side ?? "enemy")) return 0;
+    return summary?.native_battles ?? summary?.native_defenses ?? 0;
+  }
+
   function aftermathText(summary) {
     const extra = summary?.native_retreat_losses, god = summary?.attacking_pretenders;
     const lines = [];
     if (extra?.reported) {
       lines.push(`独立军撤退另损 ${extra.units - extra.commanders} 兵、${extra.commanders} 将` +
         (extra.mount_bodies ? `、${extra.mount_bodies} 坐骑` : "") +
-        ` (涉及 ${extra.affected} 场, 有记录 ${extra.reported}/${summary.native_defenses} 场)`);
-    } else if (summary?.native_defenses) {
+        ` (涉及 ${extra.affected} 场, 有记录 ${extra.reported}/${nativeCount(summary)} 场)`);
+    } else if (nativeCount(summary)) {
       lines.push("独立军撤退损失未核实");
     }
     if (god) {
@@ -203,6 +217,74 @@ const Metrics = (() => {
     }
     return [...map.values()].sort((a,b)=>b[2]-a[2]);
   }
+  function fatigueSeries(data) {
+    const groups = new Map(), reused = new Set(data.reused);
+    for (const d of data.magic.drains) {
+      for (const f of d.shares) {
+        if (f.uid == null || reused.has(f.uid) || !Number.isFinite(f.after) || !Number.isInteger(f.line)) continue;
+        if (!groups.has(f.uid)) groups.set(f.uid,[]);
+        groups.get(f.uid).push({...f,spell:d.name,master:d.master,line:f.line + data.first - 1});
+      }
+    }
+    for (const points of groups.values()) points.sort((a,b)=>a.line-b.line);
+    return groups;
+  }
+  function fatigueGraph(box,data,name,lineRef,filters) {
+    const groups= fatigueSeries(data);
+    if (!groups.size) return;
+    const items = Array.from(groups,([uid,points])=>[uid,name(uid)+" · "+points.length+" 次"]);
+    const member = select("共鸣成员",items), chart = element("div"), readout=element("p");
+    if (groups.has(filters.member)) member.value=String(filters.member);
+    const wrap=element("div");
+    wrap.className="fatigue-scroll";
+    chart.className="fatigue-graph";
+    wrap.append(chart);
+    readout.setAttribute("aria-live","polite");
+    box.append(element("h3","分摊后的疲劳"),member,readout,wrap,
+      element("small","横轴按该成员的主机记录顺序排列。只显示已关联的分摊, 点选标记查看原文。"));
+    function plot() {
+      const samples = groups.get(filters.member=Number(member.value));
+      const width=Math.max(520,samples.length*24 + 76), height=180;
+      const ymax = samples.reduce((peak,x)=>Math.max(peak,x.after),200);
+      const y = n=>height-16-(height-32)*n/ymax;
+      const x = i=>46 + (width-66)*i/Math.max(1,samples.length-1);
+      const svg = tag=>document.createElementNS("http://www.w3.org/2000/svg",tag);
+      const canvas=svg("svg");
+      canvas.setAttribute("width",width);
+      canvas.setAttribute("height",height);
+      canvas.setAttribute("aria-hidden","true");
+      chart.replaceChildren(canvas);
+      chart.style.width=width+"px";
+      for (const n of [0,100,200]) {
+        const guide=svg("path"), label=svg("text");
+        guide.setAttribute("d",`M34,${y(n)} H${width-5}`);
+        label.setAttribute("x",1);
+        label.setAttribute("y",y(n)+4);
+        label.textContent=n;
+        canvas.append(guide,label);
+      }
+      const path=svg("polyline");
+      path.setAttribute("points",samples.map((s,i)=>x(i)+","+y(s.after)).join(" "));
+      canvas.append(path);
+      samples.forEach((s,i)=>{
+        const summary = `第 ${i+1} 次 · ${name(s.master)} · ${s.spell} · +${s.gain} → ${s.after} · L${s.line}` +
+          (s.method==="order" ? " · 按顺序推定" : "");
+        const point=lineRef(s.line);
+        if (!(point instanceof Node)) return;
+        point.title=summary;
+        point.setAttribute("aria-label",summary);
+        point.className="fatigue-sample";
+        point.style.left=x(i)+"px";
+        point.style.top=y(s.after)+"px";
+        point.onfocus=point.onmouseenter=()=>{readout.textContent=summary;};
+        chart.append(point);
+        if (!i) readout.textContent=summary;
+      });
+      wrap.scrollLeft=0;
+    }
+    member.onchange=plot;
+    plot();
+  }
   function show(root,view,data,battle,q,lineRef) {
     const c = control("div"), box = element("div"), group = select("分组",CombatMetrics.groups[view]??[]);
     const nations = select("来源国家",[["","双方"],...[battle.result.player,battle.result.enemy].map(n=>[n,battle.nations[n]??n]),["?","未知"]]);
@@ -274,8 +356,9 @@ const Metrics = (() => {
             return cols.map(([k])=>k==="over"?list.filter(x=>x.f.after>=200).length:r[k]);
           }));
         }
+        fatigueGraph(box,data,name,lineRef,filters);
         add("逐次分摊",["主人","法术","成员","增加","分摊后","匹配","主机行"],m.drains.flatMap(d=>
-          d.shares.map(f=>[name(d.master),d.name,f.uid==null?f.name:name(f.uid),f.gain,f.after,f.method,f.line+data.first-1])));
+          d.shares.map(f=>[name(d.master),d.name,f.uid==null?f.name:name(f.uid),f.gain,f.after,f.method,lineRef(f.line+data.first-1)])));
       } else {
         box.append(element("p","仅估计单一法术与阵营。排除开战已有同类、首现过早、来源冲突和无法确认的记录。不会把召唤伤害计作法术直接伤害。"));
         add("潜在召唤来源",["法术","国家","召唤种类","出现数量","局内 ID","估计伤害"],m.summons.filter(h=>!nations.value||String(h.nation)===nations.value)
@@ -465,6 +548,6 @@ const Metrics = (() => {
     panel.append(bar,actions,output);
     return {panel,update};
   }
-  return {scoredRows,warningTitle,chartReady,interval,economy,actorKey,star,validNation,resultLabel,winnerName,landLabel,outcomes,controlText,comparisonRows,aftermathText,godText,advanced,show,damage,index,tsv,happened,conditional,groups,download,logExport,groupFilter,resolveGroup,predicates};
+  return {researchLevels,fatigueSeries,nativeCount,scoredRows,warningTitle,chartReady,interval,economy,actorKey,star,validNation,resultLabel,winnerName,landLabel,outcomes,controlText,comparisonRows,aftermathText,godText,advanced,show,damage,index,tsv,happened,conditional,groups,download,logExport,groupFilter,resolveGroup,predicates};
 })();
 if (typeof module !== "undefined") module.exports = Metrics;

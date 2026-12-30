@@ -58,6 +58,14 @@ class CustomTests(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<2h", leader["com"]["tail"],112),(-6,200))
             self.assertFalse(arena_build._allowed_spell_slot(0xfff9))
 
+    def test_preserve_unlisted_spell_in_a_valid_slot_only(self):
+        self.pick["groups"] = [dict(id=1,type=44,commander=True,orders=[12000])]
+        leader, = self.rows()
+        self.assertEqual(struct.unpack_from("<h", leader["com"]["tail"],112), (12000,))
+        self.pick["groups"][0]["orders"] = [0x4000]
+        with self.assertRaises(ValueError):
+            self.rows()
+
     def test_identity_equipment_filters_layout_and_comparison(self):
         public = roster.describe(b"", self.pick)
         self.assertEqual(public[0]["equipment"]["items"][0], 1)

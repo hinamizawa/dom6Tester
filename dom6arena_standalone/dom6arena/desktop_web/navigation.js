@@ -61,13 +61,13 @@ globalThis.WorkspaceNav = (() => {
       if (home.querySelector(".guide-browser").hidden) guide[0].click();
       scroll(home);
     });
-    const [map,results]=nav.querySelectorAll("a"), replays=nav.querySelector(".replay-option");
+    const map=nav.querySelector('a[href="#workspace"]'), results=nav.querySelector('a[href="#reports"]'), replays=nav.querySelector(".replay-option");
     map.textContent="战场地图";
     results.textContent="当前测试";
     nav.classList.add("workspace-groups");
     group("战役",campaign,link("国家视角","turn"),launch("查找存档","find-game"),
       id("open-library"),launch("重新读取","reload"));
-    group("战场",map,link("交战配置","battle-type"),link("双方部队","armies"),
+    group("战场",map,id("open-lab"),link("交战配置","battle-type"),link("双方部队","armies"),
       ...Object.values(armies).map(a=>action(a.label+"自建军",()=>a.custom.click(),a.custom)),
       link("地形与天平","field-source"),link("战场效果","global-source"),
       launch("围城计算","siege"),launch("战前方案","open-studio"));

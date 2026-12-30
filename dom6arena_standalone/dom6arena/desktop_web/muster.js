@@ -18,7 +18,12 @@ FieldGuide.plan = async function plan(source = null, number = null) {
   const report = p.scout_report || {units:[]};
   const province = {...p, scout_report:report};
   const original = source ? S.suggest(data,province) : {opts:{...R.defaults}};
-  const previous = source && selections.enemy.find(k => k.kind === "scout" && k.nation===0 && k.province===number);
+  const target = element("select");
+  options(target, [["enemy","敌方"],["player","我方"]]);
+  target.setAttribute("aria-label","独立军加入哪一方");
+  const existing = side => source && selections[side].find(k => k.kind === "scout" && k.nation===0 && k.province===number);
+  if (source && (existing("player") || armies.player.nation.value === "0") && !existing("enemy")) target.value = "player";
+  const previous = existing(target.value);
   const saved = previous && previous.sourceId===source.id ? previous.formation : null;
   const settings = {...R.defaults, ...original.opts, ...saved?.options};
   const drafts = new Map();
@@ -88,9 +93,16 @@ FieldGuide.plan = async function plan(source = null, number = null) {
   }),count,totals);
   const error = element("small");
   error.setAttribute("role","alert");
-  const losses=S.droppedExclusions(previous);
+  let losses=[];
   const caution=element("details"), acknowledge=element("input");
-  if (losses.length) {
+  function checkTarget() {
+    const current = existing(target.value);
+    apply.textContent = (current ? "更新" : "加入") + armies[target.value].label + (current ? "方案" : "");
+    losses = S.droppedExclusions(current);
+    caution.replaceChildren();
+    acknowledge.checked=false;
+    caution.hidden = !losses.length;
+    if (!losses.length) return;
     const label=element("label"," 确认重建这些模拟单位, 之后重新筛选");
     acknowledge.type="checkbox";
     label.className="guide-acknowledge";
@@ -105,9 +117,8 @@ FieldGuide.plan = async function plan(source = null, number = null) {
       kinds.get(kind).push(unit.key);
     }
     for (const [kind,keys] of kinds) caution.append(element("p",kind+" × "+keys.length+" · "+keys.join(", ")));
-    box.append(caution);
   }
-  const apply = action(previous ? "更新敌方方案" : "加入敌方",async () => {
+  const apply = action("加入",async () => {
     if (!draft || !source || S.validate(draft) || (losses.length && !acknowledge.checked)) return;
     apply.disabled = true;
     filters.inert = bar.inert = layout.inert = caution.inert = true;
@@ -115,9 +126,10 @@ FieldGuide.plan = async function plan(source = null, number = null) {
     try {
       const candidate = {kind:"scout",copy:"scout",nation:0,province:number,
         title:"推测独立军 · " + S.key(chosen), formation:structuredClone(draft)};
-      await addPick("enemy",candidate,source,"before",()=>box.open);
+      const side = target.value;
+      await addPick(side,candidate,source,"before",()=>box.open);
       if (!box.open) return;
-      if (selections.enemy.some(k => k.formation === candidate.formation)) box.close();
+      if (selections[side].some(k => k.formation === candidate.formation)) box.close();
       else error.textContent = "来源已变化或正在读取, 请重试.";
     } catch (problem) { error.textContent = problem.message; }
     finally {
@@ -127,11 +139,14 @@ FieldGuide.plan = async function plan(source = null, number = null) {
   });
   if (source) {
     apply.className = "primary";
-    bar.append(apply);
+    bar.append(target,apply);
+    box.append(caution);
+    target.onchange = () => { checkTarget(); if (draft) summary(); };
+    checkTarget();
   }
   box.append(error,element("small",source ?
     "保留可识别的实际单位及其编队, 仅补足不足的同兵种人数. 方案只带固定装备, 随机装备、法力、宝石与地点效果需另行核实." :
-    "可在没有存档时查阅或试算. 从地图上的侦察省份进入可将方案加入敌方."));
+    "可在没有存档时查阅或试算. 从地图上的侦察省份进入可将方案加入任一方."));
   function title(c) {
     return (data.names[c.base.row.pool] || "额外守军") + " · " + S.key(c);
   }

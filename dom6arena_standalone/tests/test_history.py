@@ -59,6 +59,19 @@ class HistoryTests(unittest.TestCase):
         self.manifest.write_text(json.dumps(dict(settings=self.settings, battles={"Demo": [self.row]},
                                                   source_hashes={self.settings["source_turn"]: self.key})))
 
+    def test_independent_player_wins_follow_the_actual_side_in_each_trial(self):
+        self.settings["player"]["source_nation"] = 0
+        self.row.update(player=0, winner=0, staging_nation=14, native_role="attacker", seed=1)
+        self.write()
+        data = json.loads(self.manifest.read_bytes())
+        # A later trial may use the staging country as a proxy.
+        data["battles"]["Demo"].append(dict(mode="auto", attempt=2, seed=2, player=14, enemy=12,
+                                             winner=14, game=self.job.name + "_002"))
+        self.manifest.write_text(json.dumps(data))
+        for details in (True, False):
+            entry = history.describe(self.job, details=details)
+            self.assertEqual((entry["scored"], entry["wins"]), (2, 2))
+
     def test_legacy_incomplete_and_absent_retained_flag(self):
         original = self.manifest.read_bytes()
         result = history.describe(self.job)

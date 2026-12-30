@@ -190,6 +190,7 @@ class BatchTests(unittest.TestCase):
                 process.wait.return_value = code
                 return process, None
             arena(work / "user-data", work.name)
+            backend.worker_step(work, "prepare")
             staged = work / "user-data" / "savedgames" / "Source"
             staged.mkdir()
             (staged / "turn.trn").write_bytes(b"source")
@@ -199,6 +200,7 @@ class BatchTests(unittest.TestCase):
             backend.dump(work / "result.json", dict(row, game=work.name))
             (work / "host.log.gz").write_bytes(gzip.compress(b"log"))
             (work / "battle.json.gz").write_bytes(gzip.compress(b"{}"))
+            backend.worker_step(work, "save")
             process = MagicMock()
             process.wait.return_value = 0
             return process, None
@@ -246,6 +248,15 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(gzip.decompress((job / "battle_details" / f"{game}.json.gz").read_bytes()), b"{}")
             self.assertEqual((job / "savedgames" / game / "ftherlnd").exists(), row["retained"])
         return [row for row in rows if row["retained"]]
+
+    def test_coordinator_relays_each_worker_before_releasing_its_scratch(self):
+        self.run_batch("reports_only", 5)
+        for number in range(1, 6):
+            events = [e for e in self.events if e.get("attempt") == number or
+                      e.get("result", {}).get("attempt") == number]
+            self.assertEqual([e.get("step") for e in events if e.get("stage") == "worker" and not e["waiting"]],
+                             ["prepare", "save"])
+            self.assertEqual(events[-1]["result"]["attempt"], number)
 
     def test_third_force_counts_and_retains_its_own_examples(self):
         def adjust(row):

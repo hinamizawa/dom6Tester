@@ -75,7 +75,7 @@ class TestCliArchive(unittest.TestCase):
     def test_clear_random_battlefield_sites_only_on_bundled_map(self):
         player = SimpleNamespace(id=67, name="Player")
         enemy = SimpleNamespace(id=75, name="Enemy")
-        field = dict(province=3, defender=75, mask=128, pd=1)
+        field = dict(province=3, defender=75, mask=128, pd=1, owners={3:75, 4:67})
         local = config.maps_dir() / "ww21duel" / "ww21duel.map"
         original = (config.RESOURCES_DIR / "maps" / "ww21duel" / local.name).read_bytes()
         with patch.object(arena, "_god_file_for"), patch.object(newgame, "create", return_value=""):
@@ -86,6 +86,7 @@ class TestCliArchive(unittest.TestCase):
                 arena._ensure_arena(name, 2, player, enemy, [], "ww21duel", 1, 2, battlefield=field)
                 output = (config.maps_dir() / name / (name + ".map")).read_text(encoding="utf8")
                 self.assertEqual("#setland 3\n#killfeatures\n#owner 75" in output, name == "Bundled")
+                self.assertIn("#setland 4\n#owner 67\n", output)
                 self.assertEqual("#feature 874" in output, name == "Custom")
         self.assertEqual(local.read_bytes(), original + b"\n#setland 3\n#feature 874\n")
 

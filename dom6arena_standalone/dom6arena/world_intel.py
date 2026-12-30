@@ -306,6 +306,60 @@ def _stock():
                 for r in csv.DictReader(stream, delimiter="\t")}
 
 
+def _characters(data):
+    for country in data["countries"].values():
+        for role in ("god", "prophet"):
+            if person := country.get(role):
+                yield role, None, person
+    for person in data["heroes"]:
+        if person.get("uid") is not None:
+            yield "hero", None, person
+    for g in data["globals"]:
+        if person := g.get("caster"):
+            yield "caster", g["spell"], person
+
+
+def _timelines(rows):
+    """Attach only contiguous, unambiguous changes to the current portraits.
+
+    Keep the last observation of disconnected episodes separately. Presence on
+    the board or in the global list is not evidence of a current map location.
+    """
+    fields = ("province", "hp", "dead", "deaths", "reform", "xp", "kills", "melee",
+              "paths", "gems", "equipment", "injuries", "hero", "orders", "stance", "target", "xy", "rank")
+    previous, last = {}, []
+    for row in rows:
+        turn = row["turn"]
+        by_key = defaultdict(list)
+        for role, spell, person in row.pop("characters"):
+            by_key[role, spell, person["nation"], person["uid"]].append(person)
+        current = {}
+        for key, matches in by_key.items():
+            if len(matches) != 1:
+                continue
+            person = matches[0]
+            earlier = previous.get(key)
+            if (earlier and earlier[0] + 1 == turn
+                    and all(earlier[1][k] == person[k] for k in ("type", "commander", "name"))):
+                _, before, log = previous.pop(key)
+                changes = {k: [before[k], person[k]] for k in fields if k in before and k in person
+                           and before[k] != person[k] and before[k] is not None and person[k] is not None}
+                if changes:
+                    log["changes"].append([turn, changes])
+            else:
+                log = dict(first=turn, changes=[])
+            if person.get("province"):
+                log["location"] = [turn, person["province"]]
+            current[key] = (turn, person, log)
+        for (role, spell, nation, uid), (end, person, log) in previous.items():
+            last.append(dict(role=role, spell=spell, nation=nation, uid=uid, name=person["name"],
+                             type=person["type"], turn=end, location=log.get("location")))
+        previous = current
+    for _, person, log in previous.values():
+        person["timeline"] = log
+    return last[::-1]
+
+
 def _compact(data):
     return dict(turn=data["turn"], relations=data["relations"], globals=[
         [g["nation"], g["spell"]] for g in data["globals"]],
@@ -314,7 +368,8 @@ def _compact(data):
         heroes=[[r["uid"], r.get("nation")] for r in data["heroes"] if r.get("uid") is not None],
         thrones={r["province"]: [r["owner"], r["fort"], r.get("claimant")] for r in data.get("thrones", ())},
         mercenaries=[[m["name"], m["employer"], m["turns"]] for m in data["mercenaries"]],
-        items={k: v for k, v in data["items"].items() if v > 0}, warnings=data["warnings"])
+        characters=list(_characters(data)),
+        items=data["items"], warnings=data["warnings"])
 
 
 def _matches(entry, active):
@@ -387,11 +442,13 @@ def inspect(turn, info, root=None):
         except (ValueError, OSError, KeyError, IndexError, TypeError, struct.error):
             view["warnings"].append("没有可核对的同分支档案. 仅显示本回合内记录.")
     view["history"]["rows"].append(_compact(view))
+    view["lastSeen"] = _timelines(view["history"]["rows"])
     view["names"] = {n: row.name for n, row in gamedata.nations().items() if n in view["countries"]}
     people = [p for c in view["countries"].values() for p in (c["god"], c["prophet"])]
     people += view["heroes"] + [m.get("captain") for m in view["mercenaries"]]
     people += [s.get("caster") for s in view["globals"]]
     kinds = {p["type"] for p in people if p and "type" in p}
+    kinds.update(r["type"] for r in view["lastSeen"])
     for company in view["mercenaries"]:
         kinds.update(company.get("troops", {}))
         kinds.update(company.get("mounts", {}))

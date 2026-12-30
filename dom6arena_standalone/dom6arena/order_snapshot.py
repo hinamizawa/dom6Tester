@@ -97,6 +97,8 @@ def describe(rows, picks, planes, gems=None):
         if key not in groups:
             mark = dict(slot=slot + 1, count=0, orders=[tail[162 + slot], tail[167 + slot]],
                         position=[struct.unpack_from("b", tail, i + slot)[0] for i in (152, 157)])
+            if tail[176 + slot]:
+                mark["formation"] = tail[176 + slot]
             groups[key] = mark
             leader["squads"].append(mark)
         groups[key]["count"] += 1

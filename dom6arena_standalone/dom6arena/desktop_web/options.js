@@ -49,8 +49,7 @@ function setupBattleOptions() {
   function refreshDefense() {
     const sea = /(^|\+)(sea|deep)(\+|$)/.test(id("terrain").value);
     const side = defender(), {label, nation} = armies[side];
-    const independent = armies.enemy.nation.value === "0";
-    const proxy = independent && side === "enemy";
+    const proxy = nation.value === "0";
     pdInput.setCustomValidity("");
     const owner = nation.value ? nation.selectedOptions[0].text : "请选择国家";
     const only = hasForce(side) && !selections[side].length && !armies[side].pretender.selected;

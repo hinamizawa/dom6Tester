@@ -13,7 +13,7 @@ const testLibrary = (() => {
     id("compare-tests").textContent = `比较配置 (${comparing.size})`;
     id("compare-tests").disabled = comparing.size < 2;
     id("retest-selected").textContent = "按最新命令复测 (" + comparing.size + ")";
-    id("retest-selected").disabled = running || !comparing.size;
+    id("retest-selected").disabled = running || !comparing.size || entries.some(e=>e.design && comparing.has(e.batch));
     id("clear-tests").hidden = !comparing.size;
   }
 
@@ -84,23 +84,24 @@ const testLibrary = (() => {
       ["战场", [choice("terrain", settings.terrain), settings.attacker && choice("attacker", settings.attacker) + "进攻",
         dominionLabel(settings.dominion), settings.pd != null ? "省防 " + settings.pd : ""].filter(Boolean).join(" · ")],
       ["战斗类型", FortBattle.describe(settings.fort_battle)],
-      ["世界效果", globalThis.BattleEffects?.describe(settings.world_options) ?? "旧方案"],
+      ["世界效果", entry.design ? "自建战场" : globalThis.BattleEffects?.describe(settings.world_options) ?? "旧方案"],
       ["存档策略", choice("retention", settings.retention) || "旧版记录"],
       ["Mod 顺序", Array.isArray(settings.mods) ? settings.mods.join(" → ") : settings.mods]
     ];
     for (const side of ["player", "enemy"]) {
       const army = settings[side], label = armies[side].label;
-      const levels = Object.entries(army.research ?? {}).map(([key, value]) => (schools[key] ?? key) + value);
+      const levels = Object.entries(Metrics.researchLevels(settings, side))
+        .filter(([, value]) => value != null).map(([key, value]) => schools[key] + value);
       const sources = Array.isArray(army.picks) ? army.picks.map(p => p.title ||
-        (p.province != null ? "省份 " + p.province : p.kind)) : [];
+        (p.kind==="custom" ? (entry.design ? "自建战场" : "自建军") : p.province != null ? "省份 " + p.province : p.kind)) : [];
       if (army.pretender) sources.push("神明 #" + army.pretender.uid);
       const evidence = army.researchEvidence;
       const origin = evidence?.source === "turn" ? "国家存档" : evidence?.source === "replay" ? "战斗回放" :
         evidence?.fallback === 8 ? "模拟默认" : "";
       const basis = origin ? `T${evidence.turn} · ${origin} · ` : "";
       lines.push([label, sideName(entry, side)], [label + "来源", sources.join("、")],
-        [label + "科研", side === "enemy" && entry.summary?.native_defenses ?
-          `原生独立军 ${entry.summary.native_defenses} 场, 由游戏决定` : basis + (levels.join(" ") || "测试局默认")]);
+        [label + "科研", Metrics.nativeCount(entry.summary, side) ?
+          `原生独立军 ${Metrics.nativeCount(entry.summary, side)} 场, 由游戏决定` : basis + (levels.join(" ") || "测试局默认")]);
     }
     fields(id("test-fields"), lines);
     // Preserve the original case parameters, including less common settings and source hashes.
@@ -147,10 +148,10 @@ const testLibrary = (() => {
     ].filter(Boolean).join(" ");
     id("test-reports").disabled = running || isRunning || !entry.rows.length;
     id("test-reuse").disabled = running || isRunning;
-    id("retest-current").disabled = running || isRunning || Boolean(entry.plan);
+    id("retest-current").disabled = running || isRunning || Boolean(entry.plan || entry.design);
     id("retest-current").title = entry.plan ? "请从战前方案与存储重测" : "";
     id("retest-compare-previous").hidden = isRunning || !entries.some(e => e.batch === entry.settings?.retest_of);
-    id("test-reuse").textContent = entry.plan ? "从战前方案重新配置" : "复制配置";
+    id("test-reuse").textContent = entry.design ? "在自建战场中打开" : entry.plan ? "从战前方案重新配置" : "复制配置";
     id("test-name").value = entry.name;
     id("test-note").value = entry.note;
     id("test-settings").open = false;
@@ -322,6 +323,10 @@ const testLibrary = (() => {
   id("test-reports").onclick = () => perform(showReports);
   id("test-reuse").onclick = () => perform(async () => {
     if (running || !detail) return;
+    if (detail.design) {
+      window.open("arena-design?batch="+encodeURIComponent(detail.batch),"_blank","noopener");
+      return;
+    }
     report(detail.plan ? "正在核对战前方案版本…" : "正在核对双方历史回合与部队…");
     if (await (detail.plan ? Studio.restoreHistory(detail.plan) : reuseBatch(detail.batch))) {
       dialog.close();
@@ -437,5 +442,15 @@ const testLibrary = (() => {
     message.textContent = "已创建独立战前存档 · " + result.path;
   });
 
+  if (typeof BroadcastChannel!=="undefined" && typeof window!=="undefined") {
+    const channel=new BroadcastChannel("dom6-"+location.pathname.split("/")[1]);
+    channel.onmessage=({data})=>{
+      if (data?.type!=="lab-reports" || !/^Arena\d{6}_[a-z0-9_]{8}$/.test(data.batch) || running) return;
+      perform(async()=>{
+        await select({batch:data.batch});
+        if(detail?.design && detail.batch===data.batch) showReports();
+      });
+    };
+  }
   return {refresh, openExport};
 })();

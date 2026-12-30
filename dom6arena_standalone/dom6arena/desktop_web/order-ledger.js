@@ -134,6 +134,56 @@ globalThis.OrderLedger = (() => {
     return {recruit:priceKnown ? recruit : null,defence:pdKnown ? defence : null};
   }
 
+  // Reconcile two snapshots. A transfer between commanders cancels in the
+  // total. A treasury withdrawal and its matching carrier gain cancel too.
+  function movements(report) {
+    const {opening,current}=report;
+    if(!current) return null;
+    const start=budget(opening),end=budget(current),gold=goldChanges(report);
+    const previous=new Map(opening.leaders.map(c=>[c.uid,c]));
+    const changes=(read)=>{
+      const rows=[];
+      for(const c of current.leaders) {
+        const delta=read(c)-read(previous.get(c.uid));
+        if(delta) rows.push({c,delta});
+      }
+      return rows;
+    };
+    const reconcile=(before,now,carriers,gifts,declared)=>{
+      const carried=carriers.reduce((n,r)=>n+r.delta,0);
+      const sent=gifts?.reduce((n,r)=>n+(r.kind==="item"?1:r.value),0)??null;
+      const residual=[before,now,sent,declared].every(Number.isFinite)?
+        now-before+carried+sent+declared:null;
+      return {before,now,carriers,carried,gifts,sent,declared,residual};
+    };
+    const byPath=Object.keys(resources).map(key=>{
+      const orders=current.leaders.filter(c=>c.costs?.[key]);
+      const carriers=key==="gold"?[]:changes(c=>c.gems[key]??0);
+      const gifts=current.gifts?.filter(g=>g.kind===key);
+      const amount=key==="gold"?gold.recruit:(end.expenses[key]??0);
+      return {key,orders,...reconcile(start.wallet?.[key],end.wallet?.[key],carriers,gifts,amount)};
+    });
+    const oldItems=new Map(opening.treasury?.items),newItems=new Map(current.treasury?.items);
+    const stock=(view,map,k)=>view.treasury?(map.get(k)??0):null;
+    const counts=c=>{
+      const items=new Map();
+      for(const [,k] of c.items||[]) items.set(k,(items.get(k)??0)+1);
+      return items;
+    };
+    const worn=new Map([...opening.leaders,...current.leaders].map(c=>[c,counts(c)]));
+    const ids=new Set([...oldItems.keys(),...newItems.keys(),...[...worn.values()].flatMap(m=>[...m.keys()]),
+      ...(current.gifts??[]).filter(g=>g.kind==="item").map(g=>g.value)]);
+    const items=[];
+    for(const key of ids) {
+      const carriers=changes(c=>worn.get(c).get(key)??0);
+      const gifts=current.gifts?.filter(g=>g.kind==="item"&&g.value===key);
+      const before=stock(opening,oldItems,key),now=stock(current,newItems,key);
+      if(carriers.length || gifts?.length || before!==now)
+        items.push({key,...reconcile(before,now,carriers,gifts,0)});
+    }
+    return {byPath,items,unresolved:current.leaders.filter(c=>c.amounts&&!c.costs)};
+  }
+
   // Compare identities, not names or vector order. Squad membership is a set
   // of UIDs, even when every soldier on each side has the same unit type.
   const operation=c=>[c.code,c.destination,c.subject,c.amounts,c.target_province,c.site_slot,c.fort];
@@ -196,7 +246,7 @@ globalThis.OrderLedger = (() => {
     return {latest:{version:report.version,view:report.current,at:Date.now()},
       previous:history?.latest.view,previousVersion:history?.latest.version,previousTime:history?.latest.at};
   }
-  return {resources,engineering,sum,loose,script,order,groupBy,overview,battleGroups,budget,goldChanges,compare,remember};
+  return {resources,engineering,sum,loose,script,order,groupBy,overview,battleGroups,budget,goldChanges,movements,compare,remember};
 })();
 
 if (typeof module !== "undefined") module.exports = globalThis.OrderLedger;

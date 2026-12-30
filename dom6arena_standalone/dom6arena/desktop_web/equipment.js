@@ -74,6 +74,7 @@ function setupPretender(side, label, field) {
       const data = await api("pretender", null, {id: info.id, side, nation});
       if (version !== revision) return;
       god = data.god;
+      if (god) rosterVersions.set(god, data.orders_hash || null);
       if (!god) {
         detail.textContent = data.reason || "当前回合无法确认这位神明的参战记录。";
         return;

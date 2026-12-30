@@ -91,12 +91,17 @@ def national_slots(row, settings):
     if "staging_nation" not in row:
         return {row["player"], row["enemy"]}
     slot = row["staging_nation"]
-    enemy = settings.get("enemy", {})
-    if (settings.get("mode") != "auto" or settings.get("attacker") != "player"
-            or row["enemy"] != 0 or enemy.get("source_nation") != 0
-            or type(slot) is not int or slot in (0, row["player"]) or slot != enemy.get("nation")):
+    side, other = ("player", "enemy") if row["player"] == 0 else ("enemy", "player")
+    army = settings.get(side, {})
+    attacker = settings.get("attacker")
+    role = "attacker" if attacker == side else "defender"
+    if (settings.get("mode") != "auto" or attacker not in (side, other)
+            or row.get("native_role", "defender") != role or row[side] != 0
+            or army.get("source_nation") != 0 or not row[other]
+            or settings.get(other, {}).get("nation") != row[other]
+            or type(slot) is not int or slot in (0, row[other]) or slot != army.get("nation")):
         raise ValueError("独立军战报与占位国家不符")
-    return {row["player"], slot}
+    return {row[other], slot}
 
 
 def arena_name(row):

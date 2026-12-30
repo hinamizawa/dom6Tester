@@ -223,7 +223,72 @@ def _same_campaign(raw, orders):
             re.fullmatch(re.escape(original) + r"_copy[0-9]+", saved) is not None)
 
 
-def report(raw, orders, stale, planes):
+def _changed_recipes(mods, tables):
+    """Treat edited definitions as unverified, including named selections."""
+    from . import moddata, siege_stats
+    changed = {"item": set(), "spell": set()}
+    for path in mods:
+        for command, argument in siege_stats._commands(path):
+            for kind in changed:
+                if command == "clearall" + kind + "s":
+                    changed[kind].update(tables[kind])
+                elif command in ("select" + kind, "new" + kind):
+                    if argument.isdecimal():
+                        changed[kind].add(str(int(argument)))
+                    elif command.startswith("select"):
+                        name = moddata._string(argument).casefold()
+                        matches = [key for key, row in tables[kind].items() if row["name"].casefold() == name]
+                        changed[kind].update(matches or tables[kind])
+    return changed
+
+
+def _declared_costs(order, recipe):
+    """Attribute recorded quantities only. Never substitute a catalogue price."""
+    amounts = order["amounts"]
+    if order["code"] in FORGE:
+        paths = [recipe.get("mainpath")]
+        if recipe.get("secondarypath"):
+            paths.append(recipe["secondarypath"])
+        if (len(amounts) != 2 or len(paths) == 1 and amounts[1] != 0
+                or len(set(paths)) != len(paths)
+                or any(not p or len(p) != 1 or p not in records.RESOURCES for p in paths)):
+            return
+        amounts = amounts[:len(paths)]
+    elif order["code"] in RITUAL:
+        path = recipe.get("path1", "")
+        if (str(recipe.get("ritual")) != "1" or str(recipe.get("path2")) != "-1"
+                or str(recipe.get("pathlevel2")) != "0" or not str(path).isdecimal()
+                or int(path) >= len(records.RESOURCES) or len(amounts) != 1):
+            return
+        paths = [records.RESOURCES[int(path)]]
+    else:
+        return
+    if all(type(n) is int and 0 < n <= 65535 for n in amounts):
+        return dict(zip(paths, amounts))
+
+
+def _attribute_orders(current, mods):
+    orders = [c for c in current["leaders"] if c["code"] in RITUAL | FORGE]
+    if not orders:
+        return
+    from . import field_guide
+    try:
+        guide = field_guide.catalogue()
+        tables = guide["tables"]
+        changed = _changed_recipes(mods, tables)
+        current["cost_source"] = {k: guide["manifest"].get(k) for k in ("source", "version")}
+        for order in orders:
+            kind = "item" if order["code"] in FORGE else "spell"
+            key = str(order["subject"])
+            if key not in changed[kind] and key in tables[kind]:
+                costs = _declared_costs(order, tables[kind][key])
+                if costs:
+                    order["costs"] = costs
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        current["warnings"].append("无法核对图鉴或模组的资源道系，保留原始记录量。")
+
+
+def report(raw, orders, stale, planes, *, mods=()):
     """The turn and its single paired read also supply all selected rosters."""
     own = research.file_nation(raw)
     last = max((hi for _, hi in planes), default=trn_parse.DEFAULT_PROVINCE_MAX)
@@ -246,6 +311,7 @@ def report(raw, orders, stale, planes):
                     current["warnings"].append("本回合省份范围不一致, 未合并命令中的省级统计.")
                     current["lands"] = None
             result.update(status="ready", current=current, version=hashlib.sha256(orders).hexdigest())
+            _attribute_orders(current, mods)
             views.append(current)
         except INVALID:
             result["status"] = "unreadable"

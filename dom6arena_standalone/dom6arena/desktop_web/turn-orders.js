@@ -56,7 +56,8 @@ globalThis.TurnOrders = (() => {
   function strategic(c) {
     const order=c.order || L.order(c,report.opening.lands?.[c.province],report.nation);
     return [order,c.destination && "→ "+label(c.destination), c.subject!=null && ([11,71].includes(c.code)?item(c.subject):spell(c.subject)),
-      c.amounts && "记录量 "+c.amounts.join("/"), c.target_province && "目标 "+label(c.target_province),
+      c.amounts && "记录量 "+c.amounts.join("/")+(c.costs?" ("+values(c.costs)+")":" (道系未核实)"),
+      c.target_province && "目标 "+label(c.target_province),
       c.fort && fortType(c.fort), c.site_slot!=null && "地点槽 "+c.site_slot].filter(Boolean).join(" ");
   }
   function commanders() {
@@ -109,6 +110,27 @@ globalThis.TurnOrders = (() => {
       if (matching(title,...lines)) row(title,lines,destinations(s));
     }
   }
+  function movementRows() {
+    const details=L.movements(report);
+    if(!details) return;
+    const signed=n=>n==null?"未知":(n>0?"+":"")+n;
+    const source=report.current.cost_source;
+    row("收支核对 · 回合初 → 当前命令",[
+      "未解释变化 = 国库变化 + 随身变化 + 待发赠礼 + 已识别申报量。金币只加主队列招募差额，省防估价、工程和竞价未扣除。",
+      "仅核对记录，不预测下回合执行。负数表示另有减少，正数表示另有增加。"+" 物品按同类件数核对。",
+      source && "道系参考 "+source.source+" "+(source.version??""),
+      ...details.unresolved.map(c=>"申报量未归类 · "+person(c)+" · "+strategic(c))]);
+    for(const entry of [...details.byPath,...details.items]) {
+      const {key,before,now,carried,sent,orders,declared,residual}=entry;
+      const title=(orders?L.resources[key]:"物品 "+item(key))+" · 国库 "+(before??"未知")+" → "+(now??"未知");
+      const lines=["随身 "+signed(carried)+" · 待发 "+(sent??"未知")+
+        (orders?(key==="gold"?" · 招募差额 ":" · 已识别申报 ")+(declared??"未知"):"")+" · 未解释变化 "+signed(residual),
+        ...entry.carriers.map(({c,delta})=>person(c)+" · "+label(c.province)+" · 随身 "+signed(delta)),
+        ...(entry.gifts??[]).map(g=>"→ 国家 #"+g.recipient+" ×"+(g.kind==="item"?1:g.value)),
+        ...(orders??[]).map(c=>person(c)+" · "+strategic(c))];
+      if(matching(title,...lines)) row(title,lines);
+    }
+  }
   function finances() {
     const v=report.current||report.opening,b=L.budget(v),delta=L.goldChanges(report);
     const gifts=v.gifts?.map(g=>(L.resources[g.kind]||"物品 #")+" "+g.value+" → 国家 #"+g.recipient).join("、");
@@ -119,6 +141,7 @@ globalThis.TurnOrders = (() => {
       report.current && "可识别待发赠礼 "+((gifts??"未知")||"无"),
       v.lands?"招募主队列已知金额 "+b.value+(b.partial?" (不全)":"")+" · 含回合初已付部分":"招募金额未知",
       report.current&&"相对回合初 · 招募增减 "+(delta.recruit??"未知")+" · 省防估价变化 "+(delta.defence??"未知")+" (按逐级加价估算)"]);
+    movementRows();
     for(const s of model.places) {
       const record=report.current?s.now:s.before;
       if(!record || record.owner!==report.nation) continue;
@@ -176,7 +199,7 @@ globalThis.TurnOrders = (() => {
     list.replaceChildren();
     list.scrollTop=0;
     for(const [i,b] of [...nav.children].entries()) b.setAttribute("aria-pressed",String(page===i));
-    reload.disabled=!!source?.archive||busy;
+    reload.disabled=sync.disabled=!!source?.archive||busy||refreshingOrders;
     category.hidden=![1,5].includes(page);
     if(!model) {
       summary.textContent=report?.reason||"正在读取回合和军令…";
@@ -187,12 +210,19 @@ globalThis.TurnOrders = (() => {
       source.archive?"存档只读":states[report.status],report.current?".2h "+hash(report.version):"仅回合初, 无当前行军",
       active.heads+" 人",model.leaders.length+" 将",model.routes.length+" 条路线",model.unassigned+" 人无领队",
       ...new Set([...report.opening.warnings,...active.warnings])].join(" · ");
+    if (!source.archive) {
+      const versions=new Set([...orderPicks(),armies.player.pretender.selected].filter(Boolean).map(p=>rosterVersions.get(p)));
+      if ([...versions].some(v=>v!==(report.version || null))) {
+        const prior=[...versions].map(v=>v===undefined?"待核对":hash(v)).join(" / ");
+        summary.append(element("strong"," · 已选部队 "+prior+"，命令页 "+hash(report.version)+"。请按需同步参战部队。"));
+      }
+    }
     if(page===1) options(category,[...model.categories].map(([k,v])=>[k,k+" "+v.length]),"全部命令");
     if(page===5) options(category,[["opening","与回合初比"],...(history?.previous?[["previous","与上次不同的命令比 · "+hash(history.previousVersion)]]:[])]);
     if(category.dataset.page===String(page)&&[...category.options].some(o=>o.value===category.dataset.chosen))
       category.value=category.dataset.chosen;
     const advice=["红色移动 · 白色虚线潜行 · 青色移动后巡逻。按目的地选兵不含潜行调入, 不代表实际交战。",
-      "法术名称按基础资料显示, Mod 以编号为准。仪式和锻造列出原始数量参数。","工程与城墙按已知记录显示。推演假定援军到达。",
+      "法术名称按基础资料显示，Mod 以编号为准。无法核实道系时保留原始数量。","工程与城墙按已知记录显示。推演假定援军到达。",
       "未解读的队列和资源用途不作零处理。","以下仅供复核, 防守和留空可能是有意安排。",
       "按身份比较。未读到的表不参与比较。","列出同一回合中使用不同军令版本的候选测试。复测前核对实际差异。"];
     notice.textContent=page>=4&&!report.current?"需要配对的当前命令。":advice[page];
@@ -207,6 +237,7 @@ globalThis.TurnOrders = (() => {
     draw();
   }
   function refreshProvince() {
+    chooser.refresh();
     button.disabled=!visible();
     local.hidden=!visible()||!province||!model;
     toggle.disabled=!visible()||!report?.current;
@@ -233,6 +264,7 @@ globalThis.TurnOrders = (() => {
   }
   function finish(primary) {
     if(primary===source&&!report) apply(primary,{reason:"刷新未完成, 请检查选兵并重新刷新。"});
+    else if(primary===source) draw();
   }
   function hasChanged(primary,digest,stale) {
     return primary===source && (report?.version!==digest || (report?.status==="stale")!==!!stale);
@@ -303,6 +335,7 @@ globalThis.TurnOrders = (() => {
         const excluded=group.units.filter(u=>!wanted.delete(u.uid)).map(u=>u.key);
         if(wanted.size) throw Error("名单有未能核对的身份, 保留原选择。");
         Object.assign(pick,group,{excluded,with_orders:true});
+        rosterVersions.set(pick, version);
         const existing=prior.find(x=>x.province===pick.province);
         if(existing) {
           const result=Strategy.refreshAdjustments(existing,group.units);
@@ -318,6 +351,7 @@ globalThis.TurnOrders = (() => {
         fillResearch(panel);
       }
       reset+=panel.pretender.updateOrders(data.god,data.reason);
+      if (data.god) rosterVersions.set(data.god, version);
       selections.player=[...other,...picks];
       reset+=pruneAdjustments(selections.player,panel.pretender.selected,false)||0;
       id("attacker").value="player";
@@ -346,7 +380,7 @@ globalThis.TurnOrders = (() => {
     if(!r) return false;
     delete tip.dataset.province;
     tip.replaceChildren(element("strong",label(r.origin)+" → "+label(r.destination)),
-      element("div",Marches.kinds[r.code]+" · "+short(r.leaders)),element("div","点击核对目的地军令"));
+      element("div",Marches.kinds[r.code]+" · "+short(r.leaders)),element("div","点击查看行军和目的地军令"));
     tip.hidden=false;
     tip.style.left=Math.max(4,Math.min(x+14,canvas.clientWidth-tip.offsetWidth-5))+"px";
     tip.style.top=Math.max(4,Math.min(y+14,canvas.clientHeight-tip.offsetHeight-5))+"px";
@@ -355,13 +389,26 @@ globalThis.TurnOrders = (() => {
   function selectRoute(x,y) {
     const r=hit(x,y);
     if(!r) return false;
-    mapTip.hidden=true; open(r.destination); return true;
+    mapTip.hidden=true; chooser.show(r); return true;
   }
-  const reload=action("刷新 .2h",refreshOrders);
+  const chooser=Marches.chooser({label,unit,person,open,action,
+    current:()=>visible() && !source.archive && report?.current ? model?.routes : null});
+  local.after(chooser.button);
+  const sync=action("同步参战部队",refreshOrders);
+  const reload=action("仅重读 .2h",async()=>{
+    if (!visible() || source.archive || busy || refreshingOrders) return;
+    const primary=source, token=++serial;
+    const data=await api("turn-orders",null,{id:primary.id});
+    if (serial!==token || source!==primary) return;
+    apply(primary,data);
+    status("已重读命令和行军路线，参战部队未改动。");
+  });
+  reload.title="只更新命令和地图箭头，保留已选部队、编队、脚本和换装";
+  sync.title="按当前命令重新核对编队、脚本、装备和神明";
   dialog.id="orders-ledger"; dialog.setAttribute("aria-label","回合命令");
   query.type="search";query.placeholder="搜省号、地名、姓名或命令";query.setAttribute("aria-label",query.placeholder);
   category.setAttribute("aria-label","筛选命令或选择比较基准");
-  bar.append(element("h2","回合命令"),query,category,reload,action("关闭",()=>dialog.close()));
+  bar.append(element("h2","回合命令"),query,category,reload,sync,action("关闭",()=>dialog.close()));
   for(const [i,name] of pages.entries()) nav.append(action(name,()=>{ page=i; draw(); }));
   bar.className=nav.className="ledger-buttons";
   list.className="ledger-list"; notice.className="hint"; notice.setAttribute("role","status");

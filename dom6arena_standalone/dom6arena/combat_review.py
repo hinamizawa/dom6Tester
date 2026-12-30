@@ -110,6 +110,107 @@ def search(lines, first, term, offset, limit=150):
     return dict(lines=page, total=count)
 
 
+def death_evidence(journal, people, host, first, events, actions, matched):
+    """Join two already verified logs without treating a nearby hit as proof.
+
+    Host lines use absolute file numbers. Detailed journal rows start at one.
+    A contextual melee hit must match both unique actors and weapon, fit the
+    victim's final HP, and precede no further action by the victim.
+    """
+    by_uid, names = defaultdict(list), defaultdict(set)
+    for p in people:
+        uid = p["uid"]
+        by_uid[uid].append(p)
+        for label in (p.get("type"), p.get("name")):
+            if label:
+                names[label].add(uid)
+    for line in host:
+        ref, _ = battle_details.explicit_ref(line.strip())
+        if ref:
+            names[ref[1]].add(int(ref[2]))
+    hits = defaultdict(list)
+    rows = journal["rows"]
+    for event in events:
+        if event.get("kill") or event.get("hp", 0) > 0:
+            hits[event["b"]].append(event)
+    kills = defaultdict(list)
+    for i, (_, uid, _, _, text) in enumerate(rows):
+        if uid >= 0 and "(target was killed)" in text:
+            kills[uid].append(i)
+
+    result = []
+    for uid in sorted(set(kills) | {p["uid"] for p in people if p.get("death")}):
+        entry = dict(uid=uid, status="unknown", reason="缺少唯一死因记录", host=[],
+                     journal=[[pos + 1, rows[pos][4]] for pos in kills[uid]])
+        result.append(entry)
+        if len(by_uid[uid]) != 1:
+            entry.update(reason="局内编号重复或没有可关联的单位")
+            continue
+        person = by_uid[uid][0]
+        death = person.get("death") or {}
+        line = death.get("line")
+        i = line - first if type(line) is int else -1
+        ref, tag = battle_details.explicit_ref(host[i].strip()) if 0 <= i < len(host) else (None, None)
+        if not ref or tag != "death" or int(ref[2]) != uid or int(ref[3]) > 0:
+            entry.update(reason="未找到同一编号的主机死亡记录")
+            continue
+        entry["host"].append([line, host[i]])
+        entry["phase"] = death.get("phase")
+        entry["round"] = death.get("round")
+        proof = death.get("evidence_line")
+        j = proof - first if type(proof) is int else -1
+        verified = 0 <= j < len(host) and host[j].strip() == death.get("evidence")
+        if verified and i != j:
+            entry["host"].append([proof, host[j]])
+        if (verified and death.get("cause") in ("explicit", "retreat_loss")
+                and death.get("evidence_kind") == "explicit"):
+            entry.update(status="confirmed", reason=death.get("source") or "主机明确记录撤退损失")
+            continue
+        if death.get("phase") != "battle":
+            entry.update(reason="战斗结束后的死亡, 不归因于战斗中的命中")
+            continue
+        if len(kills[uid]) > 1:
+            entry.update(reason="同一编号有多次致命标记")
+            continue
+        if kills[uid]:
+            pos = kills[uid][0]
+            hit = next((h for h in hits[uid] if h["i"] == pos and h.get("kill")), None)
+            if not hit or (hit["a"] >= 0 and len(by_uid[hit["a"]]) != 1):
+                entry.update(reason="无法唯一确认命中来源")
+                continue
+            if actions.get(uid, -1) > pos:
+                entry.update(reason="致命标记后仍有行动记录, 可能变形或复生")
+                continue
+            entry.update(status="confirmed", reason="详细日志明确标注致命命中 · " + hit["name"])
+            continue
+        if death.get("ambiguous"):
+            entry.update(reason="同名单位无法区分")
+            continue
+        if not verified or death.get("evidence_kind") != "context":
+            continue
+        subjects = battle_details.context_names(host, death, first, ref[1])
+        if subjects and (names[subjects[0]] != {uid} or any(
+                len(names[n]) != 1 or len(by_uid[next(iter(names[n]))]) != 1 for n in subjects[1:])):
+            entry.update(reason="同名单位无法区分")
+            continue
+        entry.update(status="inferred", reason=death["cause"])
+        if death["cause"] != "melee" or len(subjects) != 2:
+            continue
+        if communion_losses.FOLLOW_UP.match(host[j]) and j > 0:
+            entry["host"].append([proof - 1, host[j - 1]])
+        if not hits[uid] or journal["truncated"] or not matched:
+            continue
+        hit = hits[uid][-1]
+        pos, actor = hit["i"], hit["a"]
+        if (names[subjects[1]] != {actor} or actions.get(uid, -1) > pos
+                or hit["kind"] != "weapon" or hit.get("hp", 0) + int(ref[3]) <= 0
+                or death.get("source") != f"{subjects[1]} / {hit['name']}"):
+            continue
+        entry["journal"].append([pos + 1, rows[pos][4]])
+        entry.update(reason="可能的致命命中 · " + hit["name"])
+    return result
+
+
 def checked_journal(detail, trial):
     from . import tracking, windows_journal
     journal = detail.get("journal")

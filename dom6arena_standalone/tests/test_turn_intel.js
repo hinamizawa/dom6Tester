@@ -81,7 +81,7 @@ test("Merged picker uses the exact observer and turn without changing map intell
 
 test("Fort and flags occupy separate slots even with an unidentified besieger", () => {
   const c = harness(), drawn = [];
-  c.layers = {flags:true, banners:true};
+  c.layers = {flags:true, banners:true, forts:true};
   c.view = {scale:1};
   c.nationFlag = country => ({country, naturalWidth:28});
   c.Path2D = class {};
@@ -102,6 +102,52 @@ test("Fort and flags occupy separate slots even with an unidentified besieger", 
   assert.deepEqual(markers({fort, owner:67, besieged:true}), [[67,70],[105,100],["fort",130]]);
   assert.deepEqual(markers({fort:{}}), [["fort",100]]);
   assert.deepEqual(markers({besieged:true}), []);
+  c.layers.forts = false;
+  assert.deepEqual(markers({fort, owner:105}), [[105,100]]);
+  c.layers.flags = false;
+  c.layers.forts = true;
+  assert.deepEqual(markers({fort, owner:105}), [["fort",100]]);
+});
+
+test("site pictures load at high zoom only for current base slots and reuse cached images",()=>{
+  const c=harness(), requests=[];
+  c.layers={pictures:true};
+  c.view={scale:.5};
+  c.FieldGuide={portrait(kind,id){
+    requests.push([kind,id]);
+    return {naturalWidth:32,naturalHeight:24,addEventListener(){}};
+  }};
+  const records=[{site:1,state:"current"},{site:1,state:"current"},{site:2,state:"current",mod:true},
+    {site:3,state:"past"},{site:4,state:"latest"}];
+  assert.equal(c.TurnIntel.sitePictures(records).length,0);
+  c.view.scale=1;
+  assert.equal(c.TurnIntel.sitePictures(records).length,2);
+  assert.equal(c.TurnIntel.sitePictures(records).length,2);
+  assert.deepEqual(requests,[["site",1]]);
+});
+
+test("opaque, translucent and plain map terrain never expose hidden owner or dynamic terrain",()=>{
+  const c={id(){},on(){},canvas:{addEventListener(){}},document:{addEventListener(){},querySelector(){}},
+    layers:{grain:false,mist:false},rgb:hex=>hex.slice(1).match(/../g).map(v=>parseInt(v,16))};
+  const atlas=vm.runInNewContext(script("cartography.js")+"\nAtlas;",c);
+  const source={provinces:{1:{hidden:true,terrain:"forest",owner:14}}};
+  const map={width:2,height:2,first:1,anchors:[[0,0,["farm"]]],pixels:[1,1,1,1],paths:[],
+    terrain:{farm:["farm","#ffffff"],fog:["fog","#000000"]}};
+  let pixel;
+  const ctx={createImageData:()=>({data:new Uint8ClampedArray(16)}),putImageData:p=>{pixel=p.data[12];}};
+  function observed(original,mist){
+    map.original=original;
+    map.land=atlas.landFor(map,source,original);
+    assert.equal(map.land[0].owner,undefined);
+    assert.equal(map.land[0].types[0],original?"farm":"fog");
+    c.layers.mist=mist;
+    atlas.paint(map,ctx,true);
+    return pixel;
+  }
+  assert.equal(observed(false,false),0);
+  const translucent=observed(true,true);
+  assert.ok(translucent>0 && translucent<255);
+  assert.equal(observed(true,false),255);
 });
 
 test("Queue renderer displays repeated school targets and preserves zero, unknown, conflict", () => {

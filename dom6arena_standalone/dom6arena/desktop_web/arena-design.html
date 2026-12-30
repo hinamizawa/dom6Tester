@@ -1,0 +1,48 @@
+<!doctype html>
+<!-- Adapted from the Dom6Tester OneAge community scenario editor (D6Arena1). -->
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>自建战场 · Dom6Tester</title>
+<link rel="stylesheet" href="arena-design.css">
+<script src="independent_rules.js" defer></script>
+<script src="independent_scout.js" defer></script>
+<script src="lab-independents.js" defer></script>
+<script src="script-check.js" defer></script><script src="arena-design.js" defer></script></head>
+<body><header>
+<div class="brand"><span class="sigil">✦</span><div><small>DOM6TESTER　 /　ARENA</small><h1>自建战场</h1></div></div>
+<div class="row" id="tools"><button id="example">载入范例</button><button id="library">方案库</button><button id="save">保存版本</button>
+<button id="import">导入 JSON</button><input type="file" id="file" accept=".json,application/json" hidden>
+<button id="export">导出方案</button><button id="help" aria-label="使用说明">使用说明</button></div></header>
+<main><div id="notice" role="status">正在加载本机兵种和法术目录…</div>
+<div id="workspace" hidden>
+<div class="between summary"><b id="revision"></b><span id="profile"></span></div>
+<div class="settings pane">
+<label>时代<select id="era"><option value="0">全时代 · One Age</option><option value="1">早期 EA</option><option value="2">中期 MA</option><option value="3">晚期 LA</option></select></label>
+<div class="nation"><label for="leftNation">进攻方 · A</label><div class="row"><select id="leftEra" aria-label="进攻方 · A 时代" hidden><option value="1">EA</option><option value="2">MA</option><option value="3">LA</option></select><select id="leftNation"></select></div></div><span class="vs">VS</span><div class="nation"><label for="rightNation">防守方 · B</label><div class="row"><select id="rightEra" aria-label="防守方 · B 时代" hidden><option value="1">EA</option><option value="2">MA</option><option value="3">LA</option></select><select id="rightNation"></select></div></div>
+<label>地形<select id="terrain"></select></label>
+<button id="research">两军科研</button><button id="check">核对脚本</button><button id="conditions">战场设置</button><button id="siege">围城计算</button>
+<button id="independentLab">独立军谱</button>
+</div>
+<div class="layout">
+<section class="pane roster"><div class="switch"><button id="sideA">A　进攻</button><button id="sideB">B　防守</button></div>
+<div class="between"><h2 id="army">部队</h2><button id="newLeader" class="plain">＋ 指挥官</button></div>
+<div class="sub" id="totals"></div><div id="armyList"></div>
+<button class="wide" id="newSquad">＋ 为所选指挥官配兵</button>
+<div class="between"><button class="plain" id="armyExport">导出单方自建军</button><button class="plain" id="restore">恢复原始布阵</button></div></section>
+<section class="pane field"><div class="between"><h2>战前布阵</h2><div class="row"><button id="undo" title="撤销最近一次修改">↶ 撤销</button><button id="redo">↷ 重做</button></div></div>
+<div class="pickRow" id="pickRow"></div><div id="groupOps" hidden></div><div class="between edges" id="edge"></div>
+<svg id="map" viewBox="0 0 806 806" role="application" tabindex="0" aria-label="布阵方格。选择部队后可用方向键调整位置"></svg>
+<div class="between" id="coords"></div><p class="sub">从空白处拖出选框，按 Ctrl 或 Shift 点选增减。拖动选中棋子或用方向键整体移动。单击同格棋子轮换，左侧可分别选择。</p>
+<label class="sub"><input type="checkbox" id="ghost"> 显示原站位虚线框</label>
+</section>
+<section class="pane edit"><div id="detail"></div></section>
+</div>
+<div class="actions pane">
+<div><b>本地实验</b> <span class="sub">仅生成独立测试局</span></div>
+<div class="row"><button id="mapZip">导出地图 ZIP</button><button id="readyZip">导出已布阵存档</button>
+<label>场次 <input type="number" id="repeats" min="1" max="500" value="1"></label><button class="primary" id="run">▶　开始试战</button>
+<button id="stop" hidden>停止试战</button></div></div>
+<div id="progress" hidden role="status"></div>
+<div id="results" hidden class="pane"></div></div></main>
+<dialog id="popup"><div class="between"><h2 id="ptitle"></h2><button id="close" aria-label="关闭">✕</button></div><div id="inside"></div></dialog>
+</body></html>

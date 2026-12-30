@@ -282,6 +282,27 @@ const Workbench = (() => {
     label.textContent = "无已知站位 · "+count+" 人 · 勾选仍参战";
     loose.hidden=!count;
     node.replaceChildren(select,loose);
+    for(const side of sides) {
+      const picks=draft[side];
+      const marks=locations.flatMap(g=>g.marks).filter(m=>m.side===side);
+      const rows=DeploymentBoard.fromMarks(marks);
+      const edited=picks.reduce((n,p)=>n+(p.layouts?.length||0),0);
+      const label=armies[side].label;
+      const save=change=>{
+        if(running || draft?.[side]!==picks) return;
+        undo.push([side,structuredClone(picks)]);
+        change();
+        id("formation-undo").disabled=false;
+        openFormation();
+      };
+      if(rows.length)node.append(button("调整"+label+"布阵",()=>DeploymentBoard.open({
+        title:label+" · 假设布阵 · 空框为原始位置",groups:rows,recorded:true,
+        reverse:side!==id("attacker").value,commit:next=>save(()=>DeploymentBoard.update(picks,next))
+      })));
+      if(edited)node.append(button("恢复"+label+"原始布阵 ("+edited+")",()=>save(()=>{
+        for(const p of picks) delete p.layouts;
+      })));
+    }
   }
   on(id("formation-apply"), "click", () => {
     if (!draft || running) return;
@@ -293,6 +314,11 @@ const Workbench = (() => {
   });
   id("formation-dialog").addEventListener("close", () => { draft = null; undo.length = 0; });
   function editMark(row, mark) {
+    if (mark.layout) {
+      const label=mark.kind==="squad"?DeploymentBoard.formations[mark.layout.formation]:"";
+      const changed=DeploymentBoard.layoutFields.some(k=>mark.layout[k]!==mark.layout.original[k]);
+      if(label||changed) row.append(element("small"," · "+[label,changed?"假设布阵":""].filter(Boolean).join(" · ")));
+    }
     const picks = draft[mark.side], pick = picks[mark.pick];
     if (!pick) return;
     const selection = rosterSelection(picks, pick);
@@ -358,7 +384,7 @@ const Workbench = (() => {
     await list();
     infoPlan("已另存 " + name + "。回合按指纹读取, 方案不保存 .2h。");
   }
-  async function load(token) {
+  async function load(token, series=false) {
     const {settings, sources:hashes, name} = await api("plans",null,{id:token});
     const files = new Map();
     for (const h of new Set(hashes)) {
@@ -366,7 +392,8 @@ const Workbench = (() => {
       if (source.turn_hash !== h) throw Error("方案来源指纹不符");
       files.set(h,source);
     }
-    await reuseBatch(null,{settings,sources:hashes.map(h=>files.get(h))});
+    if (!series && !confirmReplacement(sides)) return;
+    if (!await reuseBatch(null,{settings,sources:hashes.map(h=>files.get(h))})) return;
     id("plan-name").value = name + " · 变体";
     infoPlan("已载入 " + name + (settings.recheck_orders ? " · 采用归档回合初记录, 请核对脚本及编队" : ""));
     return name;
@@ -375,6 +402,7 @@ const Workbench = (() => {
     if (running || queue) return;
     const tokens = [...id("plan-list").querySelectorAll("input:checked")].map(t => t.value);
     if (!tokens.length) return infoPlan("请选择一个或多个方案。");
+    if (!confirmReplacement(sides)) return;
     queue = true;
     cancelled = false;
     const jobs = [], errors = [];
@@ -382,8 +410,8 @@ const Workbench = (() => {
       for (const token of tokens) {
         if (cancelled) break;
         try {
-          const name = await load(token);
-          if (cancelled) break;
+          const name = await load(token,true);
+          if (cancelled || !name) break;
           infoPlan("正在测试 " + name);
           const job = await run();
           if (job) jobs.push(job);

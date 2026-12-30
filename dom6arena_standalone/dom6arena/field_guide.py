@@ -78,6 +78,25 @@ def _recruitment(tables, manifest):
                         gold, _ = recruitment_cost.gold_price(int(unit["id"]), role == "leader")
                         if gold is not None:
                             unit["gold_" + role] = gold
+    _capital_recruitment(tables["unit"], countries, manifest)
+
+
+def _capital_recruitment(units, countries, manifest):
+    """The community editor's base-game site lists, separated by national role."""
+    file = Path(__file__).with_name("arena_capitals.json")
+    raw = file.read_bytes()
+    manifest["files"][file.name] = hashlib.sha256(raw).hexdigest()
+    for nation, entries in json.loads(raw).items():
+        country = countries[nation]
+        tag = {"1": "EA", "2": "MA", "3": "LA"}[country["era"]]
+        for category, roles in entries.items():
+            source = "首都限定" if category.startswith("cap") else "后续解锁"
+            role = "指挥官" if category.endswith("commanders") else "士兵"
+            for number, site in roles.items():
+                if number not in units:
+                    continue
+                recruits = units[number].setdefault("recruit", [])
+                recruits.append(f"{tag} {country['name']} · {source}{role} · {site}")
 
 
 def _build(root):
@@ -89,6 +108,12 @@ def _build(root):
         data = root / "gamedata"
         tables = {kind: _table(data / (name + ".csv"), manifest, _REQUIRED[kind])
                   for kind, name in _TABLES.items()}
+        attributes = data / "attributes_by_spell.csv"
+        if attributes.is_file():
+            for attr in _rows(attributes, manifest, "spell_number attribute raw_value"):
+                spell = tables["spell"].get(attr["spell_number"])
+                if spell and attr["attribute"] == "278" and attr["raw_value"].isdigit():
+                    spell.setdefault("nations", []).append(int(attr["raw_value"]))
         for row in _rows(data / "protections_by_armor.csv", manifest, "armor_number zone_number protection"):
             armor = tables["armor"].get(row["armor_number"])
             if armor:
@@ -194,11 +219,55 @@ def _source_catalogue():
     return dict(_build(None), warnings=messages + ["使用随附资料, 仅有部分法术和地点信息. 武器、护甲、完整图鉴及图片需要本地 dom6inspector."])
 
 
+def _relationships(tables):
+    """Follow only direct monster arguments, including chained effect records."""
+    from .world_effects import throne_bonuses
+    units, spells = tables.get("unit", {}), tables.get("spell", {})
+    groups = {}
+    for key, unit in units.items():
+        if unit.get("name"):
+            groups.setdefault(unit["name"].casefold(), []).append(key)
+    for group in groups.values():
+        if len(group) > 1:
+            for key in group:
+                units[key]["forms"] = [v for v in group if v != key]
+    for key, spell in spells.items():
+        current, seen, linked = key, set(), []
+        while current in spells and current not in seen and current != "0":
+            seen.add(current)
+            effect = spells[current]
+            target = effect.get("raw_argument")
+            if (effect.get("effect_number") in {"1", "21", "26", "31", "37", "38", "43",
+                                               "50", "93", "119", "137", "141"}
+                    and target in units and target != "0" and target not in linked):
+                linked.append(target)
+                units[target].setdefault("summoned_by", []).append(key)
+            current = effect.get("next_spell")
+        if linked:
+            spell["summons"] = linked
+    bonuses = throne_bonuses()
+    for key, site in tables.get("site", {}).items():
+        names = [units[v]["name"] for k, v in site.items()
+                 if re.fullmatch(r"h?(?:com|mon)\d+", k) and v in units]
+        if names:
+            site["recruits"] = list(dict.fromkeys(names))
+        if site.get("throne") and int(key) in bonuses:
+            site["claimed"] = bonuses[int(key)]
+
+
 @lru_cache(maxsize=1)
 def _catalogue():
     # Derive the displayed estimates from the guide's own rows. This works
     # with older snapshots and cannot mix a modded army into a vanilla card.
     guide = _source_catalogue()
+    manifest = guide.get("manifest", {})
+    if manifest.get("source") == "Inspector" and "arena_capitals.json" not in manifest.get("files", {}):
+        # For old verified snapshots, enrich only the display in memory.
+        reference = {"files": {}}
+        countries = _table(config.DATA_DIR / "nations.csv", reference)
+        _capital_recruitment(guide["tables"]["unit"], countries, reference)
+        manifest["supplement"] = reference["files"]
+    _relationships(guide.get("tables", {}))
     for row in guide.get("tables", {}).get("unit", {}).values():
         try:
             attack, repair = siege_stats.points10(

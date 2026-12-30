@@ -230,7 +230,7 @@ def prepare(job, data, request):
             _bind_army(prepared, values, meta, side, army, path, turn, orders)
         except (ValueError, IndexError, struct.error) as exc:
             warnings.append(f"国家 {nation} 无法完整核对方案中的个人状态，继续测试 ({exc})")
-        if side == "enemy" and request[side].get("source_nation") == 0:
+        if request[side].get("source_nation") == 0:
             # Native independent transfer deliberately discards national orders.
             # Preserve an edited proxy army when that would lose its tactics.
             changed = tactics_changed(turn, orders, army, meta["placeholders"][side])
@@ -293,6 +293,21 @@ def projected(turn, orders):
     return result
 
 
+def borrowed(request, sources):
+    """Record only selected sources, using the server's inspected turn identities."""
+    links = {}
+    for index, side in enumerate(SIDES):
+        army = request[side]
+        indices = {p["file_index"] for p in army["picks"] if p["kind"] != "custom"}
+        if army.get("pretender"):
+            indices.add(index)
+        for i in sorted(indices):
+            ref = sources[i][1].get("plan_origin")
+            if ref and ref not in links.get(side, []):
+                links.setdefault(side, []).append(ref)
+    return links
+
+
 def rebuild(handler, output, data):
     """Rebuild A versus B even across worlds. Never combine unrelated world/UID tables."""
     from . import generated, roster
@@ -319,8 +334,9 @@ def rebuild(handler, output, data):
                     warnings.append("重建时从双方战前回合读取已保留的王座, 全球结界取我方战前世界. 请核对来源.")
                 settings.update({k: config[k] for k in ("terrain", "conditions", "dominion", "pd", "attacker")
                                  if k in config})
-            elif config[side].get("source_nation") == 0:
-                warnings.append("重建时敌军来自可编辑的占位国家，将按此国参战。")
+            if config[side].get("source_nation") == 0:
+                label = "我方" if side == "player" else "敌方"
+                warnings.append(f"重建时{label}独立军来自可编辑的占位国家，将按此国参战。")
             tmp = tempfile.TemporaryDirectory(prefix="draft-", dir=output)
             sessions.append(tmp)
             root = Path(tmp.name)
@@ -341,6 +357,8 @@ def rebuild(handler, output, data):
             picks = [pick] if len(rows) > len(pick["excluded"]) else []
             settings[side] = dict(nation=nation, research=config[side]["research"], picks=picks)
             loaded = handler.load_turn(turn, archive=True, keep=keep)
+            with handler.server.state_lock:
+                handler.server.turns[loaded["id"]][1]["plan_origin"] = dict(ref, side=side)
             keep += "," + loaded["id"]
             files.append(loaded)
     except Exception:

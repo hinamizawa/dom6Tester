@@ -87,39 +87,59 @@
 
   const battles = id("turn-battles"), view = id("turn-battles-view"), filter = id("turn-battles-search");
   const list = id("turn-battles-list"), note = id("turn-battles-status");
-  let reading = 0, history;
+  let reading = 0, history, mapSource;
 
   function gemText(values) {
     return Object.entries(values ?? {}).filter(([,v]) => v).map(([k,v]) =>
       (k === "B" ? "血奴" : k) + (v > 0 ? "+" : "") + v).join(" ") || "0";
   }
 
-  function inventory(row) {
+  function movements(costs) {
+    const amount = counts => gemText(counts).replaceAll("+", "");
+    return "可比携带量减少 " + amount(costs.decreased) + " · 增加 " + amount(costs.gained) +
+      " · 净变化 " + gemText(costs.net) + " · 阵亡者战前携带 " + amount(costs.fallen) +
+      " · 装备同类增减 " + costs.matched_items + " 对，去向未配对 " + costs.unresolved_items +
+      " 件，新增未配对 " + costs.acquired_items + " 件";
+  }
+
+  function inventory(row, roles=[["attacker","攻"], ["defender","守"]]) {
     const box = element("details");
     box.className = "battle-inventory";
     box.append(element("summary", "本场资源 · 携带量与装备"));
     box.addEventListener("toggle", () => {
       if (!box.open || box.children.length > 1) return;
       box.append(element("small", "净变化只比较同一人的两次库存。阵亡者的战前携带量单列，两者都不能直接当作施法消耗。"));
-      for (const [role, label] of [["attacker","攻"], ["defender","守"]]) {
+      for (const [role, label] of roles) {
         const side = row.ledger?.[role];
         box.append(element("strong", label + " · #" + row[role]));
-        if (!side || (!row[role === "attacker" ? "attack" : "defense"] && !side.carriers.length)) {
+        if (!side) {
           box.append(element("p", "无法确认携带者"));
           continue;
         }
+        box.append(element("small", "视角 #" + side.observer + (side.source ? " · " + side.source.slice(0, 8) : "") +
+          (side.national ? " · 核对本国回合" : " · 本国后续名册不可用，仅核对可见的后续参战记录")));
         const units = element("details");
         units.append(element("summary", "核对参战单位 ID · 不重复计算坐骑"));
         const labels = {unknown:"后续不明", present:"本省", elsewhere:"其他省份", lost:"战损", next:"下次参战"};
         for (const [state, ids] of Object.entries(side.members ?? {}))
           units.append(element("div", labels[state] + " (" + ids.length + ") · " + ids.join(", ")));
         if (units.children.length > 1) box.append(units);
+        if (side.differences?.length) {
+          const diff = element("details");
+          diff.append(element("summary", "名册差异 " + side.differences.length + " 组 · 不追加计入战损"),
+            element("small", "比较战报与下场战前或回合末的同一单位。变形、撤退和缺少记录都可能影响核对。"));
+          for (const d of side.differences) diff.append(element("div",
+            "#" + d.kind + (d.commander ? " 将" : " 兵") + " · 战前 " + d.start + "，识别 " + d.seen +
+            " · 战报幸存 " + d.end + "，后续找到 " + d.found + "，待核 " + d.uncertain));
+          box.append(diff);
+        }
         const known = side.carriers.filter(c => c.delta).length;
         const lost = side.carriers.filter(c => c.state === "lost").length;
         box.append(element("p", "指挥官已核对 " + (known + lost) + " / " + side.expected +
           (side.partial ? " · 记录不完整，未核实 " + side.unknown + " 人" : "") +
-          (known ? " · 可比 " + known + " 人，净变化 " + gemText(side.net) : " · 无可比库存") +
-          (lost ? " · 阵亡 " + lost + " 人，战前携带 " + gemText(side.fallen) : "")));
+          (known ? " · 可比 " + known + " 人" : " · 无可比库存") +
+          (lost ? " · 阵亡 " + lost + " 人" : "")));
+        if (side.costs && (known || lost)) box.append(element("p", movements(side.costs)));
         const people = element("details");
         people.append(element("summary", "指挥官与装备去向"));
         for (const c of side.carriers) {
@@ -141,6 +161,27 @@
     });
     return box;
   }
+
+  globalThis.BattleCosts = {
+    detail(result, ledger) {
+      const roles = ["player","enemy"].map(role => [role, armies[role].label]);
+      return inventory({...result, ledger:{player:ledger[result.player],enemy:ledger[result.enemy]}}, roles);
+    },
+    summary(target, costs) {
+      target.replaceChildren();
+      target.hidden = !costs || !Object.keys(costs).length;
+      if (target.hidden) return;
+      const block = element("details");
+      block.className = "battle-inventory";
+      block.append(element("summary", "双方资源 · 仅按携带量核对完整的场次计算平均值"),
+        element("small", "同类装备的增减可能来自回收或转交，携带量变化不能直接当作施法消耗。"));
+      for (const [role, side] of Object.entries(costs)) {
+        block.append(element("p", armies[role].label + " · 完整 " + side.complete + " 场，部分 " + side.partial +
+          " 场，缺失 " + side.missing + " 场" + (side.complete ? " · 场均 " + movements(side.average) : "")));
+      }
+      target.append(block);
+    }
+  };
 
   function transfer(row) {
     const bar = element("div"), role = element("select"), phase = element("select");
@@ -164,11 +205,7 @@
             const [source] = await inspectHistory([{libraryId}], progress);
             if (!active() || turns[key]) return;
             if (!source || source.map_error) throw new Error(source?.map_error ?? "无法读取该回合");
-            if (key === "enemy") {
-              id("linked").checked = false;
-              id("enemy-row").hidden = false;
-            }
-            await replaceHistory(key, {libraryId}, source);
+            if (!await replaceHistory(key, {libraryId}, source)) return;
           } else if (![turns[key],...historyTurns[key]].some(t => t.turn_hash === libraryId)) {
             await appendHistory(key, [{libraryId}], progress, active);
           }
@@ -299,13 +336,17 @@
       return column;
     }
     const totals = new Map(), provincial = new Map();
+    const empty = () => ({net:{},fallen:{},decreased:{},gained:{},matched_items:0,unresolved_items:0,
+      acquired_items:0,matched:0,partial:false});
+    const exact = /^#(\d+)$/.exec(query);
     for (const row of history.reports) {
       const block = element("article"), title = element("div");
       title.append(element("strong", `省 ${row.province} · ${row.assassination ? "暗杀" : "战斗"}`),
         element("small", "种子 " + row.seed));
       const attacker = name(row.attacker), defender = name(row.defender);
-      if (![title.textContent, attacker, defender].some(s => s.toLowerCase().includes(query))) continue;
-      if (row.province>0) {
+      if (exact ? row.province !== Number(exact[1]) :
+          ![title.textContent, attacker, defender].some(s => s.toLowerCase().includes(query))) continue;
+      if (!mapSource && row.province>0) {
         const jump=element("button","地图定位");
         jump.type="button";
         jump.title="查看战报所在省份, 保留双方选择";
@@ -315,17 +356,19 @@
       block.append(title, force("攻 · " + attacker, row.attack), force("守 · " + defender, row.defense),
         force("省防", row.pd));
       block.append(inventory(row));
-      if (!row.assassination && row.seq != null) block.append(transfer(row));
+      if (!mapSource && !row.assassination && row.seq != null) block.append(transfer(row));
       for (const [role, side] of Object.entries(row.ledger ?? {})) {
         const nation = row[role];
-        if (!totals.has(nation)) totals.set(nation, {net:{}, matched:0, partial:false});
+        if (!totals.has(nation)) totals.set(nation, empty());
         if (!provincial.has(row.province)) provincial.set(row.province, new Map());
         const local = provincial.get(row.province);
-        if (!local.has(nation)) local.set(nation, {net:{}, matched:0, partial:false});
+        if (!local.has(nation)) local.set(nation, empty());
         for (const all of [totals.get(nation), local.get(nation)]) {
-          all.matched += side.carriers.filter(c => c.delta).length;
+          all.matched += side.carriers.filter(c => c.delta || c.state==="lost").length;
           all.partial ||= side.partial;
-          for (const [path,n] of Object.entries(side.net)) all.net[path] = (all.net[path] ?? 0) + n;
+          for (const key of ["net","fallen","decreased","gained"])
+            for (const [path,n] of Object.entries(side.costs[key])) all[key][path] = (all[key][path] ?? 0) + n;
+          for (const key of ["matched_items","unresolved_items","acquired_items"]) all[key]+=side.costs[key];
         }
       }
       list.append(block);
@@ -338,7 +381,7 @@
       summary.append(element("summary", query ? "筛选战报资源合计" : "本回合资源合计"));
       function addTotals(target, data) {
         for (const [nation, all] of data) target.append(element("div", name(nation) + " · " +
-          (all.matched ? "已匹配 " + all.matched + " 人次 · 净变化 " + gemText(all.net) : "无可比库存") +
+          (all.matched ? "已核对 " + all.matched + " 人次 · " + movements(all) : "无可比库存") +
           (all.partial ? " · 部分不明" : "")));
       }
       addTotals(summary, totals);
@@ -351,6 +394,9 @@
       list.prepend(summary);
     }
     if (history.skipped) note.textContent += ` · ${history.skipped} 条记录不完整或格式未知, 已跳过`;
+    for (const [nation,n] of Object.entries(history.joined??{}))
+      note.textContent += " · 合并 #" + nation + " 本国视角 " + n + " 场";
+    for (const warning of history.warnings??[]) note.textContent += " · " + warning;
   }
 
   async function readBattles() {
@@ -359,7 +405,9 @@
     list.replaceChildren();
     note.textContent = "正在核对回合和读取战报…";
     try {
-      const result = await api("library-battles", {id: view.value});
+      const result = mapSource ?
+        await api("turn-costs", null, {id:mapSource.id,views:loadedTurns().map(src=>src.id)}) :
+        await api("library-battles", {id: view.value});
       if (request !== reading || !battles.open) return;
       history = result;
       drawBattles();
@@ -369,12 +417,33 @@
   }
 
   id("library-battles").onclick = () => {
+    mapSource = null;
     const choices = entries.filter(e => loadable(e) && e.campaign === focused.campaign);
     choices.sort((a, b) => b.turn - a.turn || a.nation - b.nation || b.revision - a.revision);
     options(view, choices.map(e => [e.id, [turnLabel(e), country(e), e.filename, e.id.slice(0, 8)].join(" · ")]));
     view.value = focused.id;
     filter.value = "";
     id("turn-battles-title").textContent = focused.game + " · 回合战报";
+    battles.showModal();
+    readBattles();
+  };
+  id("map-battle-costs").onclick = () => {
+    if (!info?.id) {
+      reading++;
+      mapSource = null;
+      filter.value = "";
+      id("turn-battles-title").textContent = "战损与资源";
+      note.textContent = "请先载入回合，或从回合档案查看战报。";
+      options(view, []);
+      list.replaceChildren();
+      history = null;
+      battles.showModal();
+      return;
+    }
+    mapSource = info;
+    options(view, [[info.id, "T" + info.turn + " · " + info.filename + " · " + info.turn_hash.slice(0, 8)]]);
+    filter.value = province ? "#" + province : "";
+    id("turn-battles-title").textContent = "战损与资源 · 清空筛选查看全回合";
     battles.showModal();
     readBattles();
   };
@@ -603,13 +672,7 @@
     id("library-" + key).onclick = () => perform(async () => {
       const files = sources();
       const [loaded] = await inspectHistory(files, report);
-      if (key === "enemy") {
-        id("linked").checked = false;
-        id("enemy-row").hidden = false;
-      }
-      document.querySelector(`input[name="side"][value="${key}"]`).checked = true;
-      dialog.close();
-      await replaceHistory(key, files[0], loaded);
+      if (await replaceHistory(key, files[0], loaded, true)) dialog.close();
     });
   }
   id("library-append").onclick = () => perform(async () => {

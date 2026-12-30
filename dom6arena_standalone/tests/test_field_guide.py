@@ -79,6 +79,19 @@ class TestGuide(unittest.TestCase):
         self.assertEqual(guide.portrait("../sprites",1),b"")
         self.assertEqual(guide.portrait("unit",-1),b"")
 
+    def test_relationships_follow_chains_and_reject_ambiguous_pool_numbers(self):
+        tables = dict(unit={"5": dict(name="A"), "6": dict(name="A")},
+                      spell={"1": dict(next_spell="2"), "2": dict(next_spell="1", effect_number="21", raw_argument="5"),
+                             "3": dict(effect_number="89", raw_argument="6")},
+                      site={"1379": dict(throne=2, com1="6")})
+        guide._relationships(tables)
+        self.assertEqual(tables["unit"]["6"]["forms"], ["5"])
+        self.assertNotIn("summoned_by", tables["unit"]["6"])
+        self.assertEqual(tables["unit"]["5"]["summoned_by"], ["1", "2"])
+        self.assertEqual(tables["spell"]["1"]["summons"], ["5"])
+        self.assertEqual(tables["site"]["1379"]["recruits"], ["A"])
+        self.assertIn((1001, 3), tables["site"]["1379"]["claimed"])
+
     def test_damaged_cache_falls_back_without_altering_the_file(self):
         self.snapshot.parent.mkdir()
         self.snapshot.write_bytes(b"not a snapshot")

@@ -111,6 +111,10 @@ globalThis.Studio = (() => {
     if (running) await api("cancel", null, {});
   });
   const compare = button("比较本系列", async () => Analysis.compare(completed));
+  const workers=element("small");
+  let seriesLog;
+  const download=button("导出本系列日志",()=>seriesLog.save());
+  download.hidden=workers.hidden=true;
   let completed = [];
   cancel.hidden = compare.hidden = true;
   heading.className = tools.className = "bar";
@@ -133,12 +137,12 @@ globalThis.Studio = (() => {
   }
   const logs = element("ol");
   logs.className = "studio-log";
-  tools.append(countLabel, policy, zip.label, runSelection, cancel, compare,
+  tools.append(countLabel, policy, zip.label, runSelection, cancel, compare, download,
     button("预览清理所选批次的回放", previewTrim));
   tree.className = "studio-tree";
   message.setAttribute("role", "status");
   dialog.append(heading, element("small", "勾选方案或历史批次可按统一场数重测。原局测试沿用战前竞技场，接管双方战略行动。更换兵力、地形或科研请用重新配置。"),
-    tools, picks, message, previewLog, launchSeries, logs, tree);
+    tools, picks, message, previewLog, launchSeries, workers, logs, tree);
   dialog.oncancel = event => { if (pending) event.preventDefault(); };
   dialog.onclose = () => clearTimeout(watching);
   document.body.append(dialog);
@@ -201,7 +205,7 @@ globalThis.Studio = (() => {
         const next = await api("progress", {offset});
         offset = next.offset;
         done = next.done;
-        if (next.events.length) SessionLog.refresh();
+        if (next.events.length) SessionLog.progress(next.events);
         for (const event of next.events) {
           if (event.job) batch = event.job.split(/[\\/]/).pop();
           if (event.error || event.line) failure = event.error || event.line;
@@ -239,12 +243,15 @@ globalThis.Studio = (() => {
     const n = Number(count.value);
     if (!Number.isInteger(n) || n < 1 || n > 500) throw new Error("每项场数应为 1–500");
     if (items.some(item => !item.ref) &&
-        !confirm("历史配置重测会替换当前战场配置。原战役命令未归档，将使用回合初的队伍和命令。继续？")) return;
+        !confirm("历史配置重测会替换当前战场配置。原战役命令未归档，将使用回合初的队伍和命令。\n"+
+          replacementLoss(["player","enemy"])+"\n继续？")) return;
     pending = true;
     launchSeries.hidden = true;
     stop = false;
     completed = [];
     series = "S" + Date.now().toString(36);
+    seriesLog=SessionLog.series(series,workers);
+    download.hidden=true;
     const settings = {series_key: series, count: n, retention: policy.value,
       compress_replays: zip.box.checked, journal: id("capture-journal").checked};
     cancel.hidden = false;
@@ -255,6 +262,7 @@ globalThis.Studio = (() => {
     try {
       for (const item of items) {
         if (stop) break;
+        seriesLog.next();
         const line = element("li", item.name + " · 准备中");
         logs.append(line);
         try {
@@ -263,7 +271,7 @@ globalThis.Studio = (() => {
           else {
             const recipe = await api("test-reuse", null, {batch: item.batch, keep: keepIds()});
             Object.assign(recipe.settings, settings, {mode: "auto"});
-            await reuseBatch(null, recipe);
+            if (!await reuseBatch(null, recipe)) break;
             if (stop) break;
             batch = await run();
           }
@@ -278,6 +286,8 @@ globalThis.Studio = (() => {
       }
     } finally {
       pending = false;
+      seriesLog.finish();
+      download.hidden=false;
       cancel.hidden = true;
       compare.hidden = completed.length < 2;
       tree.inert = false;
@@ -301,7 +311,7 @@ globalThis.Studio = (() => {
 
   async function reconfigure(player, enemy = player) {
     const recipe = await post("rebuild", {player, enemy, keep: keepIds()});
-    if (!confirm(recipe.warnings.join("\n") + "\n替换当前配置？")) return false;
+    if (!confirm([...recipe.warnings,replacementLoss(["player","enemy"]),"替换当前配置？"].filter(Boolean).join("\n"))) return false;
     return reuseBatch(null, recipe);
   }
 
@@ -315,8 +325,24 @@ globalThis.Studio = (() => {
     return reconfigure(ref);
   }
 
-  function planRow(plan, all) {
+  function planRow(plan, all, batches) {
     const box = element("article"), controls = element("div");
+    box.id="studio-"+plan.id;
+    const metadata=element("details"), links=element("details");
+    const tags=element("input"), name=element("input"), notes=element("textarea");
+    metadata.append(element("summary","方案信息 · "+(plan.tags||[]).join(" / ")));
+    for (const [title,input,value,limit] of [["名称",name,plan.name,80],["标签，用逗号隔开",tags,(plan.tags||[]).join(", "),680],
+      ["备注",notes,plan.notes||"",4000]]) {
+      const label=element("label",title);
+      input.value=value; input.maxLength=limit;
+      label.append(input); metadata.append(label);
+    }
+    metadata.append(button("保存方案信息",async()=>{
+      const result=await post("annotate",{id:plan.id,version:plan.head,sha256:plan.versions[plan.head-1].sha256,
+        revision:plan.revision||0,name:name.value,notes:notes.value,tags:tags.value.split(/[,，]/).map(t=>t.trim()).filter(Boolean)});
+      for (const v of selected.values()) if (!v.batch && v.ref?.id===plan.id) v.name=result.name+" v"+v.ref.version;
+      await refresh();
+    }));
     const ref = {id: plan.id, version: plan.head};
     const versionMenu = element("select"), review = element("small");
     versionMenu.setAttribute("aria-label", plan.name + " 的版本");
@@ -359,12 +385,35 @@ globalThis.Studio = (() => {
         army(checks.enemy) + (plan.editing ? " · 游戏内编辑中" : plan.message ? " · " + plan.message : "");
       edit.disabled = plan.editing || ref.version !== plan.head;
       undo.disabled = edit.disabled || !plan.undo;
+      const same=r=>r?.id===plan.id && r.version===ref.version && r.sha256===ref.sha256;
+      const targets=[];
+      const uses=(row,sources,label,key)=>{
+        const sides=["player","enemy"].filter(s=>Array.isArray(sources?.[s]) && sources[s].some(same)).map(s=>s==="player"?"我方":"敌方");
+        if (sides.length) targets.push([label+" · "+sides.join(" + ")+"取兵 · "+row,key]);
+      };
+      for (const p of all) {
+        if (same(p.parent)) targets.push(["直接分支 · "+p.name,p.id]);
+        uses(p.name,p.settings.plan_sources,"衍生方案",p.id);
+      }
+      for (const b of batches) {
+        const title=[b.name,b.batch].filter(Boolean).join(" · ");
+        if (same(b.plan)) targets.push(["原局测试 · "+title,b.batch]);
+        uses(title,b.plan_sources,"重建测试",b.batch);
+      }
+      links.replaceChildren(element("summary","v"+ref.version+" 引用 · "+targets.length));
+      for (const [title,key] of targets) links.append(button(title,()=>{
+        const target=id("studio-"+key);
+        if (!target) return;
+        for (let p=target.parentElement;p;p=p.parentElement) if (p.tagName==="DETAILS") p.open=true;
+        target.scrollIntoView({block:"center"});
+        target.querySelector("input")?.focus({preventScroll:true});
+      }));
     }
     versionMenu.onchange = renderChecks;
     renderChecks();
     controls.append(versionMenu, edit, undo, button("建立分支", () => newPlan("fork", ref, item.name + " 分支")),
       button("原局测试", () => checkSeries([item])));
-    box.append(controls, review);
+    box.append(controls, review, metadata, links);
     const opponent = element("select");
     opponent.setAttribute("aria-label", "重新配置时的敌方来源");
     opponent.add(new Option("敌方沿用此版本", ""));
@@ -386,6 +435,7 @@ globalThis.Studio = (() => {
   function batchRow(batch, plans) {
     const box = element("div"), ref = batch.plan;
     box.className = "bar studio-batch";
+    box.id="studio-"+batch.batch;
     const name = batch.name || batch.batch;
     const origin = ref ? (plans.find(p => p.id === ref.id)?.name ?? ref.id) + " v" + ref.version + " → " : "";
     const title = (batch.favorite ? "★ " : "") + origin + name + " · " +
@@ -424,7 +474,7 @@ globalThis.Studio = (() => {
       return turns.get(turn);
     }
     function branch(plan) {
-      const node = planRow(plan,plans);
+      const node = planRow(plan,plans,data.entries);
       seen.add(plan.id);
       const forks = children.get(plan.id) ?? [];
       if (forks.length) {
@@ -452,9 +502,20 @@ globalThis.Studio = (() => {
     for (const plan of [...roots,...plans]) if (!seen.has(plan.id)) {
       group(identity(plan),plan.source_game,plan.settings.player.turn).push(branch(plan));
     }
+    const histories=new Map();
+    for (const batch of data.entries) {
+      if (typeof batch.series!=="string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(batch.series)) continue;
+      if(!histories.has(batch.series)) histories.set(batch.series,[]);
+      histories.get(batch.series).push(batch);
+    }
     for (const batch of data.entries) {
       const origin = byId.get(batch.plan?.id);
-      group(batch.campaign_id || (origin && identity(origin)) || batch.batch,batch.game,batch.turn).push(batchRow(batch,plans));
+      const node=batchRow(batch,plans), history=histories.get(batch.series);
+      if (history && history[0]===batch) {
+        const runs=history.slice().sort((a,b)=>a.time-b.time).map(b=>b.batch);
+        node.append(button("导出历史系列日志 · "+runs.length+" 批",()=>SessionLog.series(batch.series,null,runs).save()));
+      }
+      group(batch.campaign_id || (origin && identity(origin)) || batch.batch,batch.game,batch.turn).push(node);
     }
     for (const [key, {game,turns}] of groups) {
       const fold = element("details");

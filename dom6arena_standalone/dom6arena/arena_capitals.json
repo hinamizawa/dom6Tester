@@ -1,0 +1,990 @@
+{
+  "5": {
+    "capcommanders": {
+      "1070": "Akademeia",
+      "1075": "Mount Cephalos",
+      "1606": "Lykeion",
+      "1650": "Mount Cephalos"
+    },
+    "captroops": {
+      "1074": "Mount Cephalos"
+    }
+  },
+  "6": {
+    "capcommanders": {
+      "3112": "City of Gold and Marble",
+      "3117": "City of Gold and Marble",
+      "3118": "Forge of the Cyclopes"
+    }
+  },
+  "7": {
+    "captroops": {
+      "769": "The Grove of Gaia"
+    }
+  },
+  "8": {
+    "capcommanders": {
+      "1111": "Temple of the Shroud",
+      "3691": "Temple of the Shroud"
+    },
+    "captroops": {
+      "1108": "Temple of the Shroud"
+    }
+  },
+  "9": {
+    "capcommanders": {
+      "1177": "The Great Cauldron",
+      "1178": "The Great Cauldron",
+      "3660": "Swamps of Pythia"
+    },
+    "captroops": {
+      "1176": "The Great Cauldron",
+      "1183": "The Great Cauldron",
+      "1185": "The Bitter Stream",
+      "1831": "Swamps of Pythia",
+      "1840": "Swamps of Pythia"
+    }
+  },
+  "10": {
+    "capcommanders": {
+      "1791": "Rath Chimbaith",
+      "1792": "Rath Chimbaith",
+      "1802": "Isle of Balor"
+    },
+    "captroops": {
+      "1790": "Rath Chimbaith",
+      "1801": "Isle of Balor",
+      "1817": "Isle of Balor"
+    }
+  },
+  "11": {
+    "capcommanders": {
+      "1754": "Tir na n'Og",
+      "1773": "Tir na n'Og"
+    },
+    "captroops": {
+      "1753": "Tir na n'Og"
+    }
+  },
+  "12": {
+    "capcommanders": {
+      "1204": "Carnutes",
+      "1223": "Carnutes"
+    },
+    "captroops": {
+      "1222": "Carnutes"
+    }
+  },
+  "13": {
+    "capcommanders": {
+      "1161": "Irminsul"
+    },
+    "captroops": {
+      "1157": "The Wheel of Pain"
+    }
+  },
+  "14": {
+    "capcommanders": {
+      "3595": "The Cathedral Cavern",
+      "3599": "Grand Dolmen",
+      "3602": "Grand Dolmen",
+      "3603": "Mount Anboto",
+      "3605": "Grand Dolmen",
+      "3606": "The Cathedral Cavern"
+    },
+    "captroops": {
+      "3593": "The Cathedral Cavern",
+      "3597": "Grand Dolmen",
+      "3598": "Grand Dolmen"
+    }
+  },
+  "15": {
+    "capcommanders": {
+      "1457": "Halls of the Oracles",
+      "1467": "Halls of the Oracles",
+      "1468": "Halls of the Oracles",
+      "2493": "The Womb of the Earth"
+    },
+    "captroops": {
+      "1456": "The Chamber of the Seal",
+      "2492": "The Womb of the Earth"
+    }
+  },
+  "16": {
+    "capcommanders": {
+      "1536": "Temple of the All-Consuming Flame",
+      "1537": "The Smouldercone",
+      "1538": "The Smouldercone",
+      "1542": "The Smouldercone"
+    },
+    "captroops": {
+      "1543": "Temple of the All-Consuming Flame",
+      "1661": "The Smouldercone"
+    }
+  },
+  "17": {
+    "capcommanders": {
+      "2031": "Gomorrah",
+      "2032": "Gomorrah"
+    },
+    "captroops": {
+      "2030": "Gomorrah"
+    }
+  },
+  "18": {
+    "capcommanders": {
+      "3468": "Iram of a Thousand Pillars",
+      "3469": "Iram of a Thousand Pillars"
+    },
+    "captroops": {
+      "3463": "Iram of a Thousand Pillars",
+      "3477": "Iram of a Thousand Pillars"
+    },
+    "latercommanders": {
+      "3465": "City of Brass",
+      "3466": "Jannah",
+      "3472": "City of Brass"
+    },
+    "latertroops": {
+      "3464": "City of Brass",
+      "3467": "Jannah"
+    }
+  },
+  "19": {
+    "capcommanders": {
+      "2181": "The First City",
+      "2269": "The First City"
+    },
+    "captroops": {
+      "2176": "The House of Water",
+      "2962": "The Swamps of Ur"
+    }
+  },
+  "20": {
+    "capcommanders": {
+      "1329": "The Lotus Garden",
+      "1330": "The Lotus Garden"
+    },
+    "captroops": {
+      "1327": "Mount Kailasa",
+      "1328": "Mount Kailasa"
+    }
+  },
+  "21": {
+    "capcommanders": {
+      "1738": "Sri Pada",
+      "1739": "Sri Pada"
+    },
+    "captroops": {
+      "1745": "Lanka",
+      "1746": "Lanka",
+      "1747": "Lanka"
+    }
+  },
+  "22": {
+    "capcommanders": {
+      "940": "The Bamboo Grove",
+      "941": "The Gate of Spring and Autumn"
+    },
+    "captroops": {
+      "1544": "The Bamboo Grove"
+    }
+  },
+  "23": {
+    "capcommanders": {
+      "1316": "Mountain of the Oni Kings"
+    }
+  },
+  "24": {
+    "capcommanders": {
+      "1286": "Palace of the Eagle Kings",
+      "2560": "Ravens Vale"
+    },
+    "captroops": {
+      "127": "Palace of the Eagle Kings",
+      "1289": "Palace of the Eagle Kings",
+      "2558": "Spire Horn Mountain",
+      "2559": "Ravens Vale"
+    }
+  },
+  "25": {
+    "capcommanders": {
+      "732": "Temple of the Land",
+      "733": "Temple of the Rain",
+      "734": "Temple of the Moon",
+      "735": "High Temple of the Sun"
+    },
+    "captroops": {
+      "725": "High Temple of the Sun",
+      "726": "Temple of the Land"
+    }
+  },
+  "26": {
+    "capcommanders": {
+      "2684": "Cavern of the Sun",
+      "2736": "House of Knives"
+    },
+    "captroops": {
+      "2672": "Cavern of the Sun"
+    }
+  },
+  "27": {
+    "capcommanders": {
+      "177": "The Temple City",
+      "1366": "The Temple City"
+    },
+    "captroops": {
+      "783": "The Temple City"
+    }
+  },
+  "28": {
+    "capcommanders": {
+      "2295": "Forest of Spider",
+      "2296": "Great Mababwe",
+      "2297": "Great Mababwe"
+    },
+    "captroops": {
+      "2301": "Forest of Spider",
+      "2302": "Forest of Spider",
+      "2308": "Forest of Spider",
+      "2309": "Great Mababwe"
+    }
+  },
+  "29": {
+    "capcommanders": {
+      "2266": "Temple of Storms and Flames"
+    },
+    "captroops": {
+      "2262": "Temple of Storms and Flames"
+    }
+  },
+  "30": {
+    "capcommanders": {
+      "323": "The Halls of Andvare",
+      "948": "Vanhalla"
+    },
+    "captroops": {
+      "463": "The Halls of Andvare",
+      "1513": "Vanhalla"
+    }
+  },
+  "31": {
+    "capcommanders": {
+      "847": "Helhalla",
+      "1010": "Gnipahålan",
+      "1507": "Helhalla"
+    },
+    "captroops": {
+      "855": "Helhalla",
+      "1503": "Helhalla"
+    }
+  },
+  "32": {
+    "capcommanders": {
+      "2999": "Oak of Storms",
+      "3000": "Hall of the Dawn",
+      "3001": "Hall of the Dawn"
+    },
+    "captroops": {
+      "2992": "Pine of Skulls",
+      "2997": "Pine of Skulls"
+    }
+  },
+  "33": {
+    "capcommanders": {
+      "844": "Niefelheim"
+    }
+  },
+  "34": {
+    "capcommanders": {
+      "3958": "Muspelheim",
+      "3959": "Muspelheim",
+      "3960": "Muspelheim",
+      "3961": "The Rift of Surtr"
+    },
+    "captroops": {
+      "3969": "Muspelheim",
+      "3970": "Muspelheim",
+      "3971": "The Rift of Surtr"
+    }
+  },
+  "40": {
+    "capcommanders": {
+      "2397": "Palace of Pearls",
+      "2805": "Palace of Pearls"
+    },
+    "captroops": {
+      "2387": "Palace of Pearls"
+    }
+  },
+  "41": {
+    "capcommanders": {
+      "2399": "The Grove of Aphros"
+    },
+    "captroops": {
+      "2401": "The Grove of Aphros"
+    }
+  },
+  "42": {
+    "capcommanders": {
+      "2834": "Telkhinis",
+      "2836": "Telkhinis"
+    },
+    "captroops": {
+      "2839": "Telkhinis"
+    }
+  },
+  "43": {
+    "capcommanders": {
+      "1695": "The Basalt City",
+      "1702": "The Dark Crystal"
+    },
+    "captroops": {
+      "1690": "The Basalt City"
+    }
+  },
+  "44": {
+    "capcommanders": {
+      "1521": "The Gorge of Ancient Cities",
+      "2883": "The Gorge of Ancient Cities"
+    },
+    "captroops": {
+      "1522": "The Gorge of Ancient Cities"
+    }
+  },
+  "50": {
+    "capcommanders": {
+      "301": "Tower of a Thousand Stars"
+    },
+    "captroops": {
+      "747": "Tower of a Thousand Stars"
+    }
+  },
+  "51": {
+    "capcommanders": {
+      "3138": "Fortress of the Cyclopes",
+      "3139": "The Burning Fields"
+    }
+  },
+  "52": {
+    "capcommanders": {
+      "516": "Hidden Grove"
+    },
+    "captroops": {
+      "769": "The Grove of Gaia"
+    }
+  },
+  "53": {
+    "captroops": {
+      "787": "The Carrion Grove",
+      "4026": "The Carrion Grove"
+    }
+  },
+  "55": {
+    "capcommanders": {
+      "670": "Temple of the Spheres",
+      "1655": "Temple of the Dead"
+    },
+    "captroops": {
+      "809": "Campus Sceleris",
+      "1654": "Temple of the Dead"
+    }
+  },
+  "56": {
+    "capcommanders": {
+      "41": "Cathedral of the Spheres",
+      "296": "Swamps of Pythia"
+    },
+    "captroops": {
+      "51": "Cathedral of the Spheres",
+      "1831": "Swamps of Pythia",
+      "1840": "Swamps of Pythia"
+    }
+  },
+  "57": {
+    "capcommanders": {
+      "153": "Tower of Avalon",
+      "212": "Forest of Avalon",
+      "2128": "Forest of Avalon"
+    },
+    "captroops": {
+      "64": "Forest of Avalon",
+      "65": "Forest of Avalon"
+    }
+  },
+  "58": {
+    "capcommanders": {
+      "856": "Mound of Ancient Kings",
+      "1788": "Fir Bolg Highlands",
+      "2469": "Fir Bolg Highlands"
+    },
+    "captroops": {
+      "849": "Mound of Ancient Kings",
+      "1785": "Fir Bolg Highlands",
+      "1786": "Fir Bolg Highlands",
+      "1787": "Fir Bolg Highlands",
+      "3630": "Fir Bolg Highlands",
+      "3634": "Fir Bolg Highlands"
+    }
+  },
+  "59": {
+    "capcommanders": {
+      "1459": "Halls of the Oracles",
+      "2506": "Halls of the Oracles"
+    },
+    "captroops": {
+      "2188": "Halls of the Oracles",
+      "2189": "Halls of the Oracles",
+      "2508": "The Chamber of the Broken Seal"
+    }
+  },
+  "60": {
+    "capcommanders": {
+      "113": "The Keep of Ulm",
+      "748": "The Keep of Ulm",
+      "1973": "The Keep of Ulm",
+      "1982": "The Keep of Ulm"
+    },
+    "captroops": {
+      "66": "The Keep of Ulm"
+    }
+  },
+  "61": {
+    "capcommanders": {
+      "222": "The House of Fiery Justice",
+      "223": "The House of Fiery Justice",
+      "3010": "The Royal Academy"
+    }
+  },
+  "62": {
+    "capcommanders": {
+      "3589": "The Caves of Pyrene",
+      "3590": "The Caves of Pyrene",
+      "3616": "The Cathedral of the Emerald",
+      "3622": "The Pleasure Orchard"
+    },
+    "captroops": {
+      "3587": "The Caves of Pyrene",
+      "3588": "The Caves of Pyrene",
+      "3613": "The Cathedral of the Emerald",
+      "3633": "The Caves of Pyrene"
+    }
+  },
+  "63": {
+    "capcommanders": {
+      "87": "The Smouldercone",
+      "89": "The Smouldercone",
+      "923": "The Smouldercone"
+    },
+    "captroops": {
+      "90": "Temple of the All-Consuming Flame"
+    }
+  },
+  "64": {
+    "capcommanders": {
+      "2011": "The Twin Cities",
+      "2027": "The Twin Cities",
+      "2028": "The Twin Cities"
+    },
+    "captroops": {
+      "2025": "The Twin Cities",
+      "2026": "The Twin Cities"
+    }
+  },
+  "65": {
+    "capcommanders": {
+      "3341": "Jannah"
+    },
+    "captroops": {
+      "3342": "Jannah"
+    }
+  },
+  "66": {
+    "capcommanders": {
+      "2948": "Great Temple of the Moon",
+      "2952": "Great Temple of the Moon"
+    },
+    "captroops": {
+      "2953": "Great Temple of the Moon",
+      "2963": "The Swamps of Ur"
+    }
+  },
+  "67": {
+    "capcommanders": {
+      "3285": "The Great Mirror",
+      "3286": "The Great Mirror",
+      "3287": "The Onyx Court",
+      "3288": "The Onyx Court",
+      "3289": "Sublime Palace"
+    },
+    "captroops": {
+      "3280": "The Great Mirror",
+      "3281": "Sublime Palace",
+      "3282": "The Onyx Court",
+      "3283": "The Onyx Court"
+    }
+  },
+  "68": {
+    "capcommanders": {
+      "1144": "The Lotus Gardens"
+    },
+    "captroops": {
+      "1141": "The Lotus Gardens"
+    }
+  },
+  "69": {
+    "capcommanders": {
+      "793": "The Celestial City",
+      "803": "The Heavenly Gate",
+      "1892": "The Celestial City"
+    },
+    "captroops": {
+      "791": "The Celestial City"
+    }
+  },
+  "71": {
+    "captroops": {
+      "358": "The Citadel of Frozen Crystal",
+      "414": "Ravens Vale",
+      "2547": "The Citadel of Frozen Crystal"
+    }
+  },
+  "72": {
+    "capcommanders": {
+      "2658": "Palace of the Sun Kings",
+      "2659": "Palace of the Sun Kings",
+      "2663": "Tombs of the Sun Kings"
+    },
+    "captroops": {
+      "2653": "Palace of the Sun Kings",
+      "2667": "Tombs of the Sun Kings"
+    }
+  },
+  "73": {
+    "capcommanders": {
+      "1190": "High Temple of the Land",
+      "1191": "High Temple of the Sky and the Rain",
+      "1192": "Temple of the Moon",
+      "1193": "Temple of the Sun",
+      "1194": "High Temple of the Land",
+      "1907": "High Temple of the Sky and the Rain"
+    },
+    "captroops": {
+      "725": "Temple of the Sun",
+      "727": "High Temple of the Land"
+    }
+  },
+  "74": {
+    "capcommanders": {
+      "2714": "The Flooded City",
+      "2719": "The Cave of Perpetual Darkness",
+      "2732": "The Sacred Cenote"
+    },
+    "captroops": {
+      "2729": "The Flooded City",
+      "2730": "The Sacred Cenote",
+      "2731": "The Sacred Cenote"
+    }
+  },
+  "75": {
+    "capcommanders": {
+      "502": "Empoisoners Guild",
+      "2238": "The Temple Marsh"
+    },
+    "captroops": {
+      "164": "The Temple Marsh",
+      "503": "Empoisoners Guild",
+      "2236": "The Temple Marsh",
+      "2237": "The Temple Marsh"
+    }
+  },
+  "76": {
+    "capcommanders": {
+      "877": "God Mountain",
+      "890": "God Forest",
+      "891": "God Mountain",
+      "894": "God Mountain",
+      "3652": "God Mountain"
+    },
+    "captroops": {
+      "876": "God Mountain",
+      "889": "God Forest",
+      "3097": "God Forest"
+    }
+  },
+  "77": {
+    "capcommanders": {
+      "3157": "The Orichalcum Palace",
+      "3158": "The Orichalcum Palace"
+    },
+    "captroops": {
+      "3159": "The Orichalcum Palace"
+    }
+  },
+  "78": {
+    "capcommanders": {
+      "323": "The Halls of Andvare",
+      "948": "Vanhalla"
+    },
+    "captroops": {
+      "261": "Vanhalla",
+      "262": "Vanhalla",
+      "463": "The Halls of Andvare"
+    }
+  },
+  "79": {
+    "capcommanders": {
+      "2342": "Novgård"
+    },
+    "captroops": {
+      "2349": "Novgård",
+      "2352": "Pine of Skulls"
+    }
+  },
+  "80": {
+    "capcommanders": {
+      "3398": "Iron Woods",
+      "3399": "Thrymsheim"
+    },
+    "captroops": {
+      "1310": "Iron Woods",
+      "3400": "Thrymsheim"
+    }
+  },
+  "81": {
+    "capcommanders": {
+      "3681": "Nidakettil",
+      "3685": "Nidakettil"
+    },
+    "captroops": {
+      "3677": "Nidakettil"
+    }
+  },
+  "85": {
+    "capcommanders": {
+      "2917": "Ker-Ys",
+      "2919": "Ker-Ys",
+      "2921": "Ker-Ys"
+    },
+    "captroops": {
+      "2915": "Ker-Ys"
+    }
+  },
+  "86": {
+    "capcommanders": {
+      "1061": "Palace of Pearls",
+      "1088": "Palace of Pearls",
+      "2865": "Palace of Pearls"
+    },
+    "captroops": {
+      "1059": "Palace of Pearls",
+      "2863": "Palace of Pearls"
+    }
+  },
+  "87": {
+    "capcommanders": {
+      "2399": "The Grove of Aphros"
+    },
+    "captroops": {
+      "2401": "The Grove of Aphros"
+    }
+  },
+  "88": {
+    "capcommanders": {
+      "104": "The Coral Towers"
+    },
+    "captroops": {
+      "209": "The Coral Towers"
+    }
+  },
+  "89": {
+    "capcommanders": {
+      "332": "The Void Gate"
+    }
+  },
+  "95": {
+    "capcommanders": {
+      "1557": "The Sibylline Caves",
+      "3172": "The Cerulean Tower"
+    },
+    "captroops": {
+      "747": "Gymnasium",
+      "1556": "The Cerulean Tower"
+    }
+  },
+  "96": {
+    "capcommanders": {
+      "3225": "Telepylos",
+      "3228": "Telepylos"
+    },
+    "captroops": {
+      "3216": "Telepylos"
+    }
+  },
+  "97": {
+    "captroops": {
+      "704": "The Grove of Gaia"
+    }
+  },
+  "98": {
+    "capcommanders": {
+      "761": "The Sacred Swamp",
+      "765": "The Imperial Capital",
+      "1874": "Temple of the Spheres"
+    },
+    "captroops": {
+      "763": "The Imperial Capital",
+      "1850": "The Sacred Swamp",
+      "1859": "The Sacred Swamp"
+    }
+  },
+  "100": {
+    "capcommanders": {
+      "1666": "The Forest of Avalon"
+    },
+    "captroops": {
+      "1648": "The Forest of Avalon"
+    }
+  },
+  "101": {
+    "capcommanders": {
+      "1011": "Black Forest",
+      "1028": "Black Forest",
+      "1237": "The Black Temple",
+      "2477": "The Ruined Keep"
+    },
+    "captroops": {
+      "738": "The Black Temple",
+      "1020": "The Ruined Keep"
+    }
+  },
+  "102": {
+    "capcommanders": {
+      "1438": "Tombs of the Oracles"
+    }
+  },
+  "103": {
+    "capcommanders": {
+      "745": "House of Justice",
+      "1030": "The Royal Academy",
+      "2199": "House of Justice",
+      "3011": "The Royal Academy",
+      "3860": "The Hall of Mirrors",
+      "3861": "The Royal Academy"
+    },
+    "captroops": {
+      "2114": "House of Justice",
+      "3868": "House of Justice"
+    }
+  },
+  "104": {
+    "capcommanders": {
+      "89": "The Smouldercone",
+      "923": "The Smouldercone",
+      "1966": "Temple of the Everburning Pyre",
+      "1967": "Temple Sanguine",
+      "1970": "Temple of the Everburning Pyre"
+    },
+    "captroops": {
+      "990": "Temple of the Everburning Pyre"
+    }
+  },
+  "105": {
+    "capcommanders": {
+      "2629": "Mountain of the Everburning Caverns"
+    },
+    "captroops": {
+      "2587": "Mountain of the Everburning Caverns",
+      "2592": "Lake Urmia"
+    }
+  },
+  "106": {
+    "capcommanders": {
+      "1003": "Ravens Vale",
+      "1004": "The Citadel of Frozen Crystal"
+    },
+    "captroops": {
+      "1280": "Ravens Vale",
+      "2548": "Ravens Vale",
+      "2576": "The Citadel of Frozen Crystal"
+    }
+  },
+  "107": {
+    "capcommanders": {
+      "1987": "Temple of the Sage King",
+      "2001": "Palace of the Sage King"
+    },
+    "captroops": {
+      "2000": "Palace of the Sage King"
+    }
+  },
+  "108": {
+    "capcommanders": {
+      "1320": "The Jeweled City",
+      "1321": "The Jeweled City",
+      "1322": "The Jeweled City"
+    },
+    "captroops": {
+      "1318": "Patala",
+      "1319": "Patala"
+    }
+  },
+  "109": {
+    "capcommanders": {
+      "1712": "The Heavenly Gate"
+    },
+    "captroops": {
+      "1577": "The Celestial City"
+    }
+  },
+  "110": {
+    "captroops": {
+      "1247": "Temple of the Pure War",
+      "1248": "Mountain of the Mystics"
+    }
+  },
+  "111": {
+    "capcommanders": {
+      "732": "Temple of the Land",
+      "734": "Temple of the Moon",
+      "1420": "High Temple of the Rain",
+      "1421": "High Temple of the Rain",
+      "1424": "Temple of the Sun"
+    },
+    "captroops": {
+      "726": "Temple of the Land",
+      "1423": "High Temple of the Rain"
+    }
+  },
+  "112": {
+    "capcommanders": {
+      "2749": "The Flooded City",
+      "2754": "The Obsidian Cavern"
+    },
+    "captroops": {
+      "2743": "The Obsidian Cavern",
+      "2747": "The Flooded City"
+    }
+  },
+  "113": {
+    "capcommanders": {
+      "502": "Empoisoners Guild",
+      "1095": "The City of Tombs"
+    },
+    "captroops": {
+      "503": "Empoisoners Guild",
+      "1166": "The City of Tombs",
+      "3850": "The City of Tombs"
+    }
+  },
+  "115": {
+    "capcommanders": {
+      "263": "Vanhalla",
+      "264": "Vanhalla"
+    },
+    "captroops": {
+      "262": "Vanhalla"
+    }
+  },
+  "116": {
+    "capcommanders": {
+      "1937": "Hall of Elders",
+      "1961": "Grand Cathedral"
+    }
+  },
+  "117": {
+    "capcommanders": {
+      "281": "Well of Urd"
+    },
+    "captroops": {
+      "784": "Well of Urd"
+    }
+  },
+  "118": {
+    "capcommanders": {
+      "3409": "The Iron Wood",
+      "3414": "The Iron Wood"
+    },
+    "captroops": {
+      "3406": "The Iron Wood",
+      "3421": "The Iron Wood",
+      "3422": "The Iron Wood"
+    }
+  },
+  "119": {
+    "capcommanders": {
+      "3816": "The Veiled City",
+      "3820": "The Veiled City"
+    },
+    "captroops": {
+      "3819": "The Veiled City"
+    }
+  },
+  "120": {
+    "capcommanders": {
+      "3795": "The Sublime Palace",
+      "3801": "The Cerulean Cathedral"
+    },
+    "captroops": {
+      "3789": "The Cerulean Cathedral",
+      "3790": "The Cerulean Cathedral",
+      "3791": "The Cerulean Cathedral"
+    }
+  },
+  "121": {
+    "capcommanders": {
+      "3923": "The Senate Palace",
+      "3924": "The Senate Palace",
+      "3925": "The Senate Palace",
+      "3975": "The Shrine Serene"
+    },
+    "captroops": {
+      "3974": "The Shrine Serene"
+    }
+  },
+  "123": {
+    "capcommanders": {
+      "4048": "The Cambion Estates",
+      "4051": "The Cambion Estates"
+    },
+    "captroops": {
+      "4050": "The Cambion Estates"
+    }
+  },
+  "124": {
+    "capcommanders": {
+      "4084": "The Moonwood",
+      "4086": "The Moonwood",
+      "4087": "The Moonwood",
+      "4089": "Fort Vedun"
+    },
+    "captroops": {
+      "4073": "The Moonwood",
+      "4077": "The Moonwood",
+      "4079": "The Moonwood",
+      "4090": "Fort Vedun"
+    }
+  },
+  "125": {
+    "capcommanders": {
+      "3043": "Palace of the Setting Sun",
+      "3045": "Palace of the Setting Sun"
+    },
+    "captroops": {
+      "3052": "The Red River"
+    }
+  },
+  "126": {
+    "capcommanders": {
+      "1618": "The Coast of Ice and Bones"
+    },
+    "captroops": {
+      "1630": "The Coast of Ice and Bones"
+    }
+  },
+  "127": {
+    "capcommanders": {
+      "3857": "The Void Gate"
+    }
+  }
+}

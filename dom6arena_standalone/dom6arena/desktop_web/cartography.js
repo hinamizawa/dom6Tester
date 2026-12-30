@@ -98,6 +98,7 @@ const Atlas = (() => {
   function paint(map, ctx, political) {
     const {width:w,height:h,pixels,land,wrap=[false,false]}=map, art=layers.grain && map.art?.pixels;
     const colors=[rgb("#26343b")], walls=[true], owners=[null];
+    const mist=layers.mist && map.original && rgb("#26343b");
     for (const [i, p] of land.entries()) {
       const kind=p.types[0], wall=kind==="wall";
       const owner=political && p.owner ? ownerColors.get(p.owner) : null;
@@ -159,6 +160,9 @@ const Atlas = (() => {
         bytes[index]=art ? art[index] : c[0];
         bytes[index+1]=art ? art[index+1] : c[1];
         bytes[index+2]=art ? art[index+2] : c[2];
+      }
+      if (mist && land[p-1]?.concealed) {
+        for (let j=0;j<3;j++) bytes[index+j]=.48*bytes[index+j]+.52*mist[j];
       }
       bytes[index+3]=255;
     }

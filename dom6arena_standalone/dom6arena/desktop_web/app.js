@@ -108,9 +108,18 @@ for (const [side, label] of [["player", "我方"], ["enemy", "敌方"]]) {
   armies[side] = { side, nation, list, custom, inputs, label, stamp, role, source: field.querySelector(".research-source"),
     pretender: setupPretender(side, label, field) };
   on(nation, "change", () => {
+    const prior = armies[side].pretender.request();
+    if (prior && Number(nation.value) !== prior.nation &&
+        !confirm(label + "切换国家会移除单独选择的神明和换装。继续？")) {
+      nation.value = prior.nation;
+      return;
+    }
     fillResearch(armies[side]);
     refreshProvince();
   });
+  const check = element("button", "核对脚本");
+  field.querySelector(".all-six").before(check);
+  on(check,"click",()=>ScriptCheck.preview(armies[side]));
   on(field.querySelector(".all-six"), "click", () => {
     for (const input of Object.values(inputs)) input.value = 6;
     syncResearch(armies[side]);
@@ -225,7 +234,6 @@ function updateNationList(key, value = armies[key].nation.value) {
   const sources = main ? [main, ...historyTurns[key], ...selections[key].map(pickInfo)] : [];
   const names = Object.assign({}, ...sources.map(source => source?.nations));
   const entries = Object.entries(names)
-    .filter(([n]) => n !== "0" || key === "enemy")
     .map(([n, name]) => [n, n === "0" ? "0 · 独立军 (Independents)" : n + " · " + name]);
   options(select, entries, "选择国家");
   select.value = value;
@@ -283,7 +291,7 @@ async function showSource({prepared} = {}) {
   await readPlane({prepared});
 }
 
-let showCampaignHome = true;
+let showCampaignHome = true, scriptWarnings = true;
 async function readGames(preferred, nextPaths = paths) {
   const loadedGames = await api("games", { root: nextPaths.root });
   paths = nextPaths;
@@ -316,52 +324,91 @@ async function readGames(preferred, nextPaths = paths) {
   }
 }
 
+function replacementLoss(keys, removed = null) {
+  const kept = new Set(Object.keys(turns).filter(k => !keys.includes(k))
+    .flatMap(k => [turns[k], ...historyTurns[k].filter(t => k !== removed?.key || t !== removed.turn)])
+    .filter(Boolean).map(t => t.id));
+  const loss = Object.keys(turns).map(k => {
+    const count = selections[k].filter(p => keys.includes(k) || !kept.has(p.sourceId)).length;
+    const god = keys.includes(k) && armies[k].pretender.selected;
+    return count || god ? armies[k].label + " · " + count + " 组" + (god ? "及单选神明" : "") : "";
+  }).filter(Boolean);
+  return loss.length ? "将清除以下选择及其筛选、脚本和换装。\n" + loss.join("\n") : "";
+}
+
+function confirmReplacement(keys, removed = null) {
+  const loss = replacementLoss(keys, removed);
+  return !loss || confirm(loss+"\n继续？");
+}
+
+const liveSelectors = new WeakMap();
+function restoreSelectors(key) {
+  const source = turns[key], archived = archives[key] && source;
+  const saved = liveSelectors.get(source);
+  sourceControl(key, "game").value = saved?.game || "";
+  const select = sourceControl(key, "turn");
+  if (archived) options(select, [[source.filename, "历史 · " + source.filename]]);
+  else {
+    const files = games[saved?.game] || [];
+    options(select, files.map(f => [f,f]), files.length ? undefined : "选择回合");
+    if (saved) select.value = saved.turn;
+  }
+  select.disabled = !!archived || !saved;
+}
+
 function chooseGame(key, filename) {
-  archives[key] = null;
   const files = games[sourceControl(key, "game").value] ?? [];
   const select = sourceControl(key, "turn");
   options(select, files.map(name => [name, name]), files.length ? undefined : "选择回合");
   if (filename) select.value = filename;
   select.disabled = !files.length;
-  return readTurn(key);
+  return readTurn(key, null, null);
 }
 
-async function readTurn(key, inspected = null) {
+async function readTurn(key, inspected = null, archive = archives[key], focus = false) {
   const request = ++turnLoad[key];
-  const game = sourceControl(key, "game").value, turn = sourceControl(key, "turn").value;
-  const archive = archives[key];
-  const keep = keepIds();
-  function update(loaded) {
-    setSource(key, loaded);
-    if (key === "player" && id("linked").checked) setSource("enemy", loaded);
-    refreshArmies();
-    return showSource();
-  }
-  if (!inspected) await update(null);
-  if (!archive && (!game || !turn)) return;
+  const game = archive ? "" : sourceControl(key, "game").value, turn = sourceControl(key, "turn").value;
+  const cancel = () => { restoreSelectors(key); status("已保留原回合和部队"); return false; };
+  if (!archive && (!game || !turn)) return cancel();
   status("正在读取" + armies[key].label + "回合…");
   try {
+    const keep = keepIds();
     const loaded = inspected ?? (archive ? await api("archive", null, { ...archive, keep }) :
       await api("inspect", { root: paths.root, game, turn, keep }));
+    if (request !== turnLoad[key]) return false;
     await loadReplayResearch([loaded]);
-    if (request !== turnLoad[key]) return;
-    if (archive) {
-      const select = sourceControl(key, "turn");
-      options(select, [[loaded.filename, "历史 · " + loaded.filename]]);
-      select.disabled = true;
-    } else if (key === "player") {
+    const prepared = loaded.map_error ? null : await fetchPlane(loaded.id, 0);
+    if (request !== turnLoad[key]) return false;
+    const linked = key === "player" && id("linked").checked;
+    const keys = linked ? ["player","enemy"] : [key];
+    if (loaded.map_error && replacementLoss(keys))
+      throw Error(loaded.map_error + " 已保留原回合。可从存档管理查看战报。");
+    if (!confirmReplacement(keys)) return cancel();
+    if (key === "enemy") id("linked").checked = id("enemy-row").hidden = false;
+    if (focus) document.querySelector('input[name="side"][value="' + key + '"]').checked = true;
+    if (!archive) liveSelectors.set(loaded, {game,turn});
+    if (!archive && key === "player") {
       localStorage.setItem("dom6.game", game);
       localStorage.setItem("dom6.file", turn);
     }
-    await update(loaded);
+    for (const target of keys) {
+      if (target !== key) ++turnLoad[target];
+      archives[target] = archive;
+      setSource(target, loaded);
+      restoreSelectors(target);
+    }
+    refreshArmies();
+    await showSource({prepared: viewing[side()] === loaded ? prepared : undefined});
     if (request === turnLoad[key]) {
       status(`${armies[key].label} · ${game || loaded.filename} · 第 ${loaded.turn} 回合 · ${loaded.nations[loaded.nation] ?? loaded.nation}` +
         (archiveStatus(loaded) ? " · " + archiveStatus(loaded) : "") +
         (loaded.map_error ? " · 缺少地图或 Mod, 无法取兵" : "") +
         (loaded.researchWarning ? " · " + loaded.researchWarning : ""));
+      return true;
     }
   } catch (error) {
     if (request === turnLoad[key]) {
+      restoreSelectors(key);
       if (!plane) showEmpty(error.message);
       status(error.message);
     }
@@ -732,13 +779,12 @@ function refreshPhase() {
   globalThis.TurnIntel?.sourceBadge(choice);
   for (const key of ["player", "enemy"]) {
     const button = id("add-" + key);
-    const independent = key === "player" && choice?.nation === 0;
-    button.disabled = addingPick || !choice || independent || !turns[key] || Boolean(turns[key].map_error);
-    button.title = independent ? "独立军可加入敌方" : "";
+    button.disabled = addingPick || !choice || !turns[key] || Boolean(turns[key].map_error);
   }
 }
 
 let refreshingOrders = false;
+const rosterVersions = new WeakMap();
 function orderPicks() {
   return selections.player.filter(p => p.kind === "own" && p.sourceId === turns.player?.id);
 }
@@ -763,11 +809,13 @@ async function refreshOrders() {
     for (const [i, {updated}] of changes.entries()) {
       updated.turnStartFallback = !data.orders_hash && (picks[i].with_orders || picks[i].turnStartFallback);
       updated.with_orders = !!data.orders_hash;
+      rosterVersions.set(updated, data.orders_hash || null);
     }
     const replacement = new Map(changes.map((item, i) => [picks[i], item.updated]));
     const next = Strategy.refreshedPicks(selections.player, replacement);
     let reset = changes.reduce((n, item) => n + item.reset, 0);
     if (updateGod) reset += panel.pretender.updateOrders(data.god, data.reason);
+    if (updateGod && data.god) rosterVersions.set(data.god, data.orders_hash || null);
     selections.player = next;
     const pruned = pruneAdjustments(next, panel.pretender.selected, false);
     globalThis.TurnOrders?.apply(primary, data.ledger);
@@ -778,8 +826,8 @@ async function refreshOrders() {
       reset ? `原装备已变化, 已撤销 ${reset} 处换装, 请复核` : "",
       pruned ? `已清除 ${pruned} 处不再适用的装备调整` : ""].filter(Boolean).join(" · "));
   } finally {
-    globalThis.TurnOrders?.finish(primary);
     refreshingOrders = false;
+    globalThis.TurnOrders?.finish(primary);
     refreshArmies();
   }
 }
@@ -862,7 +910,6 @@ async function addPick(key, candidate = null, source = info, phase = id("phase")
     delete choice.viewId;
   }
   if (!source || !turns[key] || turns[key].map_error) throw new Error("请先载入该方主回合和地图。");
-  if (key === "player" && choice.nation === 0) throw new Error("独立军可加入敌方");
   if (armies[key].pretender.selected && Number(armies[key].nation.value) !== choice.nation) {
     throw new Error("所选部队与已加入的神明不属于同一国家，请先取消神明参战");
   }
@@ -901,6 +948,7 @@ async function addPick(key, candidate = null, source = info, phase = id("phase")
     pick.units = units;
     pick.rosterHash = rosterHash;
     pick.with_orders = with_orders;
+    rosterVersions.set(pick, orders_hash || null);
     changedOrders = key === "player" && source === turns.player && !source.archive &&
       pick.kind === "own" && globalThis.TurnOrders?.hasChanged(source, orders_hash, stale_orders);
     pick.excluded = units.filter(u => u.uid != null && excluded.has(Strategy.identity(u))).map(u => u.key);
@@ -958,7 +1006,7 @@ canvas.addEventListener("pointerup", event => {
     if (target && plane.anchors[target-plane.first][2][0] !== "wall") {
       province = target;
       refreshProvince();
-      if (hit.kind === "site") document.querySelector(".province-intel").open = true;
+      if (hit.kind === "site" || hit.kind === "person") document.querySelector(".province-intel").open = true;
       render();
     }
   }
@@ -1143,9 +1191,9 @@ function drawBatchSummary(summary, request, nations, completed) {
   const table = id("batch-averages");
   table.replaceChildren();
   for (const side of ["player", "enemy"]) {
-    const nation = side === "enemy" && summary.native_defenses ? 0 : request[side].nation;
+    const nation = Metrics.nativeCount(summary, side) ? 0 : request[side].nation;
     const totals = summary.average_losses?.[nation];
-    const wins = (side === "enemy" ? summary.enemy_wins : undefined) ?? summary.wins[nation] ?? 0;
+    const wins = summary[side + "_wins"] ?? summary.wins[nation] ?? 0;
     const row = table.insertRow();
     const name = element("th", `${armies[side].label} · ${nations[nation] ?? nation}`);
     name.scope = "row";
@@ -1166,6 +1214,7 @@ function drawBatchSummary(summary, request, nations, completed) {
   const aftermath = id("batch-aftermath");
   aftermath.textContent = Metrics.aftermathText(summary);
   aftermath.hidden = !aftermath.textContent;
+  BattleCosts.summary(id("batch-resources"), summary.resource_costs);
   id("batch-summary").hidden = false;
 }
 
@@ -1268,6 +1317,7 @@ async function showBattle(result, nations, index, itemNames, batch = "") {
   id("download-log").hidden = result.available_log === false;
   id("download-log").href = battleLogURL(result, batch);
   id("loss-tables").replaceChildren(element("p", "正在读取战斗详情…"));
+  id("battle-resources").replaceChildren();
   id("pd-details").replaceChildren();
   if (result.fort_battle) id("pd-details").append(element("p", FortBattle.describeTrial(result, nations)));
   if (result.world_effects) id("pd-details").append(element("p", BattleEffects.trial(result.world_effects)));
@@ -1280,6 +1330,8 @@ async function showBattle(result, nations, index, itemNames, batch = "") {
     battle.data = await api("battle-detail", battleRef(result, batch));
     if (activeBattle !== battle) return;
     showLossTables(battle);
+    if (battle.data.resource_ledger)
+      id("battle-resources").append(BattleCosts.detail(result, battle.data.resource_ledger));
     id("unit-search").value = "";
     id("unit-filter").value = "all";
     id("log-explanation").textContent = battle.data.log_matched ?
@@ -1372,6 +1424,8 @@ async function run(modeOverride) {
   if (orderPicks().length || armies.player.pretender.selected) await refreshOrders();
   if (running) return;
   const mode = modeOverride === "prebattle" ? modeOverride : id("mode").value;
+  const advisory = scriptWarnings ? await ScriptCheck.warnings().catch(() => "脚本资料暂缺，请核对法术条件") : "";
+  if (running) return;
   const body = request(mode);
   const nations = Object.assign({}, ...loadedTurns().map(source => source.nations));
   const itemNames = new Map(turns.player.catalog.map(item => [item.id, item.name]));
@@ -1386,6 +1440,7 @@ async function run(modeOverride) {
     body.conditions.dominion_nation ? "神域 #" + body.conditions.dominion_nation + " × " + body.dominion : dominionLabel(body.dominion),
     body.terrain + " · " + (body.fort_battle ? FortBattle.describe(body.fort_battle) : "测试省防 " + body.pd),
     id("assumption-summary").textContent,
+    advisory,
     mode === "batch" && body.count > 1 ? id("retention").selectedOptions[0].text : ""].filter(Boolean).join(" · ");
   running = true;
   id("start").disabled = true;
@@ -1395,6 +1450,10 @@ async function run(modeOverride) {
   try {
     status(body.mode === "auto" ? "正在核对进攻方编队…" : "正在启动测试…");
     const submission = { ...sourceIds(), request: body, output: paths.output };
+    if (advisory) {
+      id("run-settings").textContent = settings;
+      status("按原脚本继续 · " + advisory);
+    }
     SessionLog.begin();
     try { await api("run", null, submission); }
     catch (error) { SessionLog.failed(error); throw error; }
@@ -1408,7 +1467,7 @@ async function run(modeOverride) {
     drawResults([], nations, itemNames);
     while (!done) {
       const next = await api("progress", { offset });
-      if (next.events.length || next.done) SessionLog.refresh();
+      if (next.events.length || next.done) SessionLog.progress(next.events);
       offset = next.offset;
       done = next.done;
       let summary;
@@ -1425,7 +1484,9 @@ async function run(modeOverride) {
         if (event.job) job = event.job;
         if (event.error || event.line) error = event.error || event.line;
         if (event.result) {
-          if (body.enemy.nation === 0) nations[event.result.enemy] = event.result.enemy === 0 ? "独立军" : "独立军 (占位国)";
+          for (const side of ["player", "enemy"]) {
+            if (body[side].nation === 0) nations[event.result[side]] = event.result[side] === 0 ? "独立军" : "独立军 (占位国)";
+          }
           rows.push(event.result);
           if (event.retention) {
             // A later result can supersede a temporary candidate from any worker.
@@ -1455,7 +1516,7 @@ async function run(modeOverride) {
       }
       if (next.events.some(event => event.result)) drawResults(rows, nations, itemNames);
       if (mode === "batch" && summary?.wins && rows.length) {
-        drawBatchSummary(summary, { ...body, enemy: {nation: rows[0].enemy} }, nations, rows.length);
+        drawBatchSummary(summary, { ...body, player: {nation: rows[0].player}, enemy: {nation: rows[0].enemy} }, nations, rows.length);
         if (rows.every(Metrics.chartReady)) showChart(rows, nations);
         else id("loss-chart").hidden = true;
       }
@@ -1502,6 +1563,7 @@ on(id("source-view"), "change", () => {
 });
 on(id("drop-turn"), "click", () => {
   const key = side();
+  if (!confirmReplacement([], {key,turn:info})) return;
   historyTurns[key] = historyTurns[key].filter(t => t !== info);
   pruneMissingSources();
   viewing[key] = turns[key];
@@ -1532,13 +1594,8 @@ on(id("load-archive"), "click", async () => {
   return replaceHistory(archiveSide, {path});
 });
 
-function replaceHistory(key, source, inspected = null) {
-  archives[key] = source;
-  sourceControl(key, "game").value = "";
-  const select = sourceControl(key, "turn");
-  options(select, [], "历史文件");
-  select.disabled = true;
-  return readTurn(key, inspected);
+function replaceHistory(key, source, inspected = null, focus = false) {
+  return readTurn(key, inspected, source, focus);
 }
 
 async function inspectHistory(files, progress = status) {
@@ -1584,6 +1641,10 @@ async function appendHistory(key, files, progress, active = () => true) {
 }
 on(id("linked"), "change", async () => {
   const linked = id("linked").checked;
+  if (linked && turns.enemy !== turns.player && !confirmReplacement(["enemy"])) {
+    id("linked").checked = false;
+    return;
+  }
   id("enemy-row").hidden = linked;
   ++turnLoad.enemy;
   if (linked) {
@@ -1709,6 +1770,8 @@ on(id("apply-paths"), "click", async () => {
   pathStatus("");
   try {
     const previousGame = id("game").value;
+    if ((["root","engine","library"].some(k => next[k] !== paths[k]) ||
+        (pickedGame && pickedGame !== previousGame)) && !confirmReplacement(["player","enemy"])) return;
     const saved = await api("settings", null, { ...next, preferred: pickedGame || previousGame,
       close_tabs: id("close-tabs").checked ? "on" : "off" });
     const selected = Object.fromEntries(pathKeys.map(key => [key, saved[key]]));
@@ -1734,6 +1797,7 @@ on(id("quit"), "click", async () => {
 document.addEventListener("DOMContentLoaded", () => api("settings").then(settings => {
   id("close-tabs").checked = settings.close_tabs === "on";
   const defaults = settings.web_defaults ?? {};
+  scriptWarnings = defaults.script_warnings !== false;
   Atlas.defaults(defaults);
   globalThis.TurnOrders?.defaults(defaults);
   globalThis.Geography?.defaults(defaults);

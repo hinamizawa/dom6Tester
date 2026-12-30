@@ -109,6 +109,70 @@ globalThis.Marches = (() => {
           (p.tag&&Math.abs(x-p.tag.x)<20&&Math.abs(y-p.tag.y)<9)) return p.r;
     }
   }
-  return {layout,draw,hit,kinds};
+  // Use the same grouped orders as the arrows. This deliberately includes
+  // routes on other planes and groups stealth separately from open moves.
+  function chooser({label,unit,person,open,action,current}) {
+    const box=element("dialog"), picker=element("select"), detail=element("div");
+    box.id="march-routes";
+    box.setAttribute("aria-label","我方行军路线");
+    picker.setAttribute("aria-label","全部位面的行军路线");
+    let routes=null;
+    function reset() {
+      if (box.open) box.close();
+      routes=null; picker.replaceChildren(); detail.replaceChildren();
+    }
+    function describe(){
+      const route=routes?.[Number(picker.value)];
+      if (!route || routes!==current()) return reset();
+      const {origin,destination,leaders}=route;
+      const go=(title,fn)=>action(title,()=>{
+        const valid=routes===current() && routes?.includes(route);
+        reset();
+        if(valid) return fn();
+      });
+      const endpoints=element("div");
+      endpoints.append(go("起点 "+label(origin),()=>locateProvince(origin)),
+        go("终点 "+label(destination),()=>locateProvince(destination)),
+        go("目的地军令",()=>open(destination)));
+      detail.replaceChildren(endpoints,element("p",leaders.length+" 将 · 共 "+route.count+" 人 · 仅为当前命令, 不代表已抵达."));
+      for (const c of leaders) {
+        const leader=element("details");
+        const link=(type,n)=>action(unit(type)+" #"+type+(n?" ×"+n:""),()=>{
+          if (routes===current()) return globalThis.FieldGuide?.open("unit",type);
+        });
+        leader.append(element("summary",person(c)+" · "+unit(c.type)+" · "+c.count+" 人"),link(c.type));
+        for (const group of c.groups) {
+          const row=element("div","小队 "+group.slot+" ");
+          for (const [type,n] of group.types) row.append(link(type,n));
+          leader.append(row);
+        }
+        detail.append(leader);
+      }
+    }
+    function show(focus){
+      routes=current();
+      if(!routes?.length || (focus && !routes.includes(focus))) return reset();
+      options(picker,routes.map((r,i)=>[i,label(r.origin)+" → "+label(r.destination)+" · "+
+        (kinds[r.code]||"命令 #"+r.code)+" · "+r.leaders.length+" 将 "+r.count+" 人"]));
+      picker.value=String(Math.max(0,routes.indexOf(focus)));
+      describe();
+      box.showModal();
+    }
+    const button=action("行军路线",()=>show());
+    button.setAttribute("aria-haspopup","dialog");
+    button.hidden=true;
+    picker.onchange=describe;
+    box.onclose=()=>{if(!box.open)reset();};
+    box.append(element("h2","我方行军 · 全部位面"),picker,action("关闭",reset),detail);
+    document.body.append(box);
+    function refresh(){
+      const active=current();
+      if (routes && routes!==active) reset();
+      button.hidden=!active?.length;
+      button.textContent="行军路线 · "+(active?.length||0);
+    }
+    return {button,show,refresh};
+  }
+  return {layout,draw,hit,kinds,chooser};
 })();
 if (typeof module!=="undefined") module.exports=globalThis.Marches;

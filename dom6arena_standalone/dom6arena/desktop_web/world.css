@@ -31,6 +31,12 @@
 .wi-table details[open] { line-height:1.8; }
 .wi-table td:last-child { min-width:5rem; max-width:44rem; white-space:normal; overflow-wrap:anywhere; }
 .wi-tools:empty, .wi-tabs:empty { display:none; }
+.wi-table progress { width:7rem; accent-color:var(--accent); vertical-align:middle; }
+.wi-table details[open] { max-height:48vh; overflow:auto; padding-inline-end:8px; }
+.wi-map:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:8px 12px; font-size:13px; background:#fff0bf; color:#51340d; }
+.wi-map label { display:flex; align-items:center; gap:4px; cursor:pointer; }
+.wi-map input[type=checkbox] { min-height:0; width:16px; height:16px; margin:0; }
+.wi-map button { font-size:13px; min-height:26px; padding:3px 7px; }
 @media (max-width:680px) {
   .wi-head, .wi-tools, .wi-note, .wi-content, .wi-tabs { padding:7px; }
   .wi-tabs { flex-wrap:nowrap; overflow-x:auto; }

@@ -138,6 +138,21 @@ def cause_at(lines, index, first_line, name, unit_type, aftermath):
     return replace(cause, evidence_kind="context") if cause.cause == "fatigue" else cause
 
 
+def context_names(lines, death, first, name):
+    """Names that a context-only explanation would have to identify uniquely."""
+    if death.get("evidence_kind") != "context":
+        return ()
+    if death["cause"] == "melee":
+        i = death["evidence_line"] - first
+        if combat.FOLLOW_UP.match(lines[i]):
+            i -= 1
+        if i >= 0 and (strike := combat.MELEE.match(lines[i])):
+            return strike["target"], strike["attacker"]
+    if death["cause"] in {*ESTIMATED_HIT, "fatigue", "retreat_loss"}:
+        return (name,)
+    return ()
+
+
 def analyze(raw, report, log, province):
     lines, first = battle_block(log, report, province)
     participants = ParticipantIndex(starting_roster(raw, report, province))
@@ -233,6 +248,16 @@ def analyze(raw, report, log, province):
             if commander_names:
                 for unit in {named(name) for name in commander_names.findall(line)} - {None}:
                     link(unit, index, "log")
+    # A repeated type name cannot identify the victim (or the attacker)
+    # even if its damage line is immediately adjacent. Keep the death itself.
+    for row in participants.rows:
+        death = row["death"]
+        if not death or death["evidence_kind"] != "context":
+            continue
+        ref, _ = explicit_ref(lines[death["line"] - first].strip())
+        subjects = context_names(lines, death, first, ref[1])
+        if subjects and (named(subjects[0]) != row["id"] or any(named(n) is None for n in subjects[1:])):
+            death.update(cause="unknown", source=None, evidence_kind=None, ambiguous=True)
     return {"participants": participants.rows, "unlinked": unlinked, "log_matched": bool(lines)}
 
 

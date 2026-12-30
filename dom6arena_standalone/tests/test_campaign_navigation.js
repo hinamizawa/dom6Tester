@@ -87,6 +87,47 @@ test("a current map error still reaches the caller and the next search can recov
   assert.equal(frame.province,4);
 });
 
+test("replacement is atomic for linked rosters and ignores a stale read",async()=>{
+  const initial={id:"old",turn:5,filename:"own.trn"};
+  const pending=deferred(), requests=[], prompts=[], messages=[], swaps=[];
+  const fields={game:{value:"Old"},turn:{value:"own.trn"}};
+  const link={checked:true}, picks={player:[{sourceId:"old",excluded:["1"],adjustments:[{items:[4]}]}],
+    enemy:[{sourceId:"other",excluded:[],script:[224]}]};
+  const ctx={armies:{player:{label:"P",pretender:{}},enemy:{label:"E",pretender:{selected:{uid:3}}}},
+    selections:picks,historyTurns:{player:[],enemy:[{id:"other"}]},turnLoad:{player:0,enemy:0},
+    turns:{player:initial,enemy:initial},viewing:{},archives:{player:null,enemy:null},games:{Old:["own.trn"],New:["new.trn"]},
+    info:initial,plane:{},paths:{root:"."},id:()=>link,side:()=>"player",status:m=>messages.push(m),
+    sourceControl:(k,name)=>fields[name], options:(s,v)=>{s.value=v[0]?.[0]||"";},
+    archiveStatus:()=>"",keepIds:()=>"old,other",loadReplayResearch(){},localStorage:{setItem(){}},
+    api:(name,args)=>{requests.push(args);return pending.promise;},refreshArmies(){},showSource(){},
+    fetchPlane:async id=>{if(id==="broken")throw Error("map failed");return {};},
+    setSource:(key,turn)=>{swaps.push(key);ctx.viewing[key]=ctx.turns[key]=turn;},
+    confirm:m=>{prompts.push(m);return false;}};
+  vm.runInNewContext(section("app","function replacementLoss(","async function fetchPlane(")+
+    'liveSelectors.set(turns.player,{game:"Old",turn:"own.trn"});',ctx);
+  const before=JSON.stringify(picks);
+  fields.game.value="New";
+  const old=ctx.chooseGame("player");
+  assert.equal(requests[0].keep,"old,other");
+  const next={id:"valid",filename:"fresh.trn",turn:6,nation:1,nations:{1:"A"}};
+  await ctx.readTurn("player",{...next,id:"broken"},{path:"file"});
+  assert.equal(fields.game.value,"Old");
+  assert.equal(fields.turn.value,"own.trn");
+  assert.equal(messages.at(-1),"map failed");
+  assert.equal(prompts.length,0);
+  await ctx.readTurn("player",next,{path:"file"});
+  assert.match(prompts[0],/P[\s\S]*E/);
+  assert.equal(JSON.stringify(picks),before);
+  assert.deepEqual(swaps,[]);
+  ctx.confirm=()=>true;
+  assert.equal(await ctx.readTurn("player",next,{path:"file"}),true);
+  pending.resolve(initial);
+  await old;
+  assert.deepEqual(swaps,["player","enemy"]);
+  assert.equal(ctx.turns.player,next);
+  assert.equal(ctx.turns.enemy,next);
+});
+
 test("closing a planner during roster verification does not replace its prior selection",async()=>{
   const pending=deferred();
   const source={id:"first",turn:5}, previous={kind:"scout",nation:0,province:6,units:[],excluded:[]};

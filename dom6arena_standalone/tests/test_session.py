@@ -8,6 +8,48 @@ from dom6arena import report_recovery, session
 
 
 class SessionTests(unittest.TestCase):
+    @patch("dom6arena.session.time.monotonic")
+    def test_worker_status_reports_only_known_transitions_and_waits_without_failure(self, clock):
+        with tempfile.TemporaryDirectory() as temp:
+            clock.return_value = 1
+            path = Path(temp)
+            worker = session.WorkerProgress(path, 4)
+            clock.return_value = 10.9
+            self.assertEqual(list(worker.poll()), [])
+            clock.return_value = 11
+            wait, = worker.poll()
+            self.assertEqual((wait["step"], wait["age"], wait["waiting"]), ("queue", 10, True))
+            self.assertNotIn("failure", wait)
+            self.assertEqual(list(worker.poll()), [])
+            session.worker_step(path, "inputs")
+            clock.return_value = 13
+            session.worker_step(path, "prepare")
+            session.worker_step(path, "private-name.trn")
+            with (path / "progress.log").open("ab") as stream:
+                stream.write(b"secret 13\nhost nan\nverify 250\n\xff\n")
+            updates = list(worker.poll())
+            self.assertEqual([(u["step"], u["age"]) for u in updates], [("inputs", 2), ("prepare", 0)])
+            clock.return_value = 23
+            wait, = worker.poll()
+            self.assertEqual(wait["attempt"], 4)
+            text = session.description(dict(wait, label="private"))
+            self.assertIn("10s", text)
+            self.assertNotIn("private", text)
+            clock.return_value = 33
+            self.assertFalse(list(worker.poll(finished=True)))
+            session.worker_step(path, "host")
+            status, = worker.poll(finished=True)
+            self.assertFalse(status["waiting"])
+            self.assertEqual(status["step"], "host")
+
+    def test_diagnostic_channel_is_optional_and_does_not_create_worker_dirs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            missing = Path(temp) / "missing"
+            worker = session.WorkerProgress(missing, 1)
+            session.worker_step(missing, "prepare")
+            self.assertEqual(list(worker.poll()), [])
+            self.assertFalse(missing.exists())
+
     def test_prestart_diagnostic_keeps_error_without_paths_or_orders(self):
         for suffix in [r"C:\private game\turn.2h", "/private/turn.trn", "--token private",
                        "https://private/path", "private.trn", "\nprivate"]:

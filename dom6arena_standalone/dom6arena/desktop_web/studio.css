@@ -9,6 +9,10 @@
 #studio-count { width: 5.5em; }
 #studio article { border: 1px solid var(--line); border-inline-start: 4px solid var(--accent); border-radius: .3rem; padding: .7rem; margin-bottom: .4rem; }
 #studio article small { margin: .4rem 0 0; }
+#studio article > details { margin-top: .5rem; }
+#studio article > details > label { display: grid; gap: .2rem; margin: .45rem 0; }
+#studio article > details > label > textarea { min-height: 5em; resize: vertical; }
+#studio article > details > button { margin: .25rem .35rem 0 0; white-space: normal; }
 #studio summary, #studio-storage summary { cursor: pointer; font-weight: bold; }
 #studio-storage .check { display: block; margin-block: .4rem; }
 #studio label { overflow-wrap: anywhere; }

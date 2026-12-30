@@ -119,14 +119,52 @@ const Analysis = (() => {
       "追加回合摘要": s.additional_sources?.map(a=>a.hash).join("\n") || "—",
       "战前方案版本": entry.plan ? entry.plan.id+" v"+entry.plan.version+" "+entry.plan.sha256 : "—"
     };
+    if(s._lab){
+      const {ref,plan,modHashes}=s._lab;
+      fields["世界效果"]="自建战场";
+      fields["战场方案版本"]=ref ? ref.id+" v"+ref.version : "草稿";
+      fields["模组内容"]=Object.entries(modHashes||{}).map(([m,h])=>m+" "+h).join("\n")||"—";
+      fields["道系抽取"]=!plan.sides.some(a=>a.leaders.some(c=>c.paths===null))?"全部指定":plan.pathsMode==="trial"?"每场":"每批";
+      fields["战场方案摘要"]=s._lab.digest;
+      fields["独立军设置"]=({player:"A 进攻",enemy:"B 防守"})[plan.independent]||"无";
+      for(const [index,army] of plan.sides.entries()){
+        const heading="AB"[index];
+        fields[heading+" 神术 / 祝福"]=JSON.stringify([army.divine,army.pretenderPaths,army.blesses]);
+        army.leaders.forEach((c,i)=>{
+          const label=heading+String(i+1).padStart(2,"0");
+          fields[label+" 指挥官"]="#"+c.id+" · "+(c.paths?.join("/")||"自然")+" · "+c.pos.join(",");
+          fields[label+" 脚本"]=c.script.join(" → ")+" / "+c.final+" / "+(c.target||0);
+          fields[label+" 装备与宝石"]=JSON.stringify([c.gear,c.gems,!!c.conservative]);
+          fields[label+" 小队"]=c.squads.map(u=>"#"+u.id+" × "+u.count+" · "+u.pos.join(",")+" · 命令 "+u.order+" / 目标 "+(u.target||0)+" / 阵型 "+(u.formation||0)).join("\n")||"—";
+          const rolls=scored.map(row=>row.lab_roster?.find(u=>u.key===c.key)?.paths?.join("/")).filter(Boolean);
+          fields[label+" 实抽道系"]=[...new Set(rolls)].join("\n")||"—";
+          const layouts=scored.map(row=>{
+            const leader=row.lab_roster?.find(u=>u.key===c.key);
+            if(!leader?.layout)return "未核实";
+            const groups=(leader.squads||[]).map(q=>"队"+(q.slot+1)+" ("+q.x+", "+q.y+") "+(q.stance===4?"护卫":"阵型 "+q.formation));
+            return ["将 ("+leader.layout.x+", "+leader.layout.y+")",...groups].join(" · ");
+          });
+          fields[label+" 准备后编队"]=[...new Set(layouts)].join("\n")||"—";
+        });
+      }
+    }
     for (const side of ["player", "enemy"]) {
       const name = sideName[side], army = s[side], picks = army.picks ?? [];
+      const research = Object.values(Metrics.researchLevels(s,side)).map(v=>v??"—").join(" / ");
+      if(s._lab) {
+        fields[name+"国家"]=entry.nations[entry[side]] ?? entry[side];
+        fields[name+"来源"]="自建战场 "+(side==="player"?"A":"B");
+        fields[name+"科研"]=Metrics.nativeCount(entry.summary,side)?"原生独立军, 由游戏决定":
+          research;
+        continue;
+      }
       fields[name+"开局回合摘要"] = s._arena_plan?.turn_hashes?.[side] || "—";
       fields[name+"回合摘要"] = (side==="enemy" ? s.enemy_turn_hash || (!s.separate_enemy ? s.turn_hash : null) : s.turn_hash) || "—";
       fields[name + "国家"] = (entry.nations[entry[side]] ?? entry[side]) + " · T" + (army.turn ?? "—");
       fields[name + "继承 (经验、伤病、英雄)"] = ["xp","health","hero"].map(k=>army.inherit?.[k]===false?"关":"开").join(" / ");
       fields[name + "换装同步当前生命值"] = army.gear_hp === true ? "开" : "关";
       fields[name + "来源"] = picks.map(p => {
+        if(p.kind==="custom")return "自建军 · "+(p.groups?.length??0)+" 组";
         const phase = p.kind === "battle" ? (p.phase === "after" ? "战后" : "战前") + " " + p.seed : p.kind === "own" ? "现有" : p.kind === "observed" ? "当前已知" : "侦察";
         return `T${p.turn ?? "?"} 省 ${p.province} ${phase} · ${p.copy ?? "—"} · 文件 ${p.file_index ?? (side==="enemy" ? 1 : 0)} · ${p.rosterHash || "无摘要"}`;
       }).join("\n") || "—";
@@ -143,8 +181,8 @@ const Analysis = (() => {
         ...(Array.isArray(p.deployTroops) ? p.deployTroops : []).map(key => "加派 " + key)
       ]).join("\n") || "无";
       fields[name + "神明"] = army.pretender ? "#" + army.pretender.uid + " " + gear(army.pretender) : "未单独加入";
-      fields[name + "科研"] = side === "enemy" && entry.summary?.native_defenses ?
-        `原生独立军 ${entry.summary.native_defenses} 场, 由游戏决定` : Object.keys(schools).map(k => army.research?.[k] ?? "—").join(" / ");
+      fields[name + "科研"] = Metrics.nativeCount(entry.summary, side) ?
+        `原生独立军 ${Metrics.nativeCount(entry.summary, side)} 场, 由游戏决定` : research;
     }
     fields["敌方假设"] = JSON.stringify(s.enemy.assumptions ?? {});
     fields["警告原因"] = [...new Set(warnings.flatMap(r => r.warnings))].join("\n") || "无";
@@ -372,11 +410,22 @@ const Analysis = (() => {
     const fmt = xy => xy ? xy.join(", ") : "—";
     const name = index => participants[index]?.name ?? "归属未知";
     const nation = u => battle.nations[u?.nation] ?? u?.nation ?? "—";
-    const lineRef = line => unavailable ? line : button("L" + line, () => {
+    const lineRef = line => unavailable || !report ? line : button("L" + line, () => {
       input.value = "";
       view.value = "log";
       draw(Math.max(0, line - report.first - 2), line);
     });
+    const journalRef = line => button("J" + line, () => {
+      input.value = unit.value = "";
+      level.value = "0";
+      view.value = "journal";
+      draw(Math.max(0, line - 3), line);
+    });
+    function evidenceCell(evidence, link) {
+      const cell = element("div");
+      for (const [line, text] of evidence) cell.append(link(line), " " + text, element("br"));
+      return cell.childNodes.length ? cell : "—";
+    }
     async function draw(offset = 0, highlight = null) {
       const token = ++ticket;
       const q = input.value.trim().toLowerCase();
@@ -476,8 +525,38 @@ const Analysis = (() => {
           [lineRef(r.line),r.round,r.side === "left" ? "左" : "右",r.hp,r.max]));
         result.append(note("召唤、撤退和治疗均可能改变总生命. 左右按日志原始标签显示."));
       } else {
-        section("可关联死亡", ["行号","约第几轮","国家","单位","归因","证据"], participants.filter(u => u.death).map(u =>
-          [lineRef(u.death.line),u.death.round,nation(u),u.name + " #" + u.uid,cause(u),u.death.evidence]));
+        let deaths;
+        if (!unavailable) {
+          try {
+            const data = await (battle.metrics ??= api("battle-metrics",battleRef(battle.result,battle.batch)));
+            if (ticket !== token || activeBattle !== battle) return;
+            deaths = data.deaths;
+          } catch (error) {
+            if (ticket !== token || activeBattle !== battle) return;
+            result.append(note("无法核对原文, 显示原有死亡记录 · " + error.message, true));
+          }
+        }
+        if (deaths) {
+          const people = new Map(), labels = {confirmed:"明确记录", inferred:"推定", unknown:"未确认"};
+          for (const p of participants) people.set(p.uid, people.has(p.uid) ? null : p);
+          const evidenceRows = list => list.map(d => {
+            const u = people.get(d.uid);
+            const phase = d.phase === "battle" ? "战斗中" : d.phase === "battle_aftermath" ? "胜负判定后" : "—";
+            return [labels[d.status],phase,d.round,nation(u),(u?.name ?? "身份未核实") + " #" + d.uid,
+              causeLabels[d.reason] ?? d.reason,evidenceCell(d.host,lineRef),evidenceCell(d.journal,journalRef)];
+          });
+          const headers = ["判定","阶段","约第几轮","国家","单位","依据","主机原文","详细日志"];
+          section("开战名单中的死亡与致命命中", headers, evidenceRows(deaths.filter(d => people.get(d.uid)?.starting)));
+          const other = deaths.filter(d => !people.get(d.uid)?.starting);
+          if (other.length) section("其余记录 (含召唤、战场物件与未确认身份)", headers, evidenceRows(other));
+          result.append(note("L 为主机原文, J 为详细日志。推定仅表示上下文吻合, 不将最后一次伤害直接认定为死因。"));
+        } else {
+          section("可关联死亡", ["行号","约第几轮","国家","单位","归因","证据"], participants.filter(u => u.death).map(u =>
+            [lineRef(u.death.line),u.death.round,nation(u),u.name + " #" + u.uid,cause(u),u.death.evidence]));
+        }
+        const later = (battle.result.pretender_outcomes ?? []).filter(g => g.death_phase === "strategic_turn" && g.strategic_death);
+        if (later.length) section("战略回合中的神明死亡", ["国家","神明","主机行","原文"], later.map(g =>
+          [nation(g),g.name + " #" + g.uid,g.strategic_death.line,g.strategic_death.evidence]));
         result.append(note("含战斗中出现的单位. 缺少死亡行时不能据此认定生还. 请结合战损和个人追踪核对."));
       }
     }

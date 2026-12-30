@@ -13,6 +13,13 @@
 .analysis-scroll th { position: sticky; top: 0; z-index: 1; text-align: left; white-space: nowrap; }
 .analysis-scroll tr.selected { background: #d9e5d8; }
 .analysis-scroll button { padding: 2px 6px; min-height: 24px; font-size: 13px; }
+.fatigue-scroll { max-width: 100%; overflow-x: auto; }
+.fatigue-graph { position: relative; }
+.fatigue-graph path { stroke: var(--line); stroke-dasharray: 5 3; }
+.fatigue-graph polyline { stroke: var(--accent); stroke-width: 2; fill: none; }
+.fatigue-graph text { font-size: 12px; fill: currentColor; }
+.fatigue-graph button.fatigue-sample { position: absolute; transform: translate(-50%, -50%); border-radius: 50%; width: 14px; min-width: 14px; height: 14px; min-height: 14px; border: 2px solid white; padding: 0; font-size: 0; background: var(--accent); }
+.fatigue-graph button.fatigue-sample:is(:hover,:focus-visible) { outline: 2px solid var(--accent); }
 .tracked-trials td:nth-child(-n+5), .tracked-trials td:last-child { white-space: nowrap; }
 .tracked-trials td:nth-child(6) { min-width: 230px; }
 .tracked-trials td:nth-child(7) { min-width: 110px; }

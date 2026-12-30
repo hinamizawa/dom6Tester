@@ -55,6 +55,9 @@ const layerMenu = id("map-layers");
 const layers = {};
 function updateLayers() {
   for (const input of layerMenu.querySelectorAll("input")) layers[input.id.slice(6)] = input.checked;
+  const fog=id("layer-relief")?.value;
+  layers.relief=fog==="mist" || fog==="clear";
+  layers.mist=fog==="mist";
   for (const item of document.querySelectorAll("[data-layer]")) item.hidden = !layers[item.dataset.layer];
 }
 updateLayers();

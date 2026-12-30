@@ -194,6 +194,30 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(edited[binary_records.current(edited).units[2] + 23], 0x80)
 
     @patch.object(worlds, "inspect", return_value={"player": {}, "enemy": {}})
+    def test_annotations_and_two_army_provenance(self, _inspect):
+        self.prepare()
+        self.row["deployment"] = dict(self.row)
+        self.write_manifest()
+        plan = studio.recover(self.job, "A")
+        path, _, first = worlds.snapshot(self.output, plan["id"])
+        original = path.read_bytes()
+        edit = dict(first, name="New", tags=[" tag ", "tag"], notes="note", revision=0)
+        updated = studio.annotate(self.output, edit)
+        self.assertEqual((updated["name"], updated["tags"], updated["notes"]), ("New", ["tag"], "note"))
+        self.assertEqual(path.read_bytes(), original)
+        for change in ({}, dict(revision=1, sha256="a"*64), dict(revision=1, tags=["x"*33])):
+            with self.assertRaises(ValueError):
+                studio.annotate(self.output, dict(edit, **change))
+        self.assertEqual(worlds.snapshot(self.output, plan["id"])[1], updated)
+        other = dict(first, id="P"+"0"*16)
+        sources = [(None, dict(plan_origin=r)) for r in (first,other)]
+        request = dict(player=dict(picks=[dict(kind="own",file_index=0)]),
+                       enemy=dict(picks=[dict(kind="custom",file_index=1)]))
+        self.assertEqual(worlds.borrowed(request,sources), dict(player=[first]))
+        request["enemy"]["picks"].append(dict(kind="own",file_index=1))
+        self.assertEqual(worlds.borrowed(request,sources), dict(player=[first],enemy=[other]))
+
+    @patch.object(worlds, "inspect", return_value={"player": {}, "enemy": {}})
     def test_capture_fork_no_change_new_version_and_isolated_batch(self, _inspect):
         self.prepare()
         self.settings["world_options"] = dict(source="enemy", thrones=False)

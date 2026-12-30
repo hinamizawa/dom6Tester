@@ -85,6 +85,12 @@ const reuseBatch = (() => {
         pick.title = "侦察估计 · " + source.nations[nation];
       }
     }
+    // Keep the original record IDs. A changed order or squad assignment
+    // must fail the backend layout check rather than acquire a new target.
+    if (kind !== "custom" && saved.layouts?.length) {
+      pick.layouts = structuredClone(saved.layouts);
+      if (hadOrders) warnings.push("省 " + province + " 的原布阵使用过命令, 只应用与归档编队仍匹配的调整。");
+    }
     // Original order-based fingerprints were checked against the stored
     // hashes by the server. The archived turn gets a new, order-free roster.
     if (saved.rosterHash && !hadOrders) pick.rosterHash = saved.rosterHash;
@@ -168,6 +174,8 @@ const reuseBatch = (() => {
     dialog.append(element("p", [terrain, armies[settings.attacker].label + "进攻",
       dominionLabel(settings.dominion ?? 0), "省防 " + (settings.pd ?? 0), mode].join(" · ")));
     dialog.append(element("p", "将替换当前双方配置。只使用历史回合，不读取命令或改动原件，不会自动生成测试。"));
+    const loss = replacementLoss(["player","enemy"]);
+    if (loss) dialog.append(element("p",loss));
     for (const text of new Set(warnings)) dialog.append(element("p", text));
     const buttons = element("div"), cancel = element("button", "取消"), apply = element("button", "载入配置");
     buttons.className = "bar";

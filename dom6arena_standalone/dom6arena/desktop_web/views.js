@@ -142,7 +142,7 @@ async function openFormation() {
     }
     locations = [...groups.values()];
     id("formation-notes").textContent = notes.join('。');
-    id("formation-status").textContent = "按源存档的指挥官和小队中心绘制。战场地形、单位体型和引擎避让会影响实际落点。";
+    id("formation-status").textContent = "显示指挥官与小队中心, 含当前假设布阵. 应用只影响测试, 地形、体型和避让会影响实际落点.";
     id("formation-view").hidden = false;
     showFormationLocations();
     Workbench.formationList(locations);
